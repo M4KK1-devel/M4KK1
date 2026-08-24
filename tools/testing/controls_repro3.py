@@ -10,9 +10,9 @@ buttons at window left; terminal default position from sprach.c.
 """
 import socket, subprocess, sys, time, json
 
-ISO = "/tmp/mtM.iso"
-SER = "/tmp/ctrl_run4.log"
-PORT = 4454
+ISO = "/mnt/f/M4KK1/output/m4kk1_0.0.1_build5-alpha1-full-test.iso"
+SER = "/tmp/ctrl_loop1.log"
+PORT = 4472
 
 def qmp(s, cmd):
     s.sendall((json.dumps(cmd) + "\n").encode())
