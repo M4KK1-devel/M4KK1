@@ -1,458 +1,311 @@
 /*
  * M4KK1 4P1 - net.c
- * Description: Network protocol stack core — device
- *              registration, IP send/receive, checksum.
+ * Description: Network stack core: device registry, Ethernet/ARP/IP
+ * dispatch, ICMP echo, and the e1000 backend glue.
  *
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
  */
 
-#include "../include/net.h"
-#include "../../include/console.h"
-#include "../../include/memory.h"
-#include "../../include/string.h"
-#include "../../include/kstrtox.h"
 #include <stdint.h>
-#include <stdbool.h>
+#include "kernel.h"
+#include "net.h"
+#include "net_impl.h"
 
-static net_device_t *pNetDevices = NULL;
-static int net_device_count = 0;
-static net_protocol_handler_t
-    protocol_handlers[256];
+/* ── Device registry ── */
+#define NET_MAX_DEVS 4
+static mkrn_net_device_t *net_devs[NET_MAX_DEVS];
+static int net_dev_count = 0;
+static mkrn_net_device_t *net_default_dev = 0;
 
-static struct {
-    uint64_t packets_received;
-    uint64_t packets_sent;
-    uint64_t bytes_received;
-    uint64_t bytes_sent;
-    uint64_t packets_dropped;
-} net_stats;
+/* Static IP config (no DHCP yet; QEMU user-net defaults) */
+static u32 net_local_ip  = 0x0A00020F;   /* 10.0.2.15 */
+static u32 net_netmask   = 0xFFFFFF00;   /* 255.255.255.0 */
+static u32 net_gateway   = 0x0A000202;   /* 10.0.2.2 */
+static u8  net_gate_mac[6] = {0,0,0,0,0,0};
 
-void
-mkrn_net_get_mac_string(uint8_t *pMac, char *pBuffer)
+/* ── Checksum ── */
+static u16 net_ip_id = 1;
+
+u16 mkrn_net_checksum(u16 *data, u16 len)
 {
-    snprintf(pBuffer, 18,
-            "%02x:%02x:%02x:%02x:%02x:%02x",
-            pMac[0], pMac[1], pMac[2], pMac[3],
-            pMac[4], pMac[5]);
+    u32 sum = 0;
+    for (u16 i = 0; i < len / 2; i++)
+        sum += data[i];
+    if (len & 1)
+        sum += ((u8 *)data)[len - 1];
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    return (u16)(~sum);
 }
 
-uint32_t
-mkrn_net_string_to_ip(const char *pString)
+u32 mkrn_net_ip_to_string(u32 ip, char *buffer)
 {
-    uint32_t u32Ip = 0;
-    int dots = 0;
-    const char *p = pString;
+    u8 *o = (u8 *)&ip;
+    u32 n = 0;
+    for (int i = 3; i >= 0; i--) {
+        int v = o[i];
+        if (v >= 100) { buffer[n++] = '0' + v / 100; v %= 100; }
+        if (v >= 10 || o[i] >= 100) buffer[n++] = '0' + v / 10;
+        buffer[n++] = '0' + v % 10;
+        if (i > 0) buffer[n++] = '.';
+    }
+    buffer[n] = 0;
+    return n;
+}
 
-    while (*p) {
-        unsigned int octet = 0;
-        const char *q = p;
-        while (*q >= '0' && *q <= '9')
-            q++;
-        if (q == p)
-            return 0;           /* no digits */
-        {
-            char seg[4];
-            size_t len = (size_t)(q - p);
-            if (len > 3)
-                return 0;
-            for (size_t i = 0; i < len; i++)
-                seg[i] = p[i];
-            seg[len] = '\0';
-            if (mkrn_kstrtouint(seg, 10, &octet) < 0 ||
-                octet > 255)
+u32 mkrn_net_string_to_ip(const char *s)
+{
+    u32 ip = 0;
+    int parts = 0;
+    while (parts < 4) {
+        int v = 0, digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            v = v * 10 + (*s - '0');
+            s++;
+            digits++;
+            if (digits > 3)
                 return 0;
         }
-        u32Ip = (u32Ip << 8) | octet;
-        dots++;
-        p = q;
-        if (*p == '.') {
-            p++;
-            if (!*p)
-                return 0;       /* trailing dot */
-        } else if (*p) {
-            return 0;           /* garbage */
-        }
-    }
-
-    if (dots == 4)
-        return u32Ip;
-    return 0;
-}
-
-uint32_t
-mkrn_net_ip_to_string(uint32_t u32Ip, char *pBuffer)
-{
-    return (uint32_t)snprintf(
-        pBuffer, 16, "%d.%d.%d.%d",
-        (u32Ip >> 24) & 0xFF, (u32Ip >> 16) & 0xFF,
-        (u32Ip >> 8) & 0xFF, u32Ip & 0xFF);
-}
-
-uint16_t
-mkrn_net_checksum(uint16_t *pData, uint16_t u16Len)
-{
-    uint32_t u32Sum = 0;
-
-    while (u16Len > 1) {
-        u32Sum += *pData++;
-        u16Len -= 2;
-    }
-
-    if (u16Len > 0)
-        u32Sum += *(uint8_t *)pData;
-
-    while (u32Sum >> 16)
-        u32Sum = (u32Sum & 0xFFFF) + (u32Sum >> 16);
-
-    return (uint16_t)~u32Sum;
-}
-
-int
-mkrn_net_init(void)
-{
-    mkrn_console_write(
-        "Initializing network protocol stack...\n");
-
-    pNetDevices = NULL;
-    net_device_count = 0;
-    mkrn_memset(protocol_handlers, 0,
-           sizeof(protocol_handlers));
-    mkrn_memset(&net_stats, 0, sizeof(net_stats));
-
-    mkrn_console_write(
-        "Network protocol stack initialized\n");
-    return 0;
-}
-
-int
-mkrn_net_device_register(net_device_t *pDev)
-{
-    if (!pDev || !pDev->name[0])
-        return -1;
-
-    net_device_t *pDevice = pNetDevices;
-    while (pDevice) {
-        if (mkrn_strcmp(pDevice->name, pDev->name) == 0)
-            return -1;
-        pDevice = (net_device_t *)pDevice->priv;
-    }
-
-    pDev->priv = pNetDevices;
-    pNetDevices = pDev;
-    net_device_count++;
-
-    mkrn_console_write(
-        "Network device registered: ");
-    mkrn_console_write(pDev->name);
-    mkrn_console_write("\n");
-
-    if (pDev->init)
-        pDev->init(pDev);
-
-    return 0;
-}
-
-int
-mkrn_net_device_unregister(const char *pName)
-{
-    if (!pName)
-        return -1;
-
-    net_device_t *pDevice = pNetDevices;
-    net_device_t *pPrev = NULL;
-
-    while (pDevice) {
-        if (mkrn_strcmp(pDevice->name, pName) == 0) {
-            if (pPrev)
-                pPrev->priv = pDevice->priv;
-            else
-                pNetDevices = pDevice->priv;
-            net_device_count--;
+        if (v > 255 || digits == 0)
             return 0;
+        ip = (ip << 8) | (u32)v;
+        parts++;
+        if (parts < 4) {
+            if (*s != '.')
+                return 0;
+            s++;
         }
-        pPrev = pDevice;
-        pDevice = pDevice->priv;
     }
-    return -1;
+    if (*s)
+        return 0;
+    return ip;
 }
 
-net_device_t *
-mkrn_net_device_find(const char *pName)
+/* ── Ethernet send (IP frames) ── */
+static int net_send_ip_eth(u32 dst_ip, u8 *pkt, u16 len)
 {
-    if (!pName)
-        return NULL;
-
-    net_device_t *pDevice = pNetDevices;
-    while (pDevice) {
-        if (mkrn_strcmp(pDevice->name, pName) == 0)
-            return pDevice;
-        pDevice = pDevice->priv;
-    }
-    return NULL;
-}
-
-int
-mkrn_net_protocol_register(
-    uint8_t u8Protocol,
-    net_protocol_handler_t handler)
-{
-    if (u8Protocol >= 256 || !handler)
+    if (!net_default_dev || !net_default_dev->up)
         return -1;
+    u8 dst_mac[6];
+    /* gateway when off-subnet */
+    u32 next_hop = ((dst_ip & net_netmask) == (net_local_ip & net_netmask))
+                   ? dst_ip : net_gateway;
+    if (mkrn_arp_resolve(next_hop, dst_mac) != 0) {
+        /* broadcast fallback: send ARP request first, then drop;
+         * caller retries after the reply lands in the cache. */
+        mkrn_arp_send_request(next_hop);
+        return -1;
+    }
+    return mkrn_net_send_ethernet(dst_mac, M4K_ETH_TYPE_IP, pkt, len);
+}
 
-    protocol_handlers[u8Protocol] = handler;
+int mkrn_net_send_packet(u32 dst_ip, u8 protocol, u8 *data, u16 len)
+{
+    /* data points at the transport payload; build the IP header in
+     * front of it inside a scratch frame. */
+    static u8 frame[1600];
+    if (len > 1500 - 20)
+        return -1;
+    mkrn_ip_header_t *ip = (mkrn_ip_header_t *)frame;
+    ip->ver_ihl = 0x45;
+    ip->tos = 0;
+    ip->total_len = htons(len + 20);
+    ip->id = htons(net_ip_id++);
+    ip->frag_offset = 0;
+    ip->ttl = 64;
+    ip->protocol = protocol;
+    ip->checksum = 0;
+    ip->src_ip = htonl(net_local_ip);
+    ip->dst_ip = htonl(dst_ip);
+    ip->checksum = mkrn_net_checksum((u16 *)ip, 20);
+    for (u16 i = 0; i < len; i++)
+        frame[20 + i] = data[i];
+    return net_send_ip_eth(dst_ip, frame, len + 20);
+}
 
-    mkrn_console_write(
-        "Protocol handler registered for "
-        "protocol 0x");
-    mkrn_console_write_hex(u8Protocol);
-    mkrn_console_write("\n");
+/* ── Frame ingress (called by e1000 RX) ── */
+void mkrn_udp_handle_packet(uint8_t *packet, uint16_t len,
+                            uint32_t src_ip, uint32_t dst_ip)
+{
+    /* UDP not used yet; keep the ingress contract satisfied. */
+    (void)packet;
+    (void)len;
+    (void)src_ip;
+    (void)dst_ip;
+}
 
+void mkrn_net_receive_frame(uint8_t *frame, uint16_t len)
+{
+    if (len < sizeof(mkrn_eth_header_t))
+        return;
+    mkrn_eth_header_t *eth = (mkrn_eth_header_t *)frame;
+    u16 etype = ntohs(eth->type);
+    if (etype == M4K_ETH_TYPE_ARP) {
+        mkrn_arp_handle_packet(frame + 14, len - 14);
+        return;
+    }
+    if (etype != M4K_ETH_TYPE_IP)
+        return;
+    u8 *pkt = frame + 14;
+    if (len < 34)
+        return;
+    mkrn_ip_header_t *ip = (mkrn_ip_header_t *)pkt;
+    if ((ip->ver_ihl >> 4) != 4)
+        return;
+    u16 ihl = (ip->ver_ihl & 0x0F) * 4;
+    if (ihl < 20 || ntohs(ip->total_len) < ihl)
+        return;
+    u8 *payload = pkt + ihl;
+    u16 plen = ntohs(ip->total_len) - ihl;
+    u32 src_host = ntohl(ip->src_ip);
+    u32 dst_host = ntohl(ip->dst_ip);
+    if (ip->protocol == M4K_IP_PROTOCOL_ICMP)
+        mkrn_icmp_handle_packet(payload, plen, src_host, dst_host);
+    else if (ip->protocol == M4K_IP_PROTOCOL_TCP)
+        mkrn_tcp_handle_packet(payload, plen, src_host, dst_host);
+    else if (ip->protocol == M4K_IP_PROTOCOL_UDP)
+        mkrn_udp_handle_packet(payload, plen, src_host, net_local_ip);
+}
+
+/* ── e1000 backend ops ── */
+static int net_e1000_init(mkrn_net_device_t *dev)
+{
+    extern int mkrn_e1000_init(void);
+    return mkrn_e1000_init();
+}
+
+static int net_e1000_transmit(mkrn_net_device_t *dev, u8 *data, u32 len)
+{
+    (void)dev;
+    extern int mkrn_e1000_transmit(const u8 *, u32);
+    return mkrn_e1000_transmit(data, len);
+}
+
+static void net_e1000_poll(mkrn_net_device_t *dev)
+{
+    (void)dev;
+    extern void mkrn_e1000_poll(void);
+    mkrn_e1000_poll();
+}
+
+static mkrn_net_device_t e1000_dev = {
+    "eth0", M4K_NET_DEV_ETHERNET, {0}, 0, 0, 0, 0,
+    net_e1000_init, net_e1000_transmit, 0, net_e1000_poll, 0
+};
+
+/* ── Public registry API ── */
+int mkrn_net_device_register(mkrn_net_device_t *dev)
+{
+    if (!dev || net_dev_count >= NET_MAX_DEVS)
+        return -1;
+    net_devs[net_dev_count++] = dev;
+    if (!net_default_dev)
+        net_default_dev = dev;
     return 0;
 }
 
-int
-mkrn_net_protocol_unregister(uint8_t u8Protocol)
+mkrn_net_device_t *mkrn_net_device_find(const char *name)
 {
-    if (u8Protocol >= 256)
-        return -1;
-
-    protocol_handlers[u8Protocol] = NULL;
+    for (int i = 0; i < net_dev_count; i++) {
+        const char *a = name, *b = net_devs[i]->name;
+        while (*a && *b && *a == *b) { a++; b++; }
+        if (!*a && !*b)
+            return net_devs[i];
+    }
     return 0;
 }
 
-int
-mkrn_net_send_packet(uint32_t u32DstIp,
-                     uint8_t u8Protocol,
-                     uint8_t *pData, uint16_t u16Len)
+int mkrn_net_send_ethernet(u8 *dst_mac, u16 type, u8 *data, u16 len)
 {
-    if (!pData || u16Len == 0)
+    static u8 ethframe[1600];
+    if (!net_default_dev || !net_default_dev->up || len > 1500 - 14)
         return -1;
-
-    ip_header_t ip_header;
-    mkrn_memset(&ip_header, 0, sizeof(ip_header));
-
-    ip_header.ver_ihl = 0x45;
-    ip_header.tos = 0;
-    ip_header.total_len =
-        sizeof(ip_header) + u16Len;
-    ip_header.id = 0;
-    ip_header.frag_offset = 0;
-    ip_header.ttl = 64;
-    ip_header.protocol = u8Protocol;
-    ip_header.src_ip = 0x0A000001;
-    ip_header.dst_ip = u32DstIp;
-
-    ip_header.checksum = mkrn_net_checksum(
-        (uint16_t *)&ip_header,
-        sizeof(ip_header));
-
-    net_device_t *pDev = pNetDevices;
-    if (pDev && pDev->transmit) {
-        uint8_t packet[sizeof(ip_header) + u16Len];
-        mkrn_memcpy(packet, &ip_header,
-               sizeof(ip_header));
-        mkrn_memcpy(packet + sizeof(ip_header), pData,
-               u16Len);
-
-        pDev->transmit(pDev, packet,
-                       sizeof(packet));
-        net_stats.packets_sent++;
-        net_stats.bytes_sent += sizeof(packet);
-
-        return (int)sizeof(packet);
+    mkrn_eth_header_t *eth = (mkrn_eth_header_t *)ethframe;
+    for (int i = 0; i < 6; i++) {
+        eth->dst_mac[i] = dst_mac[i];
+        eth->src_mac[i] = net_default_dev->mac_addr[i];
     }
+    eth->type = htons(type);
+    for (u16 i = 0; i < len; i++)
+        ethframe[14 + i] = data[i];
+    return net_default_dev->transmit(net_default_dev, ethframe,
+                                     len + 14u);
+}
 
+/* Timer-tick polling hook: timer.c calls this every tick. */
+void mkrn_net_poll(void)
+{
+    for (int i = 0; i < net_dev_count; i++)
+        if (net_devs[i]->poll)
+            net_devs[i]->poll(net_devs[i]);
+}
+
+/* ICMP echo request transmit (used by ping) */
+int mkrn_icmp_send_echo_request(u32 dst_ip, u16 id, u16 seq)
+{
+    static u8 buf[64];
+    mkrn_icmp_header_t *ic = (mkrn_icmp_header_t *)buf;
+    ic->type = 8;
+    ic->code = 0;
+    ic->checksum = 0;
+    ic->data = ((u32)id << 16) | seq;
+    ic->checksum = mkrn_net_checksum((u16 *)buf, 8);
+    return mkrn_net_send_packet(dst_ip, M4K_IP_PROTOCOL_ICMP, buf, 8);
+}
+
+/* ICMP ingress */
+void mkrn_icmp_handle_packet(u8 *packet, u16 len, u32 src_ip, u32 dst_ip)
+{
+    (void)dst_ip;
+    if (len < 8)
+        return;
+    mkrn_icmp_header_t *ic = (mkrn_icmp_header_t *)packet;
+    if (ic->type == 8 && ic->code == 0) {
+        /* echo request: reply */
+        static u8 rbuf[64];
+        mkrn_icmp_header_t *rc = (mkrn_icmp_header_t *)rbuf;
+        u16 rlen = len > 64 ? 64 : len;
+        for (u16 i = 0; i < rlen; i++)
+            rbuf[i] = packet[i];
+        rc->type = 0;
+        rc->checksum = 0;
+        rc->checksum = mkrn_net_checksum((u16 *)rbuf, rlen);
+        mkrn_net_send_packet(src_ip, M4K_IP_PROTOCOL_ICMP, rbuf, rlen);
+    } else if (ic->type == 0) {
+        /* echo reply: notify listeners (ping waiters) */
+        extern void mkrn_ping_on_reply(u32 src);
+        mkrn_ping_on_reply(src_ip);
+    }
+}
+
+/* ── Stack init ── */
+int mkrn_net_init(void)
+{
+    net_dev_count = 0;
+    net_default_dev = 0;
+    net_ip_id = 1;
+    mkrn_arp_init();
+    mkrn_net_device_register(&e1000_dev);
+    if (net_default_dev->init(net_default_dev) == 0) {
+        net_default_dev->up = 1;
+        const u8 *mac = 0;
+        extern const u8 *mkrn_e1000_get_mac(void);
+        mac = mkrn_e1000_get_mac();
+        for (int i = 0; i < 6; i++)
+            net_default_dev->mac_addr[i] = mac[i];
+        return 0;
+    }
+    net_default_dev = 0;
     return -1;
 }
 
-int
-mkrn_net_send_ethernet(uint8_t *pDstMac,
-                       uint16_t u16Type,
-                       uint8_t *pData, uint16_t u16Len)
+u32 mkrn_net_get_ip(void) { return net_local_ip; }
+u32 mkrn_net_get_gateway(void) { return net_gateway; }
+u32 mkrn_net_get_netmask(void) { return net_netmask; }
+void mkrn_net_set_ip(u32 ip, u32 mask, u32 gw)
 {
-    if (!pDstMac || !pData || u16Len == 0)
-        return -1;
-
-    eth_header_t eth_header;
-    mkrn_memcpy(eth_header.dst_mac, pDstMac, 6);
-    mkrn_memset(eth_header.src_mac, 0, 6);
-    eth_header.type = u16Type;
-
-    net_device_t *pDev = pNetDevices;
-    if (pDev && pDev->transmit) {
-        uint8_t packet[
-            sizeof(eth_header) + u16Len];
-        mkrn_memcpy(packet, &eth_header,
-               sizeof(eth_header));
-        mkrn_memcpy(packet + sizeof(eth_header), pData,
-               u16Len);
-
-        pDev->transmit(pDev, packet,
-                       sizeof(packet));
-        net_stats.packets_sent++;
-        net_stats.bytes_sent += sizeof(packet);
-
-        return (int)sizeof(packet);
-    }
-
-    return -1;
-}
-
-void
-mkrn_net_poll(void)
-{
-    net_device_t *pDev = pNetDevices;
-
-    while (pDev) {
-        if (pDev->poll)
-            pDev->poll(pDev);
-        pDev = pDev->priv;
-    }
-}
-
-void
-mkrn_net_receive_packet(net_device_t *pDev,
-                        uint8_t *pPacket,
-                        uint16_t u16Len)
-{
-    if (!pDev || !pPacket || u16Len == 0)
-        return;
-
-    net_stats.packets_received++;
-    net_stats.bytes_received += u16Len;
-
-    if (u16Len < sizeof(eth_header_t))
-        return;
-
-    eth_header_t *pEthHeader =
-        (eth_header_t *)pPacket;
-
-    if (pEthHeader->type == ETH_TYPE_IP) {
-        if (u16Len < sizeof(eth_header_t)
-                         + sizeof(ip_header_t))
-            return;
-
-        ip_header_t *pIpHeader =
-            (ip_header_t *)(pPacket
-                            + sizeof(eth_header_t));
-
-        if ((pIpHeader->ver_ihl >> 4) != 4)
-            return;
-
-        uint16_t u16SavedChecksum =
-            pIpHeader->checksum;
-        pIpHeader->checksum = 0;
-        uint16_t u16CalcChecksum =
-            mkrn_net_checksum(
-                (uint16_t *)pIpHeader,
-                sizeof(ip_header_t));
-
-        if (u16SavedChecksum != u16CalcChecksum) {
-            mkrn_console_write(
-                "IP checksum mismatch\n");
-            return;
-        }
-
-        pIpHeader->checksum = u16SavedChecksum;
-
-        if (pIpHeader->protocol < 256
-            && protocol_handlers
-                   [pIpHeader->protocol])
-        {
-            uint8_t *pData =
-                pPacket + sizeof(eth_header_t)
-                + sizeof(ip_header_t);
-            uint16_t u16DataLen =
-                u16Len - sizeof(eth_header_t)
-                - sizeof(ip_header_t);
-
-            protocol_handlers[pIpHeader->protocol](
-                pData, u16DataLen,
-                pIpHeader->src_ip,
-                pIpHeader->dst_ip);
-        }
-    }
-}
-
-void
-mkrn_net_print_packet(uint8_t *pPacket,
-                      uint16_t u16Len)
-{
-    mkrn_console_write("Packet dump (");
-    mkrn_console_write_dec(u16Len);
-    mkrn_console_write(" bytes):\n");
-
-    for (int i = 0; i < (int)u16Len; i += 16) {
-        mkrn_console_write("  ");
-        mkrn_console_write_hex(i);
-        mkrn_console_write(": ");
-
-        for (int j = 0; j < 16; j++) {
-            if (i + j < (int)u16Len) {
-                mkrn_console_write_hex(
-                    pPacket[i + j]);
-                mkrn_console_write(" ");
-            } else
-                mkrn_console_write("   ");
-        }
-
-        mkrn_console_write(" ");
-        for (int j = 0; j < 16 && i + j < (int)u16Len;
-             j++)
-        {
-            uint8_t u8C = pPacket[i + j];
-            if (u8C >= 32 && u8C <= 126)
-                mkrn_console_put_char((char)u8C);
-            else
-                mkrn_console_put_char('.');
-        }
-
-        mkrn_console_write("\n");
-    }
-}
-
-void
-mkrn_net_get_stats(uint64_t *pPacketsReceived,
-                   uint64_t *pPacketsSent,
-                   uint64_t *pBytesReceived,
-                   uint64_t *pBytesSent)
-{
-    if (pPacketsReceived)
-        *pPacketsReceived =
-            net_stats.packets_received;
-    if (pPacketsSent)
-        *pPacketsSent = net_stats.packets_sent;
-    if (pBytesReceived)
-        *pBytesReceived =
-            net_stats.bytes_received;
-    if (pBytesSent)
-        *pBytesSent = net_stats.bytes_sent;
-}
-
-void
-mkrn_net_print_stats(void)
-{
-    mkrn_console_write(
-        "=== Network Statistics ===\n");
-    mkrn_console_write("Packets received: ");
-    mkrn_console_write_dec(
-        net_stats.packets_received);
-    mkrn_console_write("\n");
-    mkrn_console_write("Packets sent: ");
-    mkrn_console_write_dec(net_stats.packets_sent);
-    mkrn_console_write("\n");
-    mkrn_console_write("Bytes received: ");
-    mkrn_console_write_dec(
-        net_stats.bytes_received);
-    mkrn_console_write("\n");
-    mkrn_console_write("Bytes sent: ");
-    mkrn_console_write_dec(net_stats.bytes_sent);
-    mkrn_console_write("\n");
-    mkrn_console_write("Packets dropped: ");
-    mkrn_console_write_dec(
-        net_stats.packets_dropped);
-    mkrn_console_write("\n");
-    mkrn_console_write(
-        "===========================\n");
+    net_local_ip = ip;
+    net_netmask = mask;
+    net_gateway = gw;
 }
