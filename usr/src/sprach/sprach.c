@@ -2294,7 +2294,7 @@ static void sprach_app_menu_activate(struct sprach_ctx *ctx, int mi)
 
 #define LP_W  SCREEN_W
 #define LP_H  (SCREEN_H - MENUBAR_H - TASKBAR_H)
-/* Launchpad grid: 4 columns of 160x110 cells from y=60.  The grid does
+/* Launchpad grid: 5 columns of 150x78 cells from y=60.  The grid does
  * not scroll, so only the cells that fit above the bottom of the
  * overlay are reachable.  LP_MAX_CELLS bounds every loop that walks the
  * grid: without it a cell past the last row blitted its 32x32 icon past
@@ -2488,7 +2488,19 @@ static int lp_app_prio(const struct lp_app *a)
     return 2;
 }
 
-/* Substring match: does app name contain lp_query? */
+/* Case-insensitive character compare for the launchpad filter.  The
+ * query arrives through the kernel keymap, which already bakes Shift
+ * into the character, so "TERM" has to find "terminal" too. */
+static int lp_ci_eq(char x, char y)
+{
+    if (x >= 'A' && x <= 'Z')
+        x = (char)(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z')
+        y = (char)(y - 'A' + 'a');
+    return x == y;
+}
+
+/* Substring match: does app name contain lp_query (case-insensitive)? */
 static int lp_matches(const struct lp_app *a)
 {
     if (lp_query_len == 0)
@@ -2496,7 +2508,7 @@ static int lp_matches(const struct lp_app *a)
     for (int i = 0; a->name[i]; i++) {
         int j = 0;
         while (j < lp_query_len && a->name[i + j] &&
-               a->name[i + j] == lp_query[j])
+               lp_ci_eq(a->name[i + j], lp_query[j]))
             j++;
         if (j == lp_query_len)
             return 1;
@@ -2614,6 +2626,11 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
         sp_draw_str(lp_buf, LP_W, LP_H, cx + (LP_CELL_W - nl * 6) / 2,
                     cy + 64, lp_apps[a].name,
                     sel ? 0x00FFFFFF : 0x00D0D0D0);
+    }
+    if (lp_vis_count == 0) {
+        /* Empty grid: say so rather than showing a blank overlay. */
+        sp_draw_str(lp_buf, LP_W, LP_H, (LP_W - 24 * 6) / 2, LP_GRID_Y + 40,
+                    "No matching applications", 0x00FFFFFF);
     }
 
     ctx->shm->dirty = 1;
