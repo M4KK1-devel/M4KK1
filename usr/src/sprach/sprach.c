@@ -4893,14 +4893,18 @@ static void sprach_cycle_windows(struct sprach_ctx *ctx)
         ser_puts("[SPRACH] Alt+Tab: no windows\n");
         return;
     }
-    /* current position: match active window, or terminal when
-     * active < 0 and the terminal is visible */
-    int cur = 0;
+    /* Find the focused entry and advance past it.  Nothing matches
+     * when no demo window is active and the terminal is not in the
+     * list; starting from -1 then yields next = 0 (order[0]), where
+     * the old "cur = 0" default went straight to order[1] and skipped
+     * the first entry.  The terminal entry is -1 and ctx->active is
+     * -1 while it is focused, so the plain compare covers it. */
+    int cur = -1;
     for (int i = 0; i < n; i++) {
-        if (order[i] == ctx->active)
+        if (order[i] == ctx->active) {
             cur = i;
-        else if (order[i] == -1 && ctx->active < 0)
-            cur = i;
+            break;
+        }
     }
     int next = (cur + 1) % n;
     if (order[next] == -1) {
@@ -4938,7 +4942,13 @@ static void sprach_cycle_windows(struct sprach_ctx *ctx)
 static void sprach_show_desktop(struct sprach_ctx *ctx)
 {
     if (!ctx->show_desktop_mode) {
-        /* Hide everything on the current desktop except chrome */
+        /* Hide everything on the current desktop except chrome.
+         * Record exactly what this toggle hid: a window the user had
+         * already minimized must still be minimized when the toggle
+         * is undone, so the restore pass cannot simply un-hide every
+         * window that happens to sit on the current desktop. */
+        ctx->sd_hid_mask = 0;
+        ctx->sd_surf_mask = 0;
         for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
             if (ctx->wins[i].slot < 0 || ctx->wins[i].hidden)
                 continue;
@@ -4946,6 +4956,7 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
                 ctx->wins[i].hidden = 1;
                 ctx->shm->surfaces[ctx->wins[i].slot].flags &=
                     ~COPLAND_SURF_VISIBLE;
+                ctx->sd_hid_mask |= 1u << i;
             }
         }
         if (ctx->term_slot >= 0 && !ctx->term_hidden &&
@@ -4953,8 +4964,10 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
             ctx->term_hidden = 1;
             ctx->shm->surfaces[ctx->term_slot].flags &=
                 ~COPLAND_SURF_VISIBLE;
+            ctx->sd_hid_mask |= 1u << SPRACH_WINDOW_COUNT;
         }
-        /* Foreign surfaces (ga apps, FM): hide all visible ones */
+        /* Foreign surfaces (ga apps, FM): hide the visible ones and
+         * record which, so the restore re-shows only these. */
         for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
             if (!ctx->shm->surfaces[i].in_use ||
                 i == ctx->taskbar_slot || i == ctx->menubar_slot ||
@@ -4964,46 +4977,51 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
             for (int j = 0; j < SPRACH_WINDOW_COUNT; j++)
                 if (ctx->wins[j].slot == i)
                     known = 1;
-            if (!known)
+            if (!known &&
+                (ctx->shm->surfaces[i].flags & COPLAND_SURF_VISIBLE)) {
                 ctx->shm->surfaces[i].flags &=
                     ~COPLAND_SURF_VISIBLE;
+                ctx->sd_surf_mask |= 1u << i;
+            }
         }
         ctx->show_desktop_mode = 1;
         ctx->shm->dirty = 1;
         ser_puts("[SPRACH] Super+D: show desktop (all hidden)\n");
     } else {
-        /* Restore: windows and terminal first (they track hidden
-         * state), then every foreign surface we hid — reapply the
-         * desktop visibility rule so windows on other desktops stay
-         * hidden. */
+        /* Restore only what this toggle hid, so a window the user had
+         * minimized before Super+D comes back still minimized.  The
+         * un-hide clears our own "hidden" write unconditionally, but
+         * the surface is only made visible again when the desktop rule
+         * agrees: a desktop switch taken while show-desktop was active
+         * must not leak a window onto another desktop. */
         for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
             if (ctx->wins[i].slot < 0)
                 continue;
-            if (ctx->wins[i].desktop == ctx->desktop_idx) {
-                ctx->wins[i].hidden = 0;
+            if (!(ctx->sd_hid_mask & (1u << i)))
+                continue;
+            ctx->wins[i].hidden = 0;
+            if (ctx->wins[i].desktop == ctx->desktop_idx)
                 ctx->shm->surfaces[ctx->wins[i].slot].flags |=
                     COPLAND_SURF_VISIBLE;
-            }
         }
-        if (ctx->term_slot >= 0 && ctx->term_desktop ==
-            ctx->desktop_idx) {
+        if (ctx->term_slot >= 0 &&
+            (ctx->sd_hid_mask & (1u << SPRACH_WINDOW_COUNT))) {
             ctx->term_hidden = 0;
-            ctx->shm->surfaces[ctx->term_slot].flags |=
-                COPLAND_SURF_VISIBLE;
+            if (ctx->term_desktop == ctx->desktop_idx)
+                ctx->shm->surfaces[ctx->term_slot].flags |=
+                    COPLAND_SURF_VISIBLE;
         }
         for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
             if (!ctx->shm->surfaces[i].in_use ||
                 i == ctx->taskbar_slot || i == ctx->menubar_slot ||
                 i == desk_slot)
                 continue;
-            int known = (i == ctx->term_slot);
-            for (int j = 0; j < SPRACH_WINDOW_COUNT; j++)
-                if (ctx->wins[j].slot == i)
-                    known = 1;
-            if (!known)
-                ctx->shm->surfaces[i].flags |=
-                    COPLAND_SURF_VISIBLE;
+            if (!(ctx->sd_surf_mask & (1u << i)))
+                continue;
+            ctx->shm->surfaces[i].flags |= COPLAND_SURF_VISIBLE;
         }
+        ctx->sd_hid_mask = 0;
+        ctx->sd_surf_mask = 0;
         ctx->show_desktop_mode = 0;
         ctx->shm->dirty = 1;
         ser_puts("[SPRACH] Super+D: restore (windows shown)\n");
@@ -5752,6 +5770,8 @@ void _start(void)
     ctx.lp_count = 0;
     ctx.term_desktop = 0;
     ctx.show_desktop_mode = 0;
+    ctx.sd_hid_mask = 0;
+    ctx.sd_surf_mask = 0;
     ctx.fm_pid = -1;
     ctx.dock_hover = -1;
     ctx.dock_hover_painted = -2;

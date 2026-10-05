@@ -167,6 +167,8 @@ struct sprach_ctx {
 
     /* Global shortcuts (kernel chord codes 0x03..0x05) */
     int show_desktop_mode; /* 1 = all windows minimized (Super+D toggle) */
+    uint32_t sd_hid_mask;   /* windows/terminal this Super+D hid (bit i, then bit 3) */
+    uint32_t sd_surf_mask;  /* foreign surfaces this Super+D hid (bit i) */
     int fm_pid;            /* pid of the Super+E-spawned /bin/fm (-1=none) */
 
     /* Dock hover state (taskbar-hover-preview): index of the dock
