@@ -144,6 +144,9 @@ struct sprach_ctx {
     int btn_was_down;      /* click edge-trigger latch (1 = button held) */
     int resize_win;        /* window being resized by corner drag (-1=none) */
     int resize_dw, resize_dh;  /* grab offset from the bottom-right corner */
+    int resize_axis;     /* 0 = both axes, 1 = width only, 2 = height only */
+    uint32_t last_title_tick;  /* double-click-to-maximize latch */
+    int last_title_win;        /* window of last_title_tick (-1 = none) */
 
     /* Terminal client window */
     int term_slot;       /* Copland surface slot owned by /bin/terminal (-1 = none) */

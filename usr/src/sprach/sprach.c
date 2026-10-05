@@ -4446,6 +4446,10 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
         if (rw->slot >= 0 && !rw->hidden && !rw->maximized) {
             int nw = ctx->mouse_x - rw->x + ctx->resize_dw;
             int nh = ctx->mouse_y - rw->y + ctx->resize_dh;
+            if (ctx->resize_axis == 1)
+                nh = rw->h;         /* right edge: width only */
+            else if (ctx->resize_axis == 2)
+                nw = rw->w;         /* bottom edge: height only */
             /* Bound the new size by the space actually left between
              * the window's origin and the work-area edge, not by the
              * raw screen size: a window anchored near the right or
@@ -5381,15 +5385,21 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     int cw = w->maximized ? SCREEN_W : w->w;
                     int ch = w->maximized ? WORK_AREA_H : w->h;
 
-                    /* Resize grip: bottom-right 16×16 corner of a
+                    /* Resize grip: bottom-right 16×16 corner plus the right / bottom edge strips of a
                      * non-maximized window, checked BEFORE the title
-                     * bar so the corner always wins. */
+                     * bar so a grip always wins over a drag. */
                     if (!w->maximized &&
-                        ctx->mouse_x >= w->x + cw - 16 &&
-                        ctx->mouse_x <  w->x + cw &&
-                        ctx->mouse_y >= w->y + ch - 16 &&
-                        ctx->mouse_y <  w->y + ch) {
+                        ctx->mouse_y >= w->y + SPRACH_TITLE_H &&
+                        (ctx->mouse_x >= w->x + cw - 16 ||
+                         ctx->mouse_y >= w->y + ch - 16)) {
+                        /* Corner grabs both axes; a pure right or
+                         * bottom edge grab resizes that axis only, so
+                         * a horizontal drag can never change the
+                         * height (and vice versa). */
+                        int rx = ctx->mouse_x >= w->x + cw - 16;
+                        int by = ctx->mouse_y >= w->y + ch - 16;
                         ctx->resize_win = i;
+                        ctx->resize_axis = (rx && by) ? 0 : (rx ? 1 : 2);
                         ctx->resize_dw = w->x + w->w - ctx->mouse_x;
                         ctx->resize_dh = w->y + w->h - ctx->mouse_y;
                         ctx->active = i;
@@ -5426,6 +5436,21 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                             break;
                         }
                         /* Title bar click → raise */
+                        /* Double-click on the title bar toggles
+                         * maximize/restore (the classic desktop
+                         * idiom).  The latch is per-window and
+                         * tick-based, so clicking another window in
+                         * between resets the pair. */
+                        if (ctx->last_title_win == i &&
+                            ctx->tick - ctx->last_title_tick <= 25) {
+                            ctx->last_title_win = -1;
+                            sprach_win_toggle_max(ctx, i);
+                            hit = 1;
+                            break;
+                        }
+                        ctx->last_title_win = i;
+                        ctx->last_title_tick = ctx->tick;
+
                         if (ctx->active != i) {
                             ser_puts("[SPRACH] FOCUS CLICK window ");
                             print_u32((uint32_t)i);
@@ -5620,6 +5645,9 @@ void _start(void)
     ctx.mouse_y = SCREEN_H / 2;
     ctx.btn_was_down = 0;
     ctx.resize_win = -1;
+    ctx.resize_axis = 0;
+    ctx.last_title_tick = 0;
+    ctx.last_title_win = -1;
     ctx.term_slot = -1;
     ctx.term_pid = -1;
     ctx.term_hidden = 0;
