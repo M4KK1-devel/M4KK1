@@ -4668,6 +4668,21 @@ void sprach_poll_terminal(struct sprach_ctx *ctx)
         }
         return;
     }
+    /* Stale-spawn timeout.  The forked child can die before it
+     * announces itself (missing /bin/terminal, a crash during
+     * init), leaving term_pid set and the mailbox magic untouched;
+     * the WM then answers the next launch with "already running"
+     * for a window that does not exist.  term_spawn_tick was
+     * declared for exactly this read and was never read. */
+    if (mb->magic != TERM_MAILBOX_MAGIC && ctx->term_pid > 0 &&
+        (uint32_t)(ctx->tick - ctx->term_spawn_tick) > 300u) {
+        ser_puts("[SPRACH] terminal spawn timed out (pid ");
+        print_u32((uint32_t)ctx->term_pid);
+        ser_puts("), reaping\n");
+        m4k_kill(ctx->term_pid, 2 /* SIGKILL */);
+        ctx->term_pid = -1;
+        ctx->term_spawn_tick = 0;
+    }
     if (mb->magic != TERM_MAILBOX_MAGIC)
         return;   /* no terminal process yet */
     if (mb->surf_w == 0 || mb->surf_h == 0)
