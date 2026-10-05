@@ -144,7 +144,15 @@ struct sprach_ctx {
     int btn_was_down;      /* click edge-trigger latch (1 = button held) */
     int resize_win;        /* window being resized by corner drag (-1=none) */
     int resize_dw, resize_dh;  /* grab offset from the bottom-right corner */
-    int resize_axis;     /* 0 = both axes, 1 = width only, 2 = height only */
+    int resize_dl, resize_dt;  /* grab offset from the top-left corner */
+    /* Which edges the active resize drag moves:
+     *   0 = bottom-right corner   1 = right edge only
+     *   2 = bottom edge only      3 = left edge only
+     *   4 = top edge only         5 = top-left corner
+     *   6 = top-right corner      7 = bottom-left corner
+     * The opposite edges stay pinned, so a left-edge drag moves the
+     * origin and the width together. */
+    int resize_axis;
     uint32_t last_title_tick;  /* double-click-to-maximize latch */
     int last_title_win;        /* window of last_title_tick (-1 = none) */
 

@@ -4535,42 +4535,68 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
     if (cursor_moved && !ctx->rmenu_mode && ctx->resize_win >= 0) {
         struct sprach_window *rw = &ctx->wins[ctx->resize_win];
         if (rw->slot >= 0 && !rw->hidden && !rw->maximized) {
-            int nw = ctx->mouse_x - rw->x + ctx->resize_dw;
-            int nh = ctx->mouse_y - rw->y + ctx->resize_dh;
-            if (ctx->resize_axis == 1)
-                nh = rw->h;         /* right edge: width only */
-            else if (ctx->resize_axis == 2)
-                nw = rw->w;         /* bottom edge: height only */
-            /* Bound the new size by the space actually left between
-             * the window's origin and the work-area edge, not by the
-             * raw screen size: a window anchored near the right or
-             * bottom edge could otherwise be enlarged straight off
-             * the screen / under the dock.  The floors win when less
-             * than that much room remains. */
-            int maxw = SCREEN_W - rw->x;
-            int maxh = WORK_AREA_H - (rw->y - WORK_AREA_Y);
-            if (maxw < 120)
-                maxw = 120;                 /* keep the 3 buttons */
-            if (maxh < SPRACH_TITLE_H + 40)
-                maxh = SPRACH_TITLE_H + 40;
+            int ax = ctx->resize_axis;
+            /* Start from the live rect and move only the edges the
+             * grab selected; the opposite edges stay pinned, which is
+             * what lets a left/top drag move the origin while the
+             * window grows away from the cursor. */
+            int nx = rw->x, ny = rw->y, nw = rw->w, nh = rw->h;
+            int fixed_r = rw->x + rw->w;
+            int fixed_b = rw->y + rw->h;
+            if (ax == 0 || ax == 1 || ax == 6)
+                nw = ctx->mouse_x - rw->x + ctx->resize_dw;
+            if (ax == 0 || ax == 2 || ax == 7)
+                nh = ctx->mouse_y - rw->y + ctx->resize_dh;
+            if (ax == 3 || ax == 5 || ax == 7) {
+                nx = ctx->mouse_x - ctx->resize_dl;
+                nw = fixed_r - nx;
+            }
+            if (ax == 4 || ax == 5 || ax == 6) {
+                ny = ctx->mouse_y - ctx->resize_dt;
+                nh = fixed_b - ny;
+            }
+            /* Clip the rect to the work area first, then apply the
+             * minimums (the 3 title buttons must always fit).  The
+             * floors win when less room remains, exactly as before. */
+            int area_r = SCREEN_W;
+            int area_b = WORK_AREA_Y + WORK_AREA_H;
+            if (nx < 0) {
+                nw += nx;
+                nx = 0;
+            }
+            if (ny < WORK_AREA_Y) {
+                nh += ny - WORK_AREA_Y;
+                ny = WORK_AREA_Y;
+            }
+            if (nx + nw > area_r)
+                nw = area_r - nx;
+            if (ny + nh > area_b)
+                nh = area_b - ny;
             if (nw < 120) nw = 120;
-            if (nw > maxw) nw = maxw;
             if (nh < SPRACH_TITLE_H + 40)
                 nh = SPRACH_TITLE_H + 40;
-            if (nh > maxh) nh = maxh;
-            if (nw != rw->w || nh != rw->h) {
+            if (nx != rw->x || ny != rw->y ||
+                nw != rw->w || nh != rw->h) {
                 int idx = (int)(rw - ctx->wins);
+                struct copland_surface *s =
+                    &ctx->shm->surfaces[rw->slot];
                 rw->buf = maximize_bufs[idx];
+                rw->x = nx;
+                rw->y = ny;
                 rw->w = nw;
                 rw->h = nh;
-                ctx->shm->surfaces[rw->slot].buffer_ptr =
-                    (uint32_t)(uintptr_t)rw->buf;
-                ctx->shm->surfaces[rw->slot].w = nw;
-                ctx->shm->surfaces[rw->slot].h = nh;
+                s->x = nx;
+                s->y = ny;
+                s->w = nw;
+                s->h = nh;
+                s->buffer_ptr = (uint32_t)(uintptr_t)rw->buf;
                 sprach_paint_window(ctx, rw);
                 copland_cmd_push(ctx->shm,
                                  COPLAND_CMD_RESIZE_SURFACE,
                                  rw->slot, nw, nh, 0, 0, 0);
+                copland_cmd_push(ctx->shm,
+                                 COPLAND_CMD_MOVE_SURFACE,
+                                 rw->slot, nx, ny, 0, 0, 0);
                 ctx->shm->dirty = 1;
             }
         } else {
@@ -5478,26 +5504,43 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
 
                     /* Resize grip: bottom-right 16×16 corner plus the right / bottom edge strips of a
                      * non-maximized window, checked BEFORE the title
-                     * bar so a grip always wins over a drag. */
+                     * bar so a grip always wins over a drag.  The left
+                     * edge strip and the two top corners are grips too;
+                     * the middle of the top edge is not, so the title
+                     * bar keeps its move drag. */
                     if (!w->maximized &&
-                        ctx->mouse_y >= w->y + SPRACH_TITLE_H &&
-                        (ctx->mouse_x >= w->x + cw - 16 ||
-                         ctx->mouse_y >= w->y + ch - 16)) {
-                        /* Corner grabs both axes; a pure right or
-                         * bottom edge grab resizes that axis only, so
-                         * a horizontal drag can never change the
-                         * height (and vice versa). */
-                        int rx = ctx->mouse_x >= w->x + cw - 16;
-                        int by = ctx->mouse_y >= w->y + ch - 16;
-                        ctx->resize_win = i;
-                        ctx->resize_axis = (rx && by) ? 0 : (rx ? 1 : 2);
-                        ctx->resize_dw = w->x + w->w - ctx->mouse_x;
-                        ctx->resize_dh = w->y + w->h - ctx->mouse_y;
-                        ctx->active = i;
-                        sprach_raise_window(ctx, i);
-                        ser_puts("[SPRACH] RESIZE START\n");
-                        hit = 1;
-                        break;
+                        ctx->mouse_x >= w->x - 1 &&
+                        ctx->mouse_x < w->x + cw + 1 &&
+                        ctx->mouse_y >= w->y - 1 &&
+                        ctx->mouse_y < w->y + ch + 1) {
+                        int lx_e = ctx->mouse_x < w->x + 16;
+                        int rx_e = ctx->mouse_x >= w->x + cw - 16;
+                        int ty_e = ctx->mouse_y < w->y + 16;
+                        int by_e = ctx->mouse_y >= w->y + ch - 16;
+                        int axis = -1;
+                        if (ty_e && (lx_e || rx_e))
+                            axis = lx_e ? 5 : 6;   /* top corners */
+                        else if (ctx->mouse_y >= w->y + SPRACH_TITLE_H &&
+                                 lx_e)
+                            axis = by_e ? 7 : 3;   /* left / bottom-left */
+                        else if (ctx->mouse_y >= w->y + SPRACH_TITLE_H &&
+                                 (rx_e || by_e))
+                            axis = (rx_e && by_e) ? 0 : (rx_e ? 1 : 2);
+                        if (axis >= 0) {
+                            ctx->resize_win = i;
+                            ctx->resize_axis = axis;
+                            ctx->resize_dw =
+                                w->x + w->w - ctx->mouse_x;
+                            ctx->resize_dh =
+                                w->y + w->h - ctx->mouse_y;
+                            ctx->resize_dl = ctx->mouse_x - w->x;
+                            ctx->resize_dt = ctx->mouse_y - w->y;
+                            ctx->active = i;
+                            sprach_raise_window(ctx, i);
+                            ser_puts("[SPRACH] RESIZE START\n");
+                            hit = 1;
+                            break;
+                        }
                     }
 
                     if (ctx->mouse_x >= w->x && ctx->mouse_x < w->x + cw &&
@@ -5737,6 +5780,8 @@ void _start(void)
     ctx.btn_was_down = 0;
     ctx.resize_win = -1;
     ctx.resize_axis = 0;
+    ctx.resize_dl = 0;
+    ctx.resize_dt = 0;
     ctx.last_title_tick = 0;
     ctx.last_title_win = -1;
     ctx.term_slot = -1;
