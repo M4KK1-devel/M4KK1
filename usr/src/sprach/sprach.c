@@ -648,6 +648,7 @@ int sprach_create_window(struct sprach_ctx *ctx, int idx, int x, int y,
     w->maximized = 0;
     w->btn_clicked = 0;
     w->click_tick = 0;
+    w->desktop = ctx->desktop_idx;
 
     /* Short title shown in the taskbar button */
     static const char *win_titles[SPRACH_WINDOW_COUNT] = {
@@ -3015,6 +3016,16 @@ static void sprach_win_close(struct sprach_ctx *ctx, int i)
     struct sprach_window *w = &ctx->wins[i];
     if (w->slot < 0)
         return;
+    /* Drop interaction state that still points at this window: an
+     * in-flight glide must finish NOW (its slot is about to be
+     * released), and a held drag/resize grip must not keep driving a
+     * surface that no longer exists. */
+    if (ctx->anim_win == i)
+        sprach_anim_cancel(ctx);
+    if (ctx->drag_win == i)
+        ctx->drag_win = -1;
+    if (ctx->resize_win == i)
+        ctx->resize_win = -1;
     w->btn_clicked = 1;
     w->click_tick = ctx->tick;
     ctx->shm->surfaces[w->slot].in_use = 0;
@@ -4435,11 +4446,23 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
         if (rw->slot >= 0 && !rw->hidden && !rw->maximized) {
             int nw = ctx->mouse_x - rw->x + ctx->resize_dw;
             int nh = ctx->mouse_y - rw->y + ctx->resize_dh;
-            if (nw < 120) nw = 120;         /* keep the 3 buttons */
-            if (nw > SCREEN_W) nw = SCREEN_W;
+            /* Bound the new size by the space actually left between
+             * the window's origin and the work-area edge, not by the
+             * raw screen size: a window anchored near the right or
+             * bottom edge could otherwise be enlarged straight off
+             * the screen / under the dock.  The floors win when less
+             * than that much room remains. */
+            int maxw = SCREEN_W - rw->x;
+            int maxh = WORK_AREA_H - (rw->y - WORK_AREA_Y);
+            if (maxw < 120)
+                maxw = 120;                 /* keep the 3 buttons */
+            if (maxh < SPRACH_TITLE_H + 40)
+                maxh = SPRACH_TITLE_H + 40;
+            if (nw < 120) nw = 120;
+            if (nw > maxw) nw = maxw;
             if (nh < SPRACH_TITLE_H + 40)
                 nh = SPRACH_TITLE_H + 40;
-            if (nh > WORK_AREA_H) nh = WORK_AREA_H;
+            if (nh > maxh) nh = maxh;
             if (nw != rw->w || nh != rw->h) {
                 int idx = (int)(rw - ctx->wins);
                 rw->buf = maximize_bufs[idx];
@@ -5653,6 +5676,7 @@ void _start(void)
     ctx.anim_kind = 0;
     ctx.anim_start = 0;
     ctx.anim_home_valid = 0;
+    ctx.clock_settings = 0;
 
     /* Restore persisted desktop settings (theme/vol/bt) AFTER the
      * defaults above so a saved value wins, but BEFORE the first

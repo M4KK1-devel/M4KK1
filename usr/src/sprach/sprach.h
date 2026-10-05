@@ -307,7 +307,6 @@ void sprach_handle_mouse(struct sprach_ctx *ctx);
 void sprach_raise_window(struct sprach_ctx *ctx, int idx);
 void sprach_raise_surface(struct sprach_ctx *ctx, int slot);
 int sprach_slot_is_ours(struct sprach_ctx *ctx, int i);
-void sprach_spawn_terminal(struct sprach_ctx *ctx);
 void sprach_poll_terminal(struct sprach_ctx *ctx);
 void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
                                   int sw, int sh, int lx, int ly);
