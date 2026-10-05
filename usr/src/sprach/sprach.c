@@ -3040,6 +3040,30 @@ static void sprach_win_close(struct sprach_ctx *ctx, int i)
         sprach_focus_fallback(ctx);
 }
 
+/* Move a window to the next virtual desktop (see the terminal
+ * equivalent above).  w->desktop is the only thing that changes, so
+ * the geometry the user arranged on each desktop survives the trip. */
+static void sprach_win_move_desktop(struct sprach_ctx *ctx, int i)
+{
+    struct sprach_window *w = &ctx->wins[i];
+    if (w->slot < 0)
+        return;
+    w->desktop = (w->desktop + 1) % SPRACH_DESKTOPS;
+    if (w->desktop == ctx->desktop_idx && !w->hidden)
+        ctx->shm->surfaces[w->slot].flags |= COPLAND_SURF_VISIBLE;
+    else
+        ctx->shm->surfaces[w->slot].flags &= ~COPLAND_SURF_VISIBLE;
+    if (ctx->active == i)
+        sprach_focus_fallback(ctx);
+    ctx->last_tbar_active = -999;
+    ctx->shm->dirty = 1;
+    ser_puts("[SPRACH] MOVE DESKTOP ");
+    print_u32((uint32_t)i);
+    ser_puts(" -> ");
+    print_u32((uint32_t)(w->desktop + 1));
+    ser_puts("\n");
+}
+
 static void sprach_win_minimize(struct sprach_ctx *ctx, int i)
 {
     struct sprach_window *w = &ctx->wins[i];
@@ -3148,6 +3172,28 @@ static void sprach_term_close(struct sprach_ctx *ctx)
     sprach_focus_fallback(ctx);
 }
 
+/* Move the terminal to the next virtual desktop.  Only the desktop
+ * tag changes; the visibility rule is re-applied so the window leaves
+ * the screen when it moves away from the current desktop (and comes
+ * back when that desktop is entered again). */
+static void sprach_term_move_desktop(struct sprach_ctx *ctx)
+{
+    if (ctx->term_slot < 0)
+        return;
+    ctx->term_desktop = (ctx->term_desktop + 1) % SPRACH_DESKTOPS;
+    if (ctx->term_desktop == ctx->desktop_idx && !ctx->term_hidden)
+        ctx->shm->surfaces[ctx->term_slot].flags |= COPLAND_SURF_VISIBLE;
+    else
+        ctx->shm->surfaces[ctx->term_slot].flags &= ~COPLAND_SURF_VISIBLE;
+    if (ctx->active < 0)
+        sprach_focus_fallback(ctx);
+    ctx->last_tbar_active = -999;
+    ctx->shm->dirty = 1;
+    ser_puts("[SPRACH] TERMINAL MOVE DESKTOP -> ");
+    print_u32((uint32_t)(ctx->term_desktop + 1));
+    ser_puts("\n");
+}
+
 static void sprach_term_minimize(struct sprach_ctx *ctx)
 {
     if (ctx->term_slot < 0)
@@ -3234,8 +3280,8 @@ static const char *const rmenu_theme_labels[6] = {
 /* mode 4 = window title-bar menu (sprach windows and the terminal
  * alike).  Item 1's label is swapped to "Restore" at draw time when
  * the target window is already maximized. */
-static const char *const rmenu_win_labels[3] = {
-    "Minimize", "Maximize", "Close",
+static const char *const rmenu_win_labels[4] = {
+    "Minimize", "Maximize", "Close", "Move to Desktop",
 };
 static const char rmenu_win_restore[] = "Restore";
 
@@ -3243,7 +3289,7 @@ static const char rmenu_win_restore[] = "Restore";
  * (3*RMENU_ITEM_H + 2*RMENU_PAD) backing store, sized for the
  * largest menu it ever shows. */
 #define WMENU_W     RMENU_ITEM_W
-#define WMENU_H     (3 * RMENU_ITEM_H + RMENU_PAD * 2)
+#define WMENU_H     (4 * RMENU_ITEM_H + RMENU_PAD * 2)
 static uint32_t wmenu_buf[WMENU_W * WMENU_H];
 
 static void sprach_draw_wmenu(struct sprach_ctx *ctx);
@@ -3326,7 +3372,7 @@ static void sprach_draw_wmenu(struct sprach_ctx *ctx)
     int maximized = ctx->rmenu_is_term ? ctx->term_maximized
         : (ctx->rmenu_win >= 0 && ctx->rmenu_win < SPRACH_WINDOW_COUNT
                ? ctx->wins[ctx->rmenu_win].maximized : 0);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         int iy = RMENU_PAD + i * RMENU_ITEM_H;
         if (ctx->mouse_y >= (int)s->y + iy &&
             ctx->mouse_y < (int)s->y + iy + RMENU_ITEM_H &&
@@ -3581,7 +3627,7 @@ static void sprach_handle_rclick(struct sprach_ctx *ctx)
             ctx->mouse_y >= ts->y &&
             ctx->mouse_y < ts->y + TERM_TITLE_H) {
             ctx->rmenu_mode = 4;
-            ctx->rmenu_items = 3;
+            ctx->rmenu_items = 4;
             ctx->rmenu_is_term = 1;
             ctx->rmenu_x = ctx->mouse_x;
             ctx->rmenu_y = ctx->mouse_y;
@@ -3600,7 +3646,7 @@ static void sprach_handle_rclick(struct sprach_ctx *ctx)
             ctx->mouse_y >= w->y &&
             ctx->mouse_y < w->y + SPRACH_TITLE_H) {
             ctx->rmenu_mode = 4;
-            ctx->rmenu_items = 3;
+            ctx->rmenu_items = 4;
             ctx->rmenu_win = i;
             ctx->rmenu_x = ctx->mouse_x;
             ctx->rmenu_y = ctx->mouse_y;
@@ -3705,7 +3751,7 @@ static int sprach_rmenu_activate(struct sprach_ctx *ctx)
         ctx->rmenu_mode = 0;
         ctx->rmenu_win = -1;
         ctx->rmenu_is_term = 0;
-        if (item < 0 || item >= 3)
+        if (item < 0 || item >= 4)
             return 1;   /* miss = close, swallow */
         /* Unified window actions — the same helpers the title-bar
          * buttons call, so menu and buttons can never drift. */
@@ -3714,16 +3760,20 @@ static int sprach_rmenu_activate(struct sprach_ctx *ctx)
                 sprach_term_minimize(ctx);
             else if (item == 1)
                 sprach_term_toggle_max(ctx);
-            else
+            else if (item == 2)
                 sprach_term_close(ctx);
+            else
+                sprach_term_move_desktop(ctx);
         } else if (rwin >= 0 && rwin < SPRACH_WINDOW_COUNT &&
                    ctx->wins[rwin].slot >= 0) {
             if (item == 0)
                 sprach_win_minimize(ctx, rwin);
             else if (item == 1)
                 sprach_win_toggle_max(ctx, rwin);
-            else
+            else if (item == 2)
                 sprach_win_close(ctx, rwin);
+            else
+                sprach_win_move_desktop(ctx, rwin);
         }
         return 1;
     }
