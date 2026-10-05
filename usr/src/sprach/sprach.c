@@ -1348,7 +1348,7 @@ void sprach_draw_menubar(struct sprach_ctx *ctx)
 
 #define CLOCK_POP_W     168
 #define CLOCK_POP_H     64
-#define ABOUT_POP_H     160         /* About panel + Settings picker */
+#define ABOUT_POP_H     160         /* tray control / About panel height */
 static uint32_t clock_popup_buf[CLOCK_POP_W * ABOUT_POP_H];
 
 /* Epoch → YYYY-MM-DD (proleptic Gregorian, good to 9999). */
@@ -1717,49 +1717,6 @@ void sprach_draw_clock_popup(struct sprach_ctx *ctx)
                 sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
                             10, 56, "-   (click to adjust)   +",
                             SPRACH_COL_MENUBAR_DIM);
-            }
-            ctx->shm->dirty = 1;
-            return;
-        }
-
-        if (ctx->clock_settings) {
-            /* System Settings panel: wallpaper theme picker.  Six
-             * theme swatches (two rows of three) painted with the
-             * actual theme gradient; click a swatch to apply it
-             * (see the clock-popup hit-test in sprach_handle_click).
-             * The current theme gets a highlight border. */
-            sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 96,
-                        "Wallpaper:",
-                        SPRACH_COL_MENUBAR_FG);
-            int cur = gui_wallpaper_get_theme();
-            for (int t = 0; t < 6; t++) {
-                int sx = 12 + (t % 3) * 48;
-                int sy = 108 + (t / 3) * 20;
-                uint32_t top, bot;
-                switch (t) {
-                case 0: top = 0x00000044u; bot = 0x0066FFu; break;
-                case 1: top = 0x00224488u; bot = 0x0044AACCu; break;
-                case 2: top = 0x00331166u; bot = 0x00AA44CCu; break;
-                case 3: top = 0x001A1A2Eu; bot = 0x00444466u; break;
-                case 4: top = 0x00663300u; bot = 0x00CCAA33u; break;
-                default: top = 0x00104010u; bot = 0x0030A030u; break;
-                }
-                /* swatch: vertical gradient in 6 steps */
-                for (int r = 0; r < 14; r++) {
-                    uint32_t f = (uint32_t)r * 0xFF / 13u;
-                    uint32_t c = (((top & 0xFF0000u) * (0xFF - f)
-                                   + (bot & 0xFF0000u) * f) >> 8)
-                                   & 0xFF0000u;
-                    c |= (((top & 0xFF00u) * (0xFF - f)
-                           + (bot & 0xFF00u) * f) >> 8) & 0xFF00u;
-                    c |= (((top & 0xFFu) * (0xFF - f)
-                           + (bot & 0xFFu) * f) >> 8) & 0xFFu;
-                    sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            sx, sy + r, 44, 1, c);
-                }
-                if (t == cur)
-                    sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            sx - 1, sy - 1, 46, 16, 0x003060C0);
             }
             ctx->shm->dirty = 1;
             return;
@@ -5231,7 +5188,6 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         int t = (ctx->mouse_x - tray_x0) / 20;
                         ctx->clock_open = 1;
                         ctx->clock_about = 1;
-                        ctx->clock_settings = 0;
                         ctx->tray_mode = t + 1;   /* 1 vol 2 net 3 bt */
                         ctx->clock_x = tray_x0 - 8;
                         if (ctx->clock_x < 0)
@@ -5330,26 +5286,6 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         ser_puts("\n");
                     }
                     hit = 1;
-                } else if (ctx->clock_settings) {
-                    if (lx >= 12 && ly >= 108 && ly < 148 &&
-                        lx < 12 + 3 * 48) {
-                        int t = (lx - 12) / 48;
-                        if (ly >= 128)
-                            t += 3;
-                        if (t >= 0 && t < 6) {
-                            gui_wallpaper_set_theme(t);
-                            sprach_cfg_save(ctx);
-                            ctx->shm->dirty = 1;
-                            sprach_desktop_paint(ctx);
-                            sprach_draw_clock_popup(ctx);
-                            ser_puts("[SPRACH] wallpaper theme -> ");
-                            print_u32((uint32_t)t);
-                            ser_puts("\n");
-                        }
-                        hit = 1;
-                    } else {
-                        hit = 1;   /* swallow other popup clicks */
-                    }
                 } else {
                     hit = 1;   /* swallow clicks inside the popup */
                 }
@@ -5840,7 +5776,6 @@ void _start(void)
     ctx.anim_kind = 0;
     ctx.anim_start = 0;
     ctx.anim_home_valid = 0;
-    ctx.clock_settings = 0;
 
     /* Restore persisted desktop settings (theme/vol/bt) AFTER the
      * defaults above so a saved value wins, but BEFORE the first

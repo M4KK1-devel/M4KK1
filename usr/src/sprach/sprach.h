@@ -190,7 +190,6 @@ struct sprach_ctx {
     int clock_x, clock_y;   /* popup top-left (screen space) */
     int clock_last_sec;  /* second of the last popup repaint */
     int clock_about;     /* 1 = popup shows "About This PC" info */
-    int clock_settings;  /* 1 = About panel is the settings placeholder */
 
     /* Tray control-panel mode when the popup was opened from a tray
      * glyph: 0 = normal clock/About, 1 = volume, 2 = network, 3 = bt */
