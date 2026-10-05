@@ -2294,6 +2294,18 @@ static void sprach_app_menu_activate(struct sprach_ctx *ctx, int mi)
 
 #define LP_W  SCREEN_W
 #define LP_H  (SCREEN_H - MENUBAR_H - TASKBAR_H)
+/* Launchpad grid: 4 columns of 160x110 cells from y=60.  The grid does
+ * not scroll, so only the cells that fit above the bottom of the
+ * overlay are reachable.  LP_MAX_CELLS bounds every loop that walks the
+ * grid: without it a cell past the last row blitted its 32x32 icon past
+ * the end of lp_buf into the following .bss objects, which is what made
+ * the launchpad raise die with EIP inside lp_buf. */
+#define LP_COLS      5
+#define LP_CELL_W    150
+#define LP_CELL_H    78
+#define LP_GRID_X    ((LP_W - LP_COLS * LP_CELL_W) / 2)
+#define LP_GRID_Y    60
+#define LP_MAX_CELLS (LP_COLS * ((LP_H - LP_GRID_Y) / LP_CELL_H))
 static uint32_t lp_buf[LP_W * LP_H];
 
 #define LP_MAX_APPS 40
@@ -2502,13 +2514,14 @@ static void lp_rebuild_visible(void)
             lp_visible[lp_vis_count++] = i;
     if (lp_sel >= lp_vis_count)
         lp_sel = lp_vis_count - 1;
+    /* A cell past the last row that fits is never drawn, so it must not
+     * be keyboard-selectable either. */
+    if (lp_sel >= LP_MAX_CELLS)
+        lp_sel = LP_MAX_CELLS - 1;
 }
 
-#define LP_COLS     4
-#define LP_CELL_W   160
-#define LP_CELL_H   110
-#define LP_GRID_X   ((LP_W - LP_COLS * LP_CELL_W) / 2)
-#define LP_GRID_Y   60
+/* (grid geometry and LP_MAX_CELLS live next to LP_W/LP_H so the
+ * filter and selection code above can bound itself by them) */
 
 int sprach_create_launchpad(struct sprach_ctx *ctx)
 {
@@ -2566,7 +2579,7 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
             ser_putc(d[--p]);
     }
     ser_puts("\n");
-    for (int c = 0; c < lp_vis_count; c++) {
+    for (int c = 0; c < lp_vis_count && c < LP_MAX_CELLS; c++) {
         int a = lp_visible[c];
         int cx = LP_GRID_X + (c % LP_COLS) * LP_CELL_W;
         int cy = LP_GRID_Y + (c / LP_COLS) * LP_CELL_H;
@@ -2587,7 +2600,11 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
                     uint32_t px = ic[yy * 32 + xx];
                     if (!(px >> 24))
                         continue;   /* transparent */
-                    lp_buf[(iy + yy) * LP_W + ix + xx] = px;
+                    int dx = ix + xx;
+                    int dy = iy + yy;
+                    if (dx < 0 || dx >= LP_W || dy < 0 || dy >= LP_H)
+                        continue;   /* keep every write inside lp_buf */
+                    lp_buf[dy * LP_W + dx] = px;
                 }
         }
         /* name centered under the icon */
@@ -3932,7 +3949,7 @@ void sprach_launchpad_toggle(struct sprach_ctx *ctx, int open)
         /* Raise above every client window — DIAGNOSTIC: still disabled,
          * bisecting the post-open EXC (EIP lands inside lp_buf).
          * draw stays ENABLED this round. */
-        /* sprach_raise_surface(ctx, ctx->lp_slot); */
+        sprach_raise_surface(ctx, ctx->lp_slot);
         sprach_draw_launchpad(ctx);
         ser_puts("[SPRACH] launchpad open\n");
     } else {
@@ -3999,7 +4016,14 @@ static int sprach_launchpad_key(struct sprach_ctx *ctx, char ch)
     if (ch == '\t') {   /* Tab: next match, wrap around */
         if (lp_vis_count == 0)
             return 1;
-        lp_sel = (lp_sel + 1) % lp_vis_count;
+        /* Only the cells that fit are drawn, so Tab must wrap within
+         * them; the search filter is how apps below the fold are
+         * reached. */
+        {
+            int lp_nav = lp_vis_count < LP_MAX_CELLS
+                ? lp_vis_count : LP_MAX_CELLS;
+            lp_sel = (lp_sel + 1) % lp_nav;
+        }
         ser_puts("[SPRACH] launchpad: select ");
         {
             char d2[4];
