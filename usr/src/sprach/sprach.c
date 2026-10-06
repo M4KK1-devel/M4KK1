@@ -2999,14 +2999,26 @@ static void sprach_anim_tick(struct sprach_ctx *ctx)
         ser_puts("[SPRACH] ANIM END\n");
         return;
     }
-    /* ease-out quadratic progress: 0 -> 256 over the glide.
-     * p = 256 - 256*((d-k)/d)^2: starts fast (big steps), settles
-     * into the target.  The complement formula was the bug the
-     * anim_probe pixel evidence caught: taking the REMAINING
-     * fraction as the progress teleported the window 96% of the
-     * way on the first tick (probe saw the minimize vanish into
-     * the dock instantly instead of gliding). */
-    e = 256u - ((d - k) * (d - k) * 256u) / (d * d);
+    /* Apple-style motion curves, in 8-bit fixed point (0..256).
+     *
+     * A show SPRINGS into place: easeOutBack with a ~4% overshoot, so
+     * the window decelerates and settles instead of stopping dead.  A
+     * hide ACCELERATES away into the Dock: easeInQuad reads as the
+     * window being pulled in.  Running one symmetric ease-out for both
+     * directions was what made the motion feel mechanical. */
+    {
+        uint32_t u = (k * 256u) / d;
+
+        if (ctx->anim_kind == 2) {
+            /* easeOutBack, c1 = 1.0, c3 = 2.0: peaks ~4% past the
+             * target at t = 2/3, then settles back onto it. */
+            int w = (int)u - 256;
+            e = (uint32_t)(256 + (w * w * w) / 32768 + (w * w) / 256);
+        } else {
+            /* easeInQuad */
+            e = (u * u) / 256u;
+        }
+    }
     nx = ctx->anim_from_x +
          ((ctx->anim_to_x - ctx->anim_from_x) * (int)e) / 256;
     ny = ctx->anim_from_y +
