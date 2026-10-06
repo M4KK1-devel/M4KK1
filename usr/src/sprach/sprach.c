@@ -2160,6 +2160,21 @@ static void sprach_app_menu_force_quit(struct sprach_ctx *ctx)
             m4k_kill(ctx->term_pid, 2 /* SIGKILL */);
         ctx->term_slot = -1;
         ctx->term_pid = -1;
+        ctx->term_hidden = 0;
+        ctx->term_maximized = 0;
+        n++;
+    }
+
+    /* The Super+E file manager is its own process, and the loop below
+     * only hides its surface.  Left alone it keeps running with no
+     * window and fm_pid stays armed, so the next Super+E is answered
+     * by "already running" for a window the user cannot see. */
+    if (ctx->fm_pid > 0) {
+        ser_puts("[SPRACH] FQ-WIN: /bin/fm (pid ");
+        print_u32((uint32_t)ctx->fm_pid);
+        ser_puts(")\n");
+        m4k_kill(ctx->fm_pid, 2 /* SIGKILL */);
+        ctx->fm_pid = -1;
         n++;
     }
 
@@ -2195,6 +2210,13 @@ static void sprach_app_menu_force_quit(struct sprach_ctx *ctx)
     ser_puts("[SPRACH] force quit: closed ");
     print_u32((uint32_t)n);
     ser_puts(" window(s)\n");
+
+    /* Nothing owns the keyboard now.  The focused client was only
+     * hidden, so the evaporation check in sprach_poll_new_clients
+     * (which watches in_use) never fires for it, and keystrokes
+     * would keep going to a window that is no longer on screen. */
+    focus_fg_slot = -1;
+
     ctx->active = -1;
     ctx->last_tbar_active = -999;
     ctx->shm->dirty = 1;
