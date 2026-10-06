@@ -21,27 +21,27 @@ void sprach_mode_init(struct sprach_ctx *ctx)
     ctx->active = 2;
 }
 
-/* Raise window idx to the top of the composite order */
+/* Raise window idx to the top of the composite order.
+ *
+ * This used to reimplement the raise with a raw surface-struct swap that
+ * only stepped over the menubar and the taskbar, so the "top" slot it
+ * picked was normally a client window, the clock popup, the launchpad or
+ * the app panel.  Swapping a demo window with one of those moved that
+ * surface's pixels into the window's old slot while every ctx owner
+ * (term_slot / clock_slot / menu_slot / lp_slot / panel_slot / wmenu_slot
+ * and the other windows) kept pointing at the old number, so SPACE/ENTER
+ * scrambled the chrome.  sprach.c already has the chrome-aware raiser —
+ * it relocates into a free slot above the stack and re-points every
+ * tracked owner — so delegate to it instead of duplicating the logic. */
 static void sprach_raise(struct sprach_ctx *ctx, int idx)
 {
     struct sprach_window *w = &ctx->wins[idx];
+
     if (w->slot < 0)
         return;
 
-    /* Find the highest window slot (skip menubar + taskbar) */
-    int top = -1;
-    for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
-        if (ctx->shm->surfaces[i].in_use &&
-            i != ctx->taskbar_slot &&
-            i != ctx->menubar_slot)
-            top = i;
-    if (top < 0 || top == w->slot)
-        return;
-
-    struct copland_surface tmp = ctx->shm->surfaces[top];
-    ctx->shm->surfaces[top] = ctx->shm->surfaces[w->slot];
-    ctx->shm->surfaces[w->slot] = tmp;
-    w->slot = top;
+    /* sprach_raise_surface() re-points w->slot itself. */
+    sprach_raise_surface(ctx, w->slot);
 }
 
 static void sprach_activate(struct sprach_ctx *ctx, int idx)
