@@ -180,7 +180,6 @@ struct sprach_ctx {
     /* Taskbar redraw caching: only repaint when state actually changes */
     int last_tbar_active;    /* active window index (-1 = terminal focus) */
     uint32_t last_tbar_win;  /* per-window slot/hidden bitmask */
-    int last_tbar_minute;    /* last rendered epoch-minute (HH:MM clock) */
 
     /* Menubar clock cache: last rendered epoch-second (HH:MM:SS clock) */
     int menu_last_second;
@@ -229,8 +228,6 @@ struct sprach_ctx {
      * range too).  Desktop 0 is the initial one. */
 #define SPRACH_DESKTOPS 4
 
-    /* Launchpad app list (scanned from /bin at open time) */
-    int lp_count;
 
     /* Context menu (right-click, conditional): rmenu_mode 0 = closed,
      * 1 = desktop wallpaper menu (New Terminal / Change Wallpaper /

@@ -30,7 +30,7 @@
  *   - Dock buttons: active-window caching no longer pins "-2" while a
  *     terminal runs, so button clicks switch focus + repaint the dock;
  *     the click path also invalidates the highlight cache directly.
- *   - Dock clock: right-aligned HH:MM, repainted only on minute change.
+ *   - Dock: window buttons only; the HH:MM:SS clock lives on the menubar.
  */
 
 #include "../lib/libgui.h"
@@ -1220,7 +1220,6 @@ int sprach_taskbar_dirty(struct sprach_ctx *ctx)
     if (dirty) {
         ctx->last_tbar_active = ctx->active;
         ctx->last_tbar_win = wstate;
-        ctx->last_tbar_minute = 0;
         ctx->dock_hover_painted = ctx->dock_hover;
     }
     return dirty;
@@ -3939,7 +3938,6 @@ void sprach_launchpad_toggle(struct sprach_ctx *ctx, int open)
         lp_query_len = 0;
         lp_sel = -1;
         lp_rebuild_visible();
-        ctx->lp_count = lp_app_count;
         ctx->shm->surfaces[ctx->lp_slot].flags |=
             COPLAND_SURF_VISIBLE;
         /* Raise above every client window — DIAGNOSTIC: still disabled,
@@ -5818,7 +5816,6 @@ void _start(void)
     ctx.term_normal_h = 0;
     ctx.last_tbar_active = -999;
     ctx.last_tbar_win = 0xFFFFFFFFu;
-    ctx.last_tbar_minute = -1;
     ctx.menu_last_second = -1;
     ctx.clock_open = 0;
     ctx.clock_slot = -1;
@@ -5837,7 +5834,6 @@ void _start(void)
     ctx.panel_mode = 0;
     ctx.lp_open = 0;
     ctx.lp_slot = -1;
-    ctx.lp_count = 0;
     ctx.term_desktop = 0;
     ctx.show_desktop_mode = 0;
     ctx.sd_hid_mask = 0;
