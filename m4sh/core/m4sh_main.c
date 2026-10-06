@@ -38,6 +38,7 @@ musr_cmd_t musr_cmd_table[] = {
     {"last",   musr_cmd_last,   "Show uptime"},
     {"date",   musr_cmd_date,   "Show date/time"},
     {"clear",  musr_cmd_clear,  "Clear screen"},
+    {"rain",   musr_cmd_rain,   "Matrix-style digital rain"},
     {"uname",  musr_cmd_uname,  "System info"},
     {"free",   musr_cmd_free,   "Memory stats"},
     {"df",     musr_cmd_df,     "Disk usage"},

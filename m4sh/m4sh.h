@@ -934,6 +934,7 @@ void musr_cmd_export(int, char **);
 void musr_cmd_last(int, char **);
 void musr_cmd_date(int, char **);
 void musr_cmd_clear(int, char **);
+void musr_cmd_rain(int, char **);
 void musr_cmd_uname(int, char **);
 void musr_cmd_free(int, char **);
 void musr_cmd_df(int, char **);
