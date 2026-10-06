@@ -5291,6 +5291,21 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         ctx->clock_y = MENUBAR_H;
                         ctx->clock_last_sec = -1;
                         if (ctx->clock_slot >= 0) {
+                            /* A tray panel opened from the menubar
+                             * parked this surface at the tray x and
+                             * ABOUT_POP_H tall.  The time view is
+                             * CLOCK_POP_H, so restore the geometry
+                             * or the popup stays oversized and
+                             * misplaced, showing the old panel's
+                             * pixels below the clock. */
+                            ctx->shm->surfaces[ctx->clock_slot].x =
+                                ctx->clock_x;
+                            ctx->shm->surfaces[ctx->clock_slot].y =
+                                ctx->clock_y;
+                            ctx->shm->surfaces[ctx->clock_slot].w =
+                                CLOCK_POP_W;
+                            ctx->shm->surfaces[ctx->clock_slot].h =
+                                CLOCK_POP_H;
                             ctx->shm->surfaces[ctx->clock_slot].flags |=
                                 COPLAND_SURF_VISIBLE;
                         }
@@ -5320,7 +5335,8 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                 ctx->mouse_x >= ctx->clock_x &&
                 ctx->mouse_x < ctx->clock_x + CLOCK_POP_W &&
                 ctx->mouse_y >= ctx->clock_y &&
-                ctx->mouse_y < ctx->clock_y + ABOUT_POP_H) {
+                ctx->mouse_y < ctx->clock_y +
+                    (int)ctx->shm->surfaces[ctx->clock_slot].h) {
                 /* Settings swatches: apply the clicked theme and
                  * force a full repaint (wallpaper + chrome).
                  * Bluetooth panel: clicking the radio line toggles
