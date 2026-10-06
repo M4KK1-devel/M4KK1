@@ -4085,6 +4085,17 @@ void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
         else
             ctx->shm->surfaces[ctx->wins[i].slot].flags &=
                 ~COPLAND_SURF_VISIBLE;
+        /* Show-desktop stays in force across the switch.  The toggle
+         * only walked the desktop it was pressed on, so a window on
+         * the desktop being entered would otherwise pop up in the
+         * middle of "show desktop".  Hide it here too and record it,
+         * so the eventual restore brings it back with the rest. */
+        if (ctx->show_desktop_mode && vis) {
+            ctx->wins[i].hidden = 1;
+            ctx->shm->surfaces[ctx->wins[i].slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+            ctx->sd_hid_mask |= 1u << i;
+        }
     }
     if (ctx->term_slot >= 0) {
         int vis = (ctx->term_desktop == desk) && !ctx->term_hidden;
@@ -4094,6 +4105,12 @@ void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
         else
             ctx->shm->surfaces[ctx->term_slot].flags &=
                 ~COPLAND_SURF_VISIBLE;
+        if (ctx->show_desktop_mode && vis) {
+            ctx->term_hidden = 1;
+            ctx->shm->surfaces[ctx->term_slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+            ctx->sd_hid_mask |= 1u << SPRACH_WINDOW_COUNT;
+        }
     }
     ctx->last_tbar_active = -999;   /* dock indicator follows */
     sprach_draw_menubar(ctx);
