@@ -217,5 +217,21 @@ static void sprach_apple_mark(uint32_t *buf, int bw, int bh, int x0, int y0,
     }
 }
 
+
+/* -- window chrome (macOS) -- */
+#define MAC_WIN_BG        0x00FFFFFFu
+#define MAC_WIN_TITLE     0x00ECECECu
+#define MAC_WIN_TITLE2    0x00DCDCDCu
+#define MAC_WIN_EDGE      0x00B0B0B0u
+#define MAC_CLOSE         0x00FF5F57u
+#define MAC_MIN           0x00FEBC2Eu
+#define MAC_MAX           0x0028C840u
+#define MAC_DOT           0x00D0D0D0u
+#define MAC_RADIUS        8
+#define MAC_TL_R          5
+#define MAC_TL_Y          9
+#define MAC_TL_X0         12
+#define MAC_TL_GAP        16
+
 #endif /* _SPRACH_THEME_H_ */
 
