@@ -39,6 +39,7 @@
 #include "../lib/musr_inline.h"
 #include "../../../sys/src/copland/copland_proto.h"
 #include "sprach.h"
+#include "sprach_theme.h"
 
 /* Globals required by the m4sh.h ABI */
 int out_fd = 1;
@@ -717,54 +718,46 @@ static void sp_draw_circle(struct sprach_window *w, int cx, int cy,
 #endif
 }
 
-void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w)
-{
+void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w){
     int is_max = w->maximized;
     int cw = is_max ? SCREEN_W : w->w;
     int ch = is_max ? WORK_AREA_H : w->h;
-
-    sp_buf_fill(w, w->body);
-
-    /* Title bar */
-    sp_buf_rect(w, 0, 0, cw, SPRACH_TITLE_H, w->title);
-
-    /* Mac OS 9 Platinum window controls */
     int one_frame = (ctx->tick - w->click_tick <= 1) ? 1 : 0;
+    int pw, bx, by, r, i;
 
-    uint32_t col_close = (one_frame && w->btn_clicked == 1)
-                             ? SPRACH_COL_BTN_CLOSE_D : SPRACH_COL_BTN_CLOSE;
-    uint32_t col_min   = (one_frame && w->btn_clicked == 2)
-                             ? SPRACH_COL_BTN_MIN_D   : SPRACH_COL_BTN_MIN;
-    uint32_t col_max   = (one_frame && w->btn_clicked == 3)
-                             ? SPRACH_COL_BTN_MAX_D   : SPRACH_COL_BTN_MAX;
+    /* Body: macOS window white. */
+    sp_buf_fill(w, MAC_WIN_BG);
 
-    sp_draw_circle(w, CTRL_CLOSE_X + 1, CTRL_Y + 1, CTRL_SIZE / 2, SPRACH_COL_BTN_SHADOW);
-    sp_draw_circle(w, CTRL_MIN_X + 1, CTRL_Y + 1, CTRL_SIZE / 2, SPRACH_COL_BTN_SHADOW);
-    sp_draw_circle(w, CTRL_MAX_X + 1, CTRL_Y + 1, CTRL_SIZE / 2, SPRACH_COL_BTN_SHADOW);
+    /* Title bar: subtle vertical gradient (macOS unified toolbar). */
+    for (r = 0; r < SPRACH_TITLE_H; r++) {
+        uint32_t c = mac_lerp(MAC_WIN_TITLE, MAC_WIN_TITLE2,
+                              (r * 255) / (SPRACH_TITLE_H - 1));
+        sp_buf_rect(w, 0, r, cw, 1, c);
+    }
+    sp_buf_rect(w, 0, SPRACH_TITLE_H - 1, cw, 1, MAC_WIN_EDGE);
 
-    sp_draw_circle(w, CTRL_CLOSE_X, CTRL_Y, CTRL_SIZE / 2, col_close);
-    sp_draw_circle(w, CTRL_MIN_X,   CTRL_Y, CTRL_SIZE / 2, col_min);
-    sp_draw_circle(w, CTRL_MAX_X,   CTRL_Y, CTRL_SIZE / 2, col_max);
-
-    /* Pseudo-title bar text */
-    sp_buf_rect(w, CTRL_MAX_X + CTRL_SIZE + 8, 6, 48, 4, SPRACH_COL_TEXTBAR);
+    /* Traffic lights: close / minimise / zoom. */
+    for (i = 0; i < 3; i++) {
+        uint32_t c = (i == 0) ? MAC_CLOSE : (i == 1) ? MAC_MIN : MAC_MAX;
+        if (one_frame && w->btn_clicked == i + 1)
+            c = mac_blend(c, 0x00000000u, 96);
+        sp_draw_circle(w, MAC_TL_X0 + i * MAC_TL_GAP, MAC_TL_Y, MAC_TL_R, c);
+    }
 
     /* Progress bar (tick-driven) */
-    int pw = (int)((ctx->tick * 3) % (uint32_t)(cw - 24));
-    sp_buf_rect(w, 12, ch - 20, pw, 8, SPRACH_COL_ACCENT);
+    pw = (int)((ctx->tick * 3) % (uint32_t)(cw - 24));
+    sp_buf_rect(w, 12, ch - 20, pw, 8, MAC_ACCENT);
 
     /* Bouncing dot */
-    int bx = (int)((ctx->tick * 5 + (uint32_t)(w->slot + 1) * 37)
-                   % (uint32_t)(cw - 24)) + 12;
-    int by = (int)((ctx->tick * 7 + (uint32_t)(w->slot + 1) * 53)
-                   % (uint32_t)(ch - 44)) + SPRACH_TITLE_H + 8;
-    sp_buf_rect(w, bx, by, 6, 6, SPRACH_COL_DOT);
+    bx = (int)((ctx->tick * 5 + (uint32_t)(w->slot + 1) * 37)
+               % (uint32_t)(cw - 24)) + 12;
+    by = (int)((ctx->tick * 7 + (uint32_t)(w->slot + 1) * 53)
+               % (uint32_t)(ch - 44)) + SPRACH_TITLE_H + 8;
+    sp_buf_rect(w, bx, by, 6, 6, MAC_DOT);
 
-    /* Border */
-    sp_buf_rect(w, 0, 0, cw, 1, SPRACH_COL_BORDER);
-    sp_buf_rect(w, 0, 0, 1, ch, SPRACH_COL_BORDER);
-    sp_buf_rect(w, 0, ch - 1, cw, 1, SPRACH_COL_BORDER);
-    sp_buf_rect(w, cw - 1, 0, 1, ch, SPRACH_COL_BORDER);
+    /* Rounded outer edge. */
+    mac_stroke_round(w->buf, w->w, w->h, 0, 0, cw, ch, MAC_RADIUS,
+                     MAC_WIN_EDGE);
 
     if (one_frame)
         w->btn_clicked = 0;
@@ -966,7 +959,6 @@ int sprach_create_taskbar(struct sprach_ctx *ctx)
     return -1;
 }
 
-#include "sprach_theme.h"
 
 void sprach_draw_taskbar(struct sprach_ctx *ctx)
 {
