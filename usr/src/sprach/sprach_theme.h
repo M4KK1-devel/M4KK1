@@ -191,5 +191,31 @@ static void mac_hline(uint32_t *buf, int bw, int bh, int x, int y, int w,
     mac_span(buf, bw, bh, x, y, w, c, 255);
 }
 
+
+/* -- menubar palette (macOS system greys) -- */
+#define MAC_BAR_BG        0x00F6F6F6u
+#define MAC_BAR_BG2       0x00E8E8E8u
+#define MAC_BAR_EDGE      0x00C8C8C8u
+#define MAC_BAR_TEXT      0x00202020u
+#define MAC_BAR_TEXT_DIM  0x00606060u
+
+/* Apple-style mark, 12 rows x 11 columns. */
+static void sprach_apple_mark(uint32_t *buf, int bw, int bh, int x0, int y0,
+                              uint32_t c)
+{
+    static const unsigned short rows[12] = {
+        0x060, 0x0E0, 0x0C0, 0x1F8, 0x3FC, 0x7FE,
+        0x7FE, 0x7FE, 0x7FE, 0x3FC, 0x1F8, 0x0F0
+    };
+    int r, col;
+
+    for (r = 0; r < 12; r++) {
+        for (col = 0; col < 11; col++) {
+            if (rows[r] & (1u << (10 - col)))
+                mac_span(buf, bw, bh, x0 + col, y0 + r, 1, c, 255);
+        }
+    }
+}
+
 #endif /* _SPRACH_THEME_H_ */
 

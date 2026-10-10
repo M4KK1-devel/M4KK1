@@ -1283,47 +1283,67 @@ int sprach_create_menubar(struct sprach_ctx *ctx)
  * reserved), right: HH:MM:SS clock (repainted once per second by the
  * main loop; see menu_last_second).  Clicking the clock area toggles
  * a popup clock window (see sprach_handle_click / clock_open). */
-void sprach_draw_menubar(struct sprach_ctx *ctx)
-{
-    sp_fill(menubar_buf, SCREEN_W * MENUBAR_H, SPRACH_COL_MENUBAR_BG);
+void sprach_draw_menubar(struct sprach_ctx *ctx){
+    int i;
+    int epoch;
+    int total_sec;
+    int hours, minutes, seconds;
+    char time_str[9];
+    int ty = (MENUBAR_H - 7) / 2;
 
-    /* Bottom separator */
-    sp_rect(menubar_buf, SCREEN_W, MENUBAR_H, 0, MENUBAR_H - 1, SCREEN_W, 1, SPRACH_COL_BORDER);
+    mac_grad_v(menubar_buf, SCREEN_W, MENUBAR_H, 0, 0, SCREEN_W, MENUBAR_H,
+               0, MAC_BAR_BG, MAC_BAR_BG2);
+    mac_hline(menubar_buf, SCREEN_W, MENUBAR_H, 0, MENUBAR_H - 1, SCREEN_W,
+              MAC_BAR_EDGE);
 
-    /* Left: system name — bold (double-strike), black */
-    sp_draw_str_bold(menubar_buf, SCREEN_W, MENUBAR_H, 8, (MENUBAR_H - 7) / 2,
-                     "M4KK1", SPRACH_COL_MENUBAR_FG);
+    sprach_apple_mark(menubar_buf, SCREEN_W, MENUBAR_H, 9,
+                      (MENUBAR_H - 12) / 2, MAC_BAR_TEXT);
+    sp_draw_str_bold(menubar_buf, SCREEN_W, MENUBAR_H, 24, ty,
+                     "M4KK1", MAC_BAR_TEXT);
 
-    /* Center: current desktop index ("Desktop 1"; future workspaces
-     * will change desktop_idx). */
+    {
+        static const char *mtitle[5] = {
+            "File", "Edit", "View", "Window", "Help"
+        };
+        int mx = 24 + 5 * 7 + 12;
+        for (i = 0; i < 5; i++) {
+            const char *p = mtitle[i];
+            int w = 0;
+            while (p[w])
+                w++;
+            sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, mx, ty, p,
+                        MAC_BAR_TEXT);
+            mx += w * 6 + 14;
+        }
+    }
+
     {
         char desk[16];
-        musr_strncpy(desk, "Desktop ", sizeof(desk) - 1);
         int n = 8;
         int v = ctx->desktop_idx + 1;
         char tmp[8];
         int t = 0;
+        int dw = 0;
+        const char *p;
+
+        musr_strncpy(desk, "Desktop ", sizeof(desk) - 1);
         do { tmp[t++] = '0' + v % 10; v /= 10; } while (v);
         while (t && n < (int)sizeof(desk) - 1)
             desk[n++] = tmp[--t];
-        desk[n] = '\0';
-        int dw = 0;
-        for (const char *p = desk; *p; p++)
+        desk[n] = 0;
+        for (p = desk; *p; p++)
             dw += 6;
         sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, (SCREEN_W - dw) / 2,
-                    (MENUBAR_H - 7) / 2, desk, SPRACH_COL_MENUBAR_TXT);
+                    ty, desk, MAC_BAR_TEXT_DIM);
     }
 
-    /* Right: clock HH:MM:SS from system time (S_TIME → kernel RTC) */
-    int epoch = musr_sc_time();
+    epoch = musr_sc_time();
     if (epoch < 0)
-        epoch = 0;   /* unset RTC → fall back to 00:00:00 */
-    int total_sec = epoch % 86400;
-    int hours = total_sec / 3600;
-    int minutes = (total_sec % 3600) / 60;
-    int seconds = total_sec % 60;
-
-    char time_str[9];
+        epoch = 0;
+    total_sec = epoch % 86400;
+    hours = total_sec / 3600;
+    minutes = (total_sec % 3600) / 60;
+    seconds = total_sec % 60;
     time_str[0] = '0' + (char)(hours / 10);
     time_str[1] = '0' + (char)(hours % 10);
     time_str[2] = ':';
@@ -1332,38 +1352,27 @@ void sprach_draw_menubar(struct sprach_ctx *ctx)
     time_str[5] = ':';
     time_str[6] = '0' + (char)(seconds / 10);
     time_str[7] = '0' + (char)(seconds % 10);
-    time_str[8] = '\0';
+    time_str[8] = 0;
 
-    int tx = SCREEN_W - 8 * 7 - 8;
-    int ty = 4;
-    for (int i = 0; i < 8; i++)
-        sp_draw_char(menubar_buf, SCREEN_W, MENUBAR_H, tx + i * 7, ty,
-                     time_str[i], SPRACH_COL_MENUBAR_FG);
-
-    /* ── System tray: three 16x16 glyphs left of the clock ──
-     * (volume, network, bluetooth).  Icons are simple hand-drawn
-     * shapes (sp_icon_* helpers below); the network glyph reflects
-     * the REAL interface state via S_NETINFO.  Click handlers live
-     * in sprach_handle_click (TRAY_* hit zones). */
     {
-        int tray_x = tx - TRAY_W - 8;
-        uint32_t ip, mask, gw;
-        uint32_t net_up = musr_sc3(S_NETINFO, (uint32_t)&ip,
-                                   (uint32_t)&mask, (uint32_t)&gw);
-        sp_icon_volume(menubar_buf, SCREEN_W, MENUBAR_H,
-                       tray_x, 4, SPRACH_COL_MENUBAR_FG);
-        sp_icon_network(menubar_buf, SCREEN_W, MENUBAR_H,
-                        tray_x + 20, 4, SPRACH_COL_MENUBAR_FG,
-                        net_up != 0);
-        sp_icon_bluetooth(menubar_buf, SCREEN_W, MENUBAR_H,
-                          tray_x + 40, 4, SPRACH_COL_MENUBAR_FG,
-                          ctx->bt_on);
-    }
+        int tx = SCREEN_W - 8 * 7 - 10;
+        for (i = 0; i < 8; i++)
+            sp_draw_char(menubar_buf, SCREEN_W, MENUBAR_H, tx + i * 7, ty,
+                         time_str[i], MAC_BAR_TEXT);
 
-    /* Clock popup (toggled by clicking the clock area) is drawn on its
-     * OWN surface (clock_popup_buf) below the menubar — the menubar
-     * buffer is only 24px tall, painting a popup into it would run
-     * off the end.  See sprach_draw_clock_popup(). */
+        {
+            int tray_x = tx - TRAY_W - 8;
+            uint32_t ip, mask, gw;
+            uint32_t net_up = musr_sc3(S_NETINFO, (uint32_t)&ip,
+                                       (uint32_t)&mask, (uint32_t)&gw);
+            sp_icon_volume(menubar_buf, SCREEN_W, MENUBAR_H,
+                           tray_x, 4, MAC_BAR_TEXT);
+            sp_icon_network(menubar_buf, SCREEN_W, MENUBAR_H,
+                            tray_x + 20, 4, MAC_BAR_TEXT, net_up != 0);
+            sp_icon_bluetooth(menubar_buf, SCREEN_W, MENUBAR_H,
+                              tray_x + 40, 4, MAC_BAR_TEXT, ctx->bt_on);
+        }
+    }
 }
 
 /* ── Clock popup window (own surface under the menubar) ── */
