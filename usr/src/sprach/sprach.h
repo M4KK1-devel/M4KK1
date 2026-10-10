@@ -131,6 +131,20 @@ struct sprach_window {
  * surface, routes clicks/chords, raises it in z-order and forwards
  * keyboard input through the term_mailbox ring. */
 
+/* Concurrent motion glides.  One entry per animating surface: the demo
+ * windows plus the terminal is the worst case at boot.  A pool rather
+ * than a single slot, because a second minimize/restore used to cancel
+ * the first mid-flight and teleport it. */
+#define SPRACH_ANIM_MAX 4
+
+struct sprach_anim {
+    int      win;       /* window index, -2 = terminal, -1 = free */
+    int      kind;      /* 1 = hide (glide out), 2 = show (glide in) */
+    uint32_t start;     /* tick the glide begins (stagger support) */
+    int      from_x, from_y;
+    int      to_x, to_y;
+};
+
 struct sprach_ctx {
     struct copland_shm *shm;
     struct sprach_window wins[SPRACH_WINDOW_COUNT];
@@ -276,20 +290,18 @@ struct sprach_ctx {
     int term_drag;
     int term_drag_dx, term_drag_dy;
 
-    /* Motion interpolation (window open/close glide): anim_win is
-     * -1 = none, a ctx->wins index, or -2 for the terminal
-     * surface.  anim_kind 1 = minimize (glide INTO the dock
-     * icon; the surface hides on the final frame), 2 = restore
-     * (glide OUT of it).  anim_from/to are surface-space
-     * anchors; anim_home_* remember where a minimized TERMINAL
-     * lived (its only position store IS the surface). */
-    int anim_win;
-    int anim_kind;
-    uint32_t anim_start;
-    int anim_from_x, anim_from_y;
-    int anim_to_x, anim_to_y;
-    int anim_home_x, anim_home_y;
-    int anim_home_valid;
+    /* Motion interpolation (window show/hide glide).  A small pool so
+     * a second minimize/restore does not cancel the first and
+     * teleport it; each entry glides one surface.  `win` is a window
+     * index, or -2 for the terminal.  `kind` 1 = hide (glide INTO the
+     * Dock taskbar), 2 = show (glide OUT of it).  `start` is the tick
+     * the glide begins, which also lets a caller stagger an entry.
+     * from/to are surface-space anchors. */
+    struct sprach_anim anims[SPRACH_ANIM_MAX];
+    /* Where a minimized TERMINAL lived -- its surface itself now sits
+     * at the Dock, so this is the only record of the real position. */
+    int term_home_x, term_home_y;
+    int term_home_valid;
 };
 
 /* Core services (sprach.c) */
@@ -315,6 +327,8 @@ void sprach_spawn_terminal(struct sprach_ctx *ctx);
 void sprach_handle_mouse(struct sprach_ctx *ctx);
 void sprach_raise_window(struct sprach_ctx *ctx, int idx);
 void sprach_raise_surface(struct sprach_ctx *ctx, int slot);
+int sprach_anim_active(struct sprach_ctx *ctx, int win);
+void sprach_anim_fly_in(struct sprach_ctx *ctx, int idx, uint32_t delay);
 int sprach_slot_is_ours(struct sprach_ctx *ctx, int i);
 void sprach_poll_terminal(struct sprach_ctx *ctx);
 void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,

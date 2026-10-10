@@ -778,7 +778,7 @@ void sprach_commit_layout(struct sprach_ctx *ctx)
         struct sprach_window *w = &ctx->wins[i];
         if (w->slot < 0 || w->hidden)
             continue;
-        if (ctx->anim_win == i)
+        if (sprach_anim_active(ctx, i))
             continue;   /* gliding: anim_tick owns the position */
         copland_cmd_push(ctx->shm, COPLAND_CMD_MOVE_SURFACE,
                          w->slot, w->x, w->y, 0, 0, 0);
@@ -966,67 +966,90 @@ int sprach_create_taskbar(struct sprach_ctx *ctx)
     return -1;
 }
 
+#include "sprach_theme.h"
+
 void sprach_draw_taskbar(struct sprach_ctx *ctx)
 {
-    sp_fill(taskbar_buf, SCREEN_W * TASKBAR_H, SPRACH_COL_TASKBAR_BG);
-
     int icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
     int bx = DOCK_PAD;
+    int i;
+    int hover_x = -1;
 
-    /* Hover highlight plate (taskbar-hover-preview): painted BEFORE
-     * the icons so it sits UNDER them — a solid plate drawn after
-     * would cover the 32x32 icon entirely.  Dock_hover is the entry
-     * index from sprach_dock_hit() — same [launchpad][windows...]
-     * [terminal][launcher] order used by the icon loops below. */
+    /* -- Dock plate -------------------------------------------------
+     * macOS dock styling: a light panel with a subtle vertical
+     * gradient, a bright hairline along the top edge and a dimmer one
+     * directly under it.  Copland has no per-pixel alpha, so the plate
+     * is opaque; a genuinely floating dock would need the wallpaper to
+     * show through the corners, which the compositor cannot do. */
+    mac_grad_v(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W, TASKBAR_H,
+               0, MAC_DOCK_BG, MAC_DOCK_BG2);
+    mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W,
+              MAC_DOCK_EDGE_HI);
+    mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 1, SCREEN_W,
+              MAC_DOCK_EDGE);
+
+    /* Resolve the hovered entry to an x position once.  The icon loops
+     * below compare against it so the hovered icon can be lifted. */
     if (ctx->dock_hover >= 0) {
-        int hx = -1;
         int hidx = 0;
+        int hbx;
 
         if (hidx == ctx->dock_hover)
-            hx = DOCK_PAD;
+            hover_x = DOCK_PAD;
         hidx++;
-        int hbx = DOCK_PAD + DOCK_ICON_PITCH;
-        for (int i = 0; i < SPRACH_WINDOW_COUNT && hx < 0; i++) {
+        hbx = DOCK_PAD + DOCK_ICON_PITCH;
+        for (i = 0; i < SPRACH_WINDOW_COUNT && hover_x < 0; i++) {
             if (ctx->wins[i].slot < 0)
                 continue;
             if (hidx == ctx->dock_hover) {
-                hx = hbx;
+                hover_x = hbx;
                 break;
             }
             hidx++;
             hbx += DOCK_ICON_PITCH;
         }
-        if (hx < 0 && ctx->term_slot >= 0) {
+        if (hover_x < 0 && ctx->term_slot >= 0) {
             if (hidx == ctx->dock_hover)
-                hx = hbx;
+                hover_x = hbx;
             hidx++;
             hbx += DOCK_ICON_PITCH;
         }
-        if (hx < 0 && hidx == ctx->dock_hover)
-            hx = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-
-        if (hx >= 0)
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, hx - 2, icon_y - 2,
-                    DOCK_ICON_SIZE + 4, DOCK_ICON_SIZE + 4,
-                    SPRACH_COL_DOCK_HOVER);
+        if (hover_x < 0 && hidx == ctx->dock_hover)
+            hover_x = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
     }
 
-    /* Far-left: the Launchpad grid icon (nine-square).  Opens the
-     * app launcher overlay.  Uses the PNG grid icon when available,
-     * pixel-drawn fallback otherwise. */
+    /* The hovered icon sits on a translucent rounded tile and is lifted
+     * a few pixels: the closest a compositor without a scaler can get
+     * to the macOS magnification effect. */
+    if (hover_x >= 0) {
+        mac_fill_round_a(taskbar_buf, SCREEN_W, TASKBAR_H,
+                         hover_x - 4, icon_y - 6,
+                         DOCK_ICON_SIZE + 8, DOCK_ICON_SIZE + 12,
+                         10, MAC_ACCENT, 56);
+        mac_stroke_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                         hover_x - 4, icon_y - 6,
+                         DOCK_ICON_SIZE + 8, DOCK_ICON_SIZE + 12,
+                         10, MAC_ACCENT_DIM);
+    }
+
+    /* Far-left: the Launchpad grid icon (nine-square).  Opens the app
+     * launcher overlay; PNG grid icon when available, pixel-drawn
+     * fallback otherwise. */
     {
+        int iy = (bx == hover_x) ? icon_y - 4 : icon_y;
+
         if (icons_data_find("launchpad")) {
-            sp_icon_blit32(taskbar_buf, SCREEN_W, TASKBAR_H, bx, icon_y,
+            sp_icon_blit32(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
                            "launchpad");
         } else {
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx, icon_y,
+            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
                     DOCK_ICON_SIZE, DOCK_ICON_SIZE, 0x00506070);
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx + 1, icon_y + 1,
+            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx + 1, iy + 1,
                     DOCK_ICON_SIZE - 2, DOCK_ICON_SIZE - 2, 0x0080A0B0);
             for (int gy = 0; gy < 3; gy++)
                 for (int gx = 0; gx < 3; gx++) {
                     int c = bx + 6 + gx * 8;
-                    int r = icon_y + 6 + gy * 8;
+                    int r = iy + 6 + gy * 8;
                     sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, c, r, 5, 5,
                             ctx->lp_open ? 0x00FFFFFF : 0x00203040);
                 }
@@ -1034,29 +1057,34 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
         bx += DOCK_ICON_PITCH;
     }
 
-    /* One 32x32 icon per live window, left to right (icon only — no
-     * text buttons; the active window gets a bright indicator bar
-     * under its icon). */
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
+    /* One icon per live window, left to right.  macOS marks a running
+     * application with a small dot under its icon rather than a bar. */
+    for (i = 0; i < SPRACH_WINDOW_COUNT; i++) {
+        int active;
+        int iy;
+
         if (ctx->wins[i].slot < 0)
             continue;   /* closed: dock icon removed automatically */
 
-        int active = (i == ctx->active && ctx->term_slot < 0);
-        if (active)
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx - 2, icon_y + DOCK_ICON_SIZE + 2,
-                    DOCK_ICON_SIZE + 4, 3, SPRACH_COL_ACCENT);
-        sp_icon_window(taskbar_buf, SCREEN_W, TASKBAR_H, bx, icon_y,
+        active = (i == ctx->active && ctx->term_slot < 0);
+        iy = (bx == hover_x) ? icon_y - 4 : icon_y;
+        sp_icon_window(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
                        ctx->wins[i].title);
+        mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                       bx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
+                       active ? MAC_ACCENT : 0x00808088);
         bx += DOCK_ICON_PITCH;
     }
 
-    /* Terminal client window icon (when the terminal is alive) */
     if (ctx->term_slot >= 0) {
         int active = (ctx->active < 0);
-        if (active)
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx - 2, icon_y + DOCK_ICON_SIZE + 2,
-                    DOCK_ICON_SIZE + 4, 3, SPRACH_COL_ACCENT);
-        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, bx, icon_y, 0x006060A0);
+        int iy = (bx == hover_x) ? icon_y - 4 : icon_y;
+
+        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                         0x006060A0);
+        mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                       bx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
+                       active ? MAC_ACCENT : 0x00808088);
         bx += DOCK_ICON_PITCH;
     }
 
@@ -1064,24 +1092,19 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
      * /bin/terminal when none runs; otherwise focuses/restores it. */
     {
         int lx = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-        int launcher_active = (ctx->term_slot >= 0 && ctx->active < 0);
-        if (launcher_active)
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, lx - 2, icon_y + DOCK_ICON_SIZE + 2,
-                    DOCK_ICON_SIZE + 4, 3, SPRACH_COL_ACCENT);
-        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, lx, icon_y, 0x00306030);
+        int iy = (lx == hover_x) ? icon_y - 4 : icon_y;
+
+        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, lx, iy, 0x00306030);
+        if (ctx->term_slot >= 0 && ctx->active < 0)
+            mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                           lx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
+                           MAC_ACCENT);
     }
 
-    /* Window-title tooltip (taskbar-hover-preview) on a light chip at
-     * the dock's top-left (5x7 font, ends with an accent marker
-     * pixel).  Painted AFTER the icons so the chip stays readable
-     * even when it overlaps a hovered window icon. */
+    /* Window-title tooltip (taskbar-hover-preview) on a light chip.
+     * Painted last so the chip stays readable over a hovered icon. */
     if (ctx->dock_hover >= 0)
         sprach_dock_tip(ctx);
-
-
-    /* Top highlight edge (1px light line) */
-    sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W, 1,
-            SPRACH_COL_TASKBAR_TOP);
 }
 
 /* ── Dock hover hit-test (taskbar-hover-preview) ──
@@ -2859,32 +2882,54 @@ static int sprach_dock_entry_for_term(struct sprach_ctx *ctx)
 static void sprach_anim_start(struct sprach_ctx *ctx, int win, int kind,
                               int to_x, int to_y);
 
-/* Finish any in-flight glide NOW.  A half-minimized window hides
- * immediately; a half-restored one is simply left where it is (the
- * next drag/composite snaps it back to the model position). */
-static void sprach_anim_cancel(struct sprach_ctx *ctx)
+/* The pool entry gliding `win` (-2 = the terminal), or NULL. */
+static struct sprach_anim *sprach_anim_find(struct sprach_ctx *ctx, int win)
 {
+    int a;
+    for (a = 0; a < SPRACH_ANIM_MAX; a++)
+        if (ctx->anims[a].win == win)
+            return &ctx->anims[a];
+    return 0;
+}
+
+int sprach_anim_active(struct sprach_ctx *ctx, int win)
+{
+    return sprach_anim_find(ctx, win) != 0;
+}
+
+/* Finish one glide NOW.  A half-hidden window hides immediately; a
+ * half-shown one is simply left where it is (the next composite snaps
+ * it back to the model position). */
+static void sprach_anim_cancel_win(struct sprach_ctx *ctx, int win)
+{
+    struct sprach_anim *an = sprach_anim_find(ctx, win);
     int slot;
-    if (ctx->anim_win == -1)
+    if (!an)
         return;
-    slot = (ctx->anim_win == -2) ? ctx->term_slot
-                                 : ctx->wins[ctx->anim_win].slot;
-    if (ctx->anim_kind == 1 && slot >= 0 && slot < COPLAND_MAX_SURFACES)
+    slot = (an->win == -2) ? ctx->term_slot : ctx->wins[an->win].slot;
+    if (an->kind == 1 && slot >= 0 && slot < COPLAND_MAX_SURFACES)
         ctx->shm->surfaces[slot].flags &= ~COPLAND_SURF_VISIBLE;
-    ctx->anim_home_valid = 0;
-    ctx->anim_win = -1;
+    /* A cancelled hide still knows where the terminal lived, and the
+     * restore glide needs that; only a cancelled show consumes it. */
+    if (an->win == -2 && an->kind == 2)
+        ctx->term_home_valid = 0;
+    an->win = -1;
     ctx->shm->dirty = 1;
     ser_puts("[SPRACH] ANIM CANCEL\n");
 }
 
-static void sprach_anim_start(struct sprach_ctx *ctx, int win, int kind,
-                              int to_x, int to_y)
+static void sprach_anim_start_delayed(struct sprach_ctx *ctx, int win,
+                                      int kind, int to_x, int to_y,
+                                      uint32_t delay)
 {
-    int slot = (win == -2) ? ctx->term_slot : ctx->wins[win].slot;
+    struct sprach_anim *an;
+    int slot, a, free = -1;
+    slot = (win == -2) ? ctx->term_slot : ctx->wins[win].slot;
     if (slot < 0 || slot >= COPLAND_MAX_SURFACES)
         return;
-    if (ctx->anim_win != -1)
-        sprach_anim_cancel(ctx);
+    /* Re-aim an in-flight glide of the same surface. */
+    if (sprach_anim_find(ctx, win))
+        sprach_anim_cancel_win(ctx, win);
     /* nothing to glide (already at the target) */
     if (ctx->shm->surfaces[slot].x == to_x &&
         ctx->shm->surfaces[slot].y == to_y)
@@ -2892,17 +2937,36 @@ static void sprach_anim_start(struct sprach_ctx *ctx, int win, int kind,
     if (win == -2 && kind == 1) {
         /* remember where the terminal lived: its surface IS its
          * only position store, and the glide overwrites it */
-        ctx->anim_home_x = ctx->shm->surfaces[slot].x;
-        ctx->anim_home_y = ctx->shm->surfaces[slot].y;
-        ctx->anim_home_valid = 1;
+        ctx->term_home_x = ctx->shm->surfaces[slot].x;
+        ctx->term_home_y = ctx->shm->surfaces[slot].y;
+        ctx->term_home_valid = 1;
     }
-    ctx->anim_win = win;
-    ctx->anim_kind = kind;
-    ctx->anim_start = ctx->tick;
-    ctx->anim_from_x = ctx->shm->surfaces[slot].x;
-    ctx->anim_from_y = ctx->shm->surfaces[slot].y;
-    ctx->anim_to_x = to_x;
-    ctx->anim_to_y = to_y;
+    for (a = 0; a < SPRACH_ANIM_MAX; a++)
+        if (ctx->anims[a].win == -1) {
+            free = a;
+            break;
+        }
+    if (free < 0) {
+        /* Every slot is busy.  Apply the destination at once rather
+         * than strand this surface at its start position -- a
+         * minimize that never hid would leave a ghost on the Dock. */
+        if (kind == 1)
+            ctx->shm->surfaces[slot].flags &= ~COPLAND_SURF_VISIBLE;
+        else {
+            ctx->shm->surfaces[slot].x = to_x;
+            ctx->shm->surfaces[slot].y = to_y;
+        }
+        ctx->shm->dirty = 1;
+        return;
+    }
+    an = &ctx->anims[free];
+    an->win = win;
+    an->kind = kind;
+    an->start = ctx->tick + delay;
+    an->from_x = ctx->shm->surfaces[slot].x;
+    an->from_y = ctx->shm->surfaces[slot].y;
+    an->to_x = to_x;
+    an->to_y = to_y;
     ctx->shm->dirty = 1;
     ser_puts(kind == 1 ? "[SPRACH] ANIM MIN " : "[SPRACH] ANIM SHOW ");
     if (win == -2)
@@ -2913,26 +2977,35 @@ static void sprach_anim_start(struct sprach_ctx *ctx, int win, int kind,
     }
 }
 
-/* Restore glide for a demo window: dock icon -> model position.  The
- * (already re-shown) surface teleports to the dock icon, then eases
- * out to w->x/w->y -- uniform even when the window was hidden without
- * an animation (Super+D bulk hide). */
-static void sprach_anim_restore_win(struct sprach_ctx *ctx, int i)
+static void sprach_anim_start(struct sprach_ctx *ctx, int win, int kind,
+                              int to_x, int to_y)
 {
-    struct sprach_window *w = &ctx->wins[i];
-    int entry = sprach_dock_entry_for_win(ctx, i);
-    if (w->slot < 0 || entry < 0)
-        return;
-    ctx->shm->surfaces[w->slot].x =
-        sprach_dock_icon_cx(entry) - w->w / 2;
-    ctx->shm->surfaces[w->slot].y =
-        sprach_dock_icon_cy() - w->h / 2;
-    sprach_anim_start(ctx, i, 2, w->x, w->y);
+    sprach_anim_start_delayed(ctx, win, kind, to_x, to_y, 0);
 }
 
-/* Restore glide for the terminal: dock icon -> recorded home (where
- * it lived before minimize).  Without a recorded home (Super+D bulk
- * hide) the surface never moved, so the start no-op check skips. */
+/* Glide a window in from its Dock icon to its model position.  The
+ * initial open and a restore share this path, so a window never just
+ * pops into existence; `delay` staggers a batch (the boot windows). */
+void sprach_anim_fly_in(struct sprach_ctx *ctx, int idx, uint32_t delay)
+{
+    struct sprach_window *w = &ctx->wins[idx];
+    int entry = sprach_dock_entry_for_win(ctx, idx);
+    if (w->slot < 0 || entry < 0)
+        return;
+    ctx->shm->surfaces[w->slot].x = sprach_dock_icon_cx(entry) - w->w / 2;
+    ctx->shm->surfaces[w->slot].y = sprach_dock_icon_cy() - w->h / 2;
+    sprach_anim_start_delayed(ctx, idx, 2, w->x, w->y, delay);
+}
+
+/* Restore glide for a demo window: Dock icon -> model position. */
+static void sprach_anim_restore_win(struct sprach_ctx *ctx, int i)
+{
+    sprach_anim_fly_in(ctx, i, 0);
+}
+
+/* Restore glide for the terminal: Dock icon -> recorded home (where it
+ * lived before minimize).  Without a recorded home (Super+D bulk hide)
+ * the surface never moved, so the no-op check in start skips. */
 static void sprach_anim_restore_term(struct sprach_ctx *ctx)
 {
     struct copland_surface *ts;
@@ -2942,9 +3015,9 @@ static void sprach_anim_restore_term(struct sprach_ctx *ctx)
     ts = &ctx->shm->surfaces[ctx->term_slot];
     hx = ts->x;
     hy = ts->y;
-    if (ctx->anim_home_valid && ctx->anim_win == -1) {
-        hx = ctx->anim_home_x;
-        hy = ctx->anim_home_y;
+    if (ctx->term_home_valid && !sprach_anim_active(ctx, -2)) {
+        hx = ctx->term_home_x;
+        hy = ctx->term_home_y;
     }
     entry = sprach_dock_entry_for_term(ctx);
     ts->x = sprach_dock_icon_cx(entry) - ts->w / 2;
@@ -2952,80 +3025,80 @@ static void sprach_anim_restore_term(struct sprach_ctx *ctx)
     sprach_anim_start(ctx, -2, 2, hx, hy);
 }
 
-/* Advance the glide one frame.  Called once per main-loop tick. */
+/* Advance every glide one frame.  Called once per main-loop tick. */
 static void sprach_anim_tick(struct sprach_ctx *ctx)
 {
-    struct copland_surface *s;
-    uint32_t k, d, e;
-    int slot, nx, ny;
-    if (ctx->anim_win == -1)
-        return;
-    slot = (ctx->anim_win == -2) ? ctx->term_slot
-                                 : ctx->wins[ctx->anim_win].slot;
-    if (slot < 0 || slot >= COPLAND_MAX_SURFACES ||
-        !ctx->shm->surfaces[slot].in_use) {
-        ctx->anim_win = -1;   /* surface vanished mid-flight */
-        return;
-    }
-    /* The user grabbed the animated window: the drag/resize tracking
-     * that runs in sprach_handle_mouse owns the geometry from here
-     * on -- stop animating before the two writers fight. */
-    if ((ctx->anim_win >= 0 &&
-         (ctx->drag_win == ctx->anim_win ||
-          ctx->resize_win == ctx->anim_win)) ||
-        (ctx->anim_win == -2 && ctx->term_drag)) {
-        sprach_anim_cancel(ctx);
-        return;
-    }
-    s = &ctx->shm->surfaces[slot];
-    d = SPRACH_ANIM_DUR;
-    k = ctx->tick - ctx->anim_start;
-    if (k >= d) {
-        /* final frame: arrive, then finish */
-        if (ctx->anim_kind == 1)
-            s->flags &= ~COPLAND_SURF_VISIBLE;
-        else {
-            s->x = ctx->anim_to_x;
-            s->y = ctx->anim_to_y;
+    int a;
+    for (a = 0; a < SPRACH_ANIM_MAX; a++) {
+        struct sprach_anim *an = &ctx->anims[a];
+        struct copland_surface *s;
+        uint32_t k, d, e;
+        int slot, nx, ny;
+        if (an->win == -1)
+            continue;
+        if (ctx->tick < an->start)
+            continue;   /* staggered: not due yet */
+        slot = (an->win == -2) ? ctx->term_slot
+                               : ctx->wins[an->win].slot;
+        if (slot < 0 || slot >= COPLAND_MAX_SURFACES ||
+            !ctx->shm->surfaces[slot].in_use) {
+            an->win = -1;   /* surface vanished mid-flight */
+            continue;
         }
-        /* Keep anim_home after a MIN glide: the restore glide needs
-         * it to know where the window lived (the surface itself now
-         * sits at the dock).  Only a completed SHOW (or cancel)
-         * invalidates the record. */
-        if (ctx->anim_kind == 2)
-            ctx->anim_home_valid = 0;
-        ctx->anim_win = -1;
+        /* The user grabbed the animated window: the drag/resize
+         * tracking that runs in sprach_handle_mouse owns the geometry
+         * from here on -- stop animating before the two writers
+         * fight. */
+        if ((an->win >= 0 &&
+             (ctx->drag_win == an->win ||
+              ctx->resize_win == an->win)) ||
+            (an->win == -2 && ctx->term_drag)) {
+            sprach_anim_cancel_win(ctx, an->win);
+            continue;
+        }
+        s = &ctx->shm->surfaces[slot];
+        d = SPRACH_ANIM_DUR;
+        k = ctx->tick - an->start;
+        if (k >= d) {
+            /* final frame: arrive, then finish */
+            if (an->kind == 1)
+                s->flags &= ~COPLAND_SURF_VISIBLE;
+            else {
+                s->x = an->to_x;
+                s->y = an->to_y;
+            }
+            /* A completed terminal show consumes the recorded home;
+             * a hide keeps it, because the surface itself now sits
+             * at the Dock. */
+            if (an->win == -2 && an->kind == 2)
+                ctx->term_home_valid = 0;
+            an->win = -1;
+            ctx->shm->dirty = 1;
+            ser_puts("[SPRACH] ANIM END\n");
+            continue;
+        }
+        /* Apple-style motion curves, in 8-bit fixed point (0..256).
+         *
+         * A show SPRINGS into place: easeOutBack with a ~4% overshoot,
+         * so the window decelerates and settles instead of stopping
+         * dead.  A hide ACCELERATES away into the Dock: easeInQuad
+         * reads as the window being pulled in. */
+        {
+            uint32_t u = (k * 256u) / d;
+            if (an->kind == 2) {
+                int w = (int)u - 256;
+                e = (uint32_t)(256 + (w * w * w) / 32768
+                               + (w * w) / 256);
+            } else {
+                e = (u * u) / 256u;
+            }
+        }
+        nx = an->from_x + ((an->to_x - an->from_x) * (int)e) / 256;
+        ny = an->from_y + ((an->to_y - an->from_y) * (int)e) / 256;
+        s->x = nx;
+        s->y = ny;
         ctx->shm->dirty = 1;
-        ser_puts("[SPRACH] ANIM END\n");
-        return;
     }
-    /* Apple-style motion curves, in 8-bit fixed point (0..256).
-     *
-     * A show SPRINGS into place: easeOutBack with a ~4% overshoot, so
-     * the window decelerates and settles instead of stopping dead.  A
-     * hide ACCELERATES away into the Dock: easeInQuad reads as the
-     * window being pulled in.  Running one symmetric ease-out for both
-     * directions was what made the motion feel mechanical. */
-    {
-        uint32_t u = (k * 256u) / d;
-
-        if (ctx->anim_kind == 2) {
-            /* easeOutBack, c1 = 1.0, c3 = 2.0: peaks ~4% past the
-             * target at t = 2/3, then settles back onto it. */
-            int w = (int)u - 256;
-            e = (uint32_t)(256 + (w * w * w) / 32768 + (w * w) / 256);
-        } else {
-            /* easeInQuad */
-            e = (u * u) / 256u;
-        }
-    }
-    nx = ctx->anim_from_x +
-         ((ctx->anim_to_x - ctx->anim_from_x) * (int)e) / 256;
-    ny = ctx->anim_from_y +
-         ((ctx->anim_to_y - ctx->anim_from_y) * (int)e) / 256;
-    s->x = nx;
-    s->y = ny;
-    ctx->shm->dirty = 1;
 }
 
 /* ── Unified window actions ──
@@ -3044,8 +3117,7 @@ static void sprach_win_close(struct sprach_ctx *ctx, int i)
      * in-flight glide must finish NOW (its slot is about to be
      * released), and a held drag/resize grip must not keep driving a
      * surface that no longer exists. */
-    if (ctx->anim_win == i)
-        sprach_anim_cancel(ctx);
+    sprach_anim_cancel_win(ctx, i);
     if (ctx->drag_win == i)
         ctx->drag_win = -1;
     if (ctx->resize_win == i)
@@ -5870,10 +5942,12 @@ void _start(void)
     ctx.term_drag = 0;
     ctx.term_drag_dx = 0;
     ctx.term_drag_dy = 0;
-    ctx.anim_win = -1;
-    ctx.anim_kind = 0;
-    ctx.anim_start = 0;
-    ctx.anim_home_valid = 0;
+    {
+        int aInit;
+        for (aInit = 0; aInit < SPRACH_ANIM_MAX; aInit++)
+            ctx.anims[aInit].win = -1;
+    }
+    ctx.term_home_valid = 0;
 
     /* Restore persisted desktop settings (theme/vol/bt) AFTER the
      * defaults above so a saved value wins, but BEFORE the first

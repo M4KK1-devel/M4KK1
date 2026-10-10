@@ -19,6 +19,10 @@ void sprach_mode_init(struct sprach_ctx *ctx)
     sprach_create_window(ctx, 1, 180, 130, SPRACH_COL_TITLE_2, SPRACH_COL_BODY);
     sprach_create_window(ctx, 2, 220, 170, SPRACH_COL_TITLE_3, SPRACH_COL_BODY);
     ctx->active = 2;
+    /* Fly the demo windows in from their Dock icons, staggered, so the
+     * desktop assembles itself instead of appearing all at once. */
+    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
+        sprach_anim_fly_in(ctx, i, (uint32_t)i * 10u);
 }
 
 /* Raise window idx to the top of the composite order.
