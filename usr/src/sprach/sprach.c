@@ -2568,19 +2568,20 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
         return;
     /* translucent-ish dark backdrop */
     for (int i = 0; i < LP_W * LP_H; i++)
-        lp_buf[i] = 0x00C8203048;
+        lp_buf[i] = 0x00101418;
     sp_draw_str(lp_buf, LP_W, LP_H, (LP_W - 7 * 9) / 2, 12, "Launchpad",
                 0x00FFFFFF);
     /* Search box: rounded-ish frame + query text + blinking-style
      * caret.  Shows the live substring filter. */
-    sp_rect(lp_buf, LP_W, LP_H, LP_SRCH_X - 1, LP_SRCH_Y - 1,
-            LP_SRCH_W + 2, LP_SRCH_H + 2, 0x008090B0);
-    sp_rect(lp_buf, LP_W, LP_H, LP_SRCH_X, LP_SRCH_Y,
-            LP_SRCH_W, LP_SRCH_H, 0x00182030);
-    sp_draw_str(lp_buf, LP_W, LP_H, LP_SRCH_X + 6, LP_SRCH_Y + 7,
-                "Search:", 0x0090A0C0);
-    sp_draw_str(lp_buf, LP_W, LP_H, LP_SRCH_X + 68, LP_SRCH_Y + 7,
-                lp_query_len ? lp_query : "_", 0x00FFFFFF);
+    mac_fill_round(lp_buf, LP_W, LP_H, LP_SRCH_X - 2, LP_SRCH_Y - 2,
+            LP_SRCH_W + 4, LP_SRCH_H + 4, (LP_SRCH_H + 4) / 2, 0x00787078);
+    mac_fill_round(lp_buf, LP_W, LP_H, LP_SRCH_X, LP_SRCH_Y,
+            LP_SRCH_W, LP_SRCH_H, LP_SRCH_H / 2, 0x001C1C20);
+    mac_fill_round(lp_buf, LP_W, LP_H, LP_SRCH_X + 8, LP_SRCH_Y + 6,
+            7, 7, 3, 0x00808088);
+    sp_draw_str(lp_buf, LP_W, LP_H, LP_SRCH_X + 22, LP_SRCH_Y + 7,
+            lp_query_len ? lp_query : "Search",
+            lp_query_len ? 0x00FFFFFF : 0x00808088);
     /* Filter result count (serial-verifiable live filter state). */
     ser_puts("[SPRACH] launchpad: filter '");
     ser_puts(lp_query_len ? lp_query : "");
@@ -2602,8 +2603,8 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
                    ctx->mouse_y - MENUBAR_H >= cy &&
                    ctx->mouse_y - MENUBAR_H < cy + LP_CELL_H);
         if (sel)
-            sp_rect(lp_buf, LP_W, LP_H, cx + 8, cy + 8, LP_CELL_W - 16,
-                    LP_CELL_H - 16, 0x004060A0);
+            mac_fill_round_a(lp_buf, LP_W, LP_H, cx + 6, cy + 4,
+                    LP_CELL_W - 12, LP_CELL_H - 8, 12, 0x00FFFFFF, 34);
         /* icon from the shared icons.c set (32x32 ARGB, centered) */
         {
             uint32_t *ic = lp_icon_for(&lp_apps[a]);
@@ -2627,7 +2628,7 @@ void sprach_draw_launchpad(struct sprach_ctx *ctx)
             nl++;
         sp_draw_str(lp_buf, LP_W, LP_H, cx + (LP_CELL_W - nl * 6) / 2,
                     cy + 64, lp_apps[a].name,
-                    sel ? 0x00FFFFFF : 0x00D0D0D0);
+                    sel ? 0x00FFFFFF : 0x00C8C8CC);
     }
     if (lp_vis_count == 0) {
         /* Empty grid: say so rather than showing a blank overlay. */
