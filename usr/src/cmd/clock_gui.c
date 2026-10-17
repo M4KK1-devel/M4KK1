@@ -229,9 +229,15 @@ void _start(void)
         m4k_sleep(200);
     }
 out:
-    app.shm->surfaces[app.slot].in_use = 0;
-    if (app.shm->surface_count > 0)
-        app.shm->surface_count--;
+    /* Copland owns the surface table. Pushing DESTROY keeps its
+     * in_use/surface_count bookkeeping in step with the reaper
+     * instead of racing it from the client side. */
+    if (copland_cmd_push(app.shm, COPLAND_CMD_DESTROY_SURFACE, app.slot,
+                         0, 0, 0, 0, 0) != 0) {
+        app.shm->surfaces[app.slot].in_use = 0;
+        if (app.shm->surface_count > 0)
+            app.shm->surface_count--;
+    }
     app.shm->dirty = 1;
     m4k_exit(0);
 }
