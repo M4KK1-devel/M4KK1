@@ -6,6 +6,10 @@
  *
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
+ *
+ * STATUS: NOT WIRED INTO THE BUILD.  This file is not compiled or linked
+ * by tools/build/build_krn.sh.  It is kept as a reference implementation;
+ * see sys/src/security/README.md before attempting to enable it.
  */
 
 #include "../include/security.h"

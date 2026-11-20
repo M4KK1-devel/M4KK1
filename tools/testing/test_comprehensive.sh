@@ -41,8 +41,9 @@ fi
 # 测试2: ISO文件检查
 echo ""
 echo "=== 测试2: ISO文件检查 ==="
-if [ -f "output/m4kk1_0.0.1_build1-alpha1.iso" ]; then
-    SIZE=$(stat -c%s "output/m4kk1_0.0.1_build1-alpha1.iso" 2>/dev/null || echo "0")
+TEST_ISO=$(ls -t output/m4kk1_*.iso 2>/dev/null | head -1 || true)
+if [ -n "$TEST_ISO" ] && [ -f "$TEST_ISO" ]; then
+    SIZE=$(stat -c%s "$TEST_ISO" 2>/dev/null || echo "0")
     check_pass "ISO文件存在 ($SIZE bytes)"
 else
     check_fail "ISO文件不存在"
@@ -185,7 +186,7 @@ fi
 # 测试10: QEMU启动测试
 echo ""
 echo "=== 测试10: QEMU启动测试 ==="
-timeout 20 qemu-system-i386 -cdrom output/m4kk1_0.0.1_build1-alpha1.iso \
+timeout 20 qemu-system-i386 -cdrom "$TEST_ISO" \
     -nographic -serial mon:stdio -no-reboot -display none 2>&1 | \
     tee /tmp/qemu_test.log &
 QEMU_PID=$!

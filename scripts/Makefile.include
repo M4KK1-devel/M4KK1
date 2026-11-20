@@ -1,18 +1,29 @@
 # M4KK1 4P1 - Makefile.include
-# Description: Common build rules and variables for M4KK1.
+# Description: Common build variables and implicit rules for M4KK1.
 #
 # Copyright (c) 2026 Yaku Makki
 # SPDX-License-Identifier: 4P1-Custom
+#
+# NOTE: This file intentionally defines ONLY variables and implicit rules.
+# It must NOT define terminal targets (all/clean/install/help) — those are
+# owned by each calling Makefile.  Defining them here previously caused
+# silent recipe overrides (e.g. `make install` running the wrong recipe,
+# and `all:` being clobbered) because this file is included by ~20
+# Makefiles.  Keep it target-free.
 
-# Compiler and toolchain settings
-CC := gcc
-AS := nasm
-LD := ld
+# Compiler and toolchain settings.  Use ?= so callers / the environment
+# can override (cross-compilers, clang, etc.).
+CC ?= gcc
+AS ?= nasm
+LD ?= ld
 
-# Common compilation flags
-CFLAGS := -Wall -Wextra -nostdlib -nostdinc -ffreestanding -mno-red-zone -m64
-ASFLAGS := -f elf64
-LDFLAGS := -Ttext 0x100000
+# NOTE: The primary, actually-supported build target is 32-bit i386 and is
+# driven by tools/build/build_krn.sh (which sets its own -m32 flags).  The
+# defaults below are a generic host fallback for the auxiliary Makefiles
+# only; do not rely on them for the real kernel image.
+CFLAGS ?= -Wall -Wextra -nostdlib -nostdinc -ffreestanding
+ASFLAGS ?= -f elf32
+LDFLAGS ?= -Ttext 0x100000
 
 # Debug flags
 DEBUG_CFLAGS := -g -DDEBUG
@@ -32,30 +43,9 @@ INC_DIRS := -I$(CURDIR)/include -I$(CURDIR)/../include
 # Library paths
 LIB_DIRS := -L$(CURDIR)/lib
 
-# Common rules
+# Implicit rules only — no terminal targets.
 %.o: %.c
 	$(CC) $(CFLAGS) $(INC_DIRS) -c $< -o $@
 
 %.o: %.asm
 	$(AS) $(ASFLAGS) $< -o $@
-
-# Clean rule
-clean:
-	rm -f *.o *.a *.bin *.img
-
-# Install rule
-install: all
-	@echo "Install complete"
-
-# Help rule
-help:
-	@echo "Common build rules"
-	@echo "Available targets:"
-	@echo "  all      - Build all targets"
-	@echo "  clean    - Clean build files"
-	@echo "  install  - Install build artifacts"
-	@echo "  help     - Show this help"
-
-# Default target
-.PHONY: all clean install help
-all: help

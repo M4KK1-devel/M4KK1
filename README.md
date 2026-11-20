@@ -4,15 +4,17 @@
 
 **Repository:** https://github.com/makkichan947/M4KK1
 
-**License:** GPL-3.0
+**License:** 4P1-Custom (see [LICENSE](LICENSE); sources carry
+`SPDX-License-Identifier: 4P1-Custom`)
 
 **Documentation:**
-- **[中文 (zh-CN)](docs/README.md)** — 完整的系统文档（25 个文件）
-- **[English (en)](docs/en/README.md)** — 英文翻译文档（10 个文件）
+- **[中文 (zh-CN)](docs/zh_CN/README.md)** — 系统文档
+- **[English (en)](docs/en_US/README.md)** — English translation
 
 M4KK1 is an operating system for i386, developed from scratch in freestanding C
-and NASM assembly. It is an early-stage, experimental project — many things are
-aspirational rather than implemented. This README describes what **actually** exists.
+and NASM assembly. It is an experimental project. This README describes what
+**actually exists in the tree today**, and explicitly marks what is
+aspirational or not yet wired into the build.
 
 ---
 
@@ -26,115 +28,114 @@ aspirational rather than implemented. This README describes what **actually** ex
 - **CPU setup:** GDT, IDT, 1000 Hz PIT timer
 - **Syscalls:** `int 0x80` path for compatibility, `int 0x4D` dispatch for the M4KK1
   syscall namespace (numbers use `0x4D00XXXX` format)
-- **Process management:** `uint64_t` state_tag bitmask (SCHED_READY, RUNNING,
-  SLEEPING, WAIT_* flags, ZOMBIE, etc.), `m4k_fork_status` selective state
-  inheritance, `mkrn_waitpid` with zombie reaping
-- **Signals:** 10-signal model (SIGABRT, SIGKILL, SIGTERM, SIGSTOP, SIGCONT,
-  SIGTRAP, SIGCHLD, SIGPIPE, SIGUSR1, SIGUSR2)
-- **Namespaces:** Per-process mount table (16 entries)
-- **Pseudo-filesystem:** `/sys/proc` (status, cmdline, environ, cwd, ns, ctl per PID)
-- **Filesystem:** YAFS — a log-structured COW B+Tree filesystem (basic: format,
-  superblock, B+Tree insert/lookup/delete, free-space tracking, FHS directory
-  creation)
-- **VFS layer:** ramfs and YAFS mounting; ProcFS routing through VFS
-- **Process listing:** `ps` via `getprocs` syscall
-- **Console:** Serial I/O via COM1 at 38400 baud
+- **Process management:** `uint64_t` state_tag bitmask, `m4k_fork_status`,
+  `mkrn_waitpid` with zombie reaping
+- **Signals:** 10-signal model
+- **Namespaces:** per-process mount table (16 entries)
+- **Filesystems:** VFS + ramfs + YAFS (log-structured COW B+Tree) + ProcFS
+  (`/sys/proc`: status, cmdline, environ, cwd, ns, ctl per PID)
+- **Memory:** buddy allocator (`sys/src/mm/memory.c`)
+- **Graphics:** VESA framebuffer (`sys/src/kernel/video/vesa.c`), Copland display
+  compositor, Sprach window manager, and a set of GUI apps — **built in `--full`
+  mode**
+- **Networking:** e1000 NIC + ARP/IP/ICMP/TCP (`sys/src/net/`), static IP
+  (10.0.2.15, no DHCP yet) — **compiled into every build**
+- **Console:** serial (COM1)
+- **Security:** salted SHA-256 password hashing; production builds generate a
+  random initial password on first boot (no fixed default account)
 
-### Userspace (M4SH)
+### Userspace (M4SH / desktop)
 
-- Single-process, Ring 0, freestanding C ELF loaded as init by the kernel
-- Interactive shell with character-by-character echo and command-line editing (backspace, ANSI colour)
-- 35+ built-in commands: ls, cat, cd, pwd, mkdir, rm, rmdir, mv, cp, ps, kill, nice,
-  time, grep, wc, export, mount, umount, calc, sead, diff, blkid, cal, date, clear,
-  uname, free, df, at, batch, help, exit, and more
-- Environment variables, tab-completion (planned)
-- No dynamic linking
-
-### Build System
-
-Build via `tools/build/build_krn.sh` — a Bash script that:
-
-1. Compiles kernel C sources with `gcc -m32 -nostdlib -nostdinc -ffreestanding`
-2. Assembles NASM entry/boot files (`nasm -f elf32`)
-3. Links with `ld -m elf_i386` using `sys/src/init/linker.ld`
-4. Builds the M4SH userspace shell ELF (`m4sh/m4sh.elf`)
-5. Embeds the M4SH ELF as a C array (`init/init_elf.c`)
-6. Produces a flat kernel binary (`m4kk1.krn`)
-7. Creates a GRUB-bootable ISO via `grub-mkrescue` (`m4kk1-test.iso`)
-
-There is no Makefile for the kernel build — the build script is the source of truth.
+- `m4sh`: single-process, Ring 0, freestanding C ELF loaded as init
+- 60 built-in commands (`ls`, `cat`, `cd`, `mkdir`, `ps`, `kill`, `grep`, `wc`,
+  `mount`, `ping`, `wget`, `ifconfig`, `pcc`, `cc`, `man`, ...). Note `nice` is
+  registered but currently prints "not implemented".
+- Graphical stack (built in `--full`): MDM (display manager), Copland (display
+  server), Sprach (window manager: stack / tiling / scroll), plus terminal, file
+  manager, editor (altr), calculator, clock, log viewer, sysmon, player, etc.
+- PCC: a self-hosted C-subset compiler (`usr/src/tools/pcc/pcc.c`), installed as
+  `/bin/pcc` and `/bin/cc`
+- libc: `usr/src/lib/m4k_libc/`
 
 ---
 
-## Build & Run
+## Build System
+
+The **single source of truth** is `tools/build/build_krn.sh`. It:
+
+1. Compiles kernel C sources (`gcc -m32 -nostdlib -nostdinc -ffreestanding`)
+2. Assembles NASM entry/boot files (`nasm -f elf32`)
+3. Links with `ld -m elf_i386` using `sys/src/init/linker.ld`
+4. Builds the userspace ELFs (m4sh, GUI apps, Copland, Sprach, PCC)
+5. Embeds each ELF as a C array (`init/*_elf.c`)
+6. Verifies flat-address-space ELF overlap (`check_elf_overlap.py`, hard gate)
+7. Produces `m4kk1.krn` and a GRUB-bootable ISO (`m4kk1_<ver>-<mode>.iso`)
+
+The top-level `Makefile` is a **thin front-end** that calls this script. The
+historical multi-arch make tree (`tools/build/Makefile`, `sys/src/Makefile`,
+`arch/*/Makefile`) is retained for reference only and is not a working build
+path — see `arch/README.md`.
 
 ### Prerequisites
 
-- GCC (i386 cross-compiler or multilib-capable host GCC)
-- NASM
-- GNU ld (i386 support)
-- grub-mkrescue (from GRUB utilities)
+- GCC with 32-bit support (`gcc-multilib` on Debian/Ubuntu)
+- NASM, GNU binutils (i386 ld)
+- `grub-mkrescue`, `xorriso`, `mtools`
+- Python 3 (for `check_elf_overlap.py`)
 - QEMU (for testing)
-- Zig 0.13.0 (optional; `~/zig-0.13.0/zig` — enables the Zig hot-path
-  pixel primitives, see `docs/zig-standard.md`. Absent toolchain
-  falls back to pure C automatically.)
+- Zig 0.13.0 (optional; enables Zig hot-path pixel primitives, falls back to C)
 
 ### Build
 
 ```bash
 git clone https://github.com/makkichan947/M4KK1.git
 cd M4KK1
-bash tools/build/build_krn.sh           # default: full desktop system
+make iso                 # full desktop system (default)
 ```
 
 ### Build modes
 
-`tools/build/build_krn.sh` supports four build modes, selected by a CLI flag:
+`tools/build/build_krn.sh` supports **five** modes:
 
 | Mode | Flag | Contents |
 | :--- | :--- | :--- |
-| Full (default) | `--full` | Everything: graphics drivers, Copland display server, Sprach window manager (stack/tiling/scroll), PCC self-hosted compiler, all tools |
-| Command-line | `--cmd-only` | No graphics. Kernel + VFS + YAFS + `m4sh` shell + text tools (`ls`, `cat`, `echo`, `grep`, `wc`, ...). Boots straight to a serial login |
-| Minimal | `--minimal` | Boot + serial banner only; prints `[MINIMAL] System ready` and halts. For boot smoke tests |
-| Recovery | `--recovery` | Like `--cmd-only`, plus `/bin/fsck` and `/bin/reset-passwd`; runs `fsck` at init before the forced serial login |
-
-Common flags:
+| Full (default) | `--full` | Graphics drivers, Copland, Sprach, PCC, all tools |
+| Command-line | `--cmd-only` | No graphics; kernel + VFS + YAFS + m4sh + text tools |
+| Minimal | `--minimal` | Boot + serial banner only; for boot smoke tests |
+| Recovery | `--recovery` | Like `--cmd-only`, plus `/bin/fsck` and `/bin/reset-passwd` |
+| Full + autologin | `--full-test` | `--full` with `-DM4K_TEST_AUTOLOGIN` for headless QMP/serial tests. **Test-only**: this ISO contains a fixed test credential and must never be shipped |
 
 ```bash
-./tools/build/build_krn.sh --help          # list all modes
-./tools/build/build_krn.sh --version       # print build version
-./tools/build/build_krn.sh --cmd-only --output dist   # custom ISO directory
+make iso                              # full
+make iso ISO_MODE_ARGS=--cmd-only     # serial shell
+./tools/build/build_krn.sh --help     # all modes
 ```
-
-ISO files are mode-tagged, e.g. `m4kk1_0.0.1_build1-alpha1-full.iso`,
-`m4kk1_0.0.1_build1-alpha1-cmd-only.iso`, `m4kk1_0.0.1_build1-alpha1-minimal.iso`.
-
-### Interactive TUIs (ncurses, C)
-
-Three host-side ncurses dashboards (built with the host gcc against
-libncurses; python-curses ports remain as fallbacks):
-
-| Command | Tool | What it does |
-| :--- | :--- | :--- |
-| `make menuconfig` | `tools/build/tui_menuconfig.c` | Build configuration menu: mode / output dir / QEMU options / test toggles; writes `build.config` |
-| `make tui-build MODE_ARG=--full-test` | `tools/build/tui_build.c` | Build dashboard wrapping `build_krn.sh`: live log pane, stage progress bar, hotkeys `f` follow / `s` save log / `PgUp/PgDn` scroll / `q` abort |
-| `make tui-test` | `tools/testing/tui_test.c` | Test dashboard wrapping `test_all.sh`: live PASS/FAIL tally, section tracking, `s` saves a report to `logs/` |
-
-Build the C binaries explicitly with `make menuconfigc`, `make
-tui-buildc`, `make tui-testc` (requires `gcc` + `libncurses-dev` on
-the host). Without the binaries the targets fall back to the python
-curses ports; `./menuconfig` falls back further to a plain bash menu
-that also works over serial consoles.
 
 ### Test in QEMU
 
 ```bash
-qemu-system-i386 -cdrom output/m4kk1_*_cmd-only.iso -m 512 -serial stdio
+make iso
+./scripts/quickrun.sh                                    # newest ISO, serial on stdio
 qemu-system-i386 -cdrom output/m4kk1_*_full.iso -m 512 -vga std -serial stdio
 ```
 
-(The `-cdrom` flag is used because the ISO is a CD image; the kernel itself is
-32-bit i386, but QEMU's system profile is x86_64 for convenience.)
+### Regression suite
+
+```bash
+make test          # tools/testing/test_all.sh
+```
+
+Covers: ISO/ELF presence, source-level security checks (no fixed default
+password, no unsafe string calls), a real `--full` build, QEMU boot with a
+**panic assertion**, Copland host unit tests, PCC presence, and command-table
+completeness. Checks that need an interactive guest (e.g. `pcc -v`) are reported
+as SKIP, never as PASS.
+
+### CI
+
+`.github/workflows/ci.yml` builds all four production modes, runs the
+regression suite, and does a best-effort QEMU boot. This replaces the earlier
+out-of-repo WSL cron setup.
 
 ---
 
@@ -142,62 +143,52 @@ qemu-system-i386 -cdrom output/m4kk1_*_full.iso -m 512 -vga std -serial stdio
 
 ```
 M4KK1/
-├── sys/src/                  # Kernel source tree
-│   ├── kernel/               # Core kernel (kmain.c, process.c, execve.c,
-│   │                         #   ldso.c, shell.c, syscall.c, syscall_m4k.c,
-│   │                         #   signal.c, namespace.c)
-│   ├── arch/m4kk1/           # Architecture-specific code (timer.c, gdt.c/asm,
-│   │                         #   idt.c/asm)
-│   ├── fs/                   # Filesystems (vfs.c, procfs.c, yafs/)
-│   │   └── yafs/             # YAFS B+Tree COW filesystem
-│   ├── mm/memory.c           # Simple physical page allocator
-│   ├── drivers/console.c     # Serial console (COM1)
-│   ├── lib/                  # Utility code (string.c, debug.c)
-│   ├── init/                 # Linker script, entry.asm
-│   └── include/              # Kernel headers
+├── sys/src/                  # Real kernel source tree
+│   ├── kernel/               # kmain, process, execve, syscall*, signal, namespace, session
+│   ├── arch/m4kk1/           # x86 GDT/IDT/timer
+│   ├── fs/                   # VFS, procfs, devfs, yafs/ (B+Tree COW)
+│   ├── mm/                   # buddy allocator (+ swap2/, not wired)
+│   ├── net/                  # e1000, arp, ip/icmp, tcp
+│   ├── drivers/              # console, keyboard, mouse, pci, ata, sb16
+│   ├── copland/              # display compositor + protocol
+│   ├── security/             # selinux.c (present, NOT wired — see its README)
+│   ├── lib/                  # string, debug, kstrtox
+│   └── init/                 # entry.asm, linker.ld
 ├── m4sh/                     # Userspace shell (init ELF)
-├── init/                     # Generated init_elf.c (embedded M4SH binary)
-├── tools/build/              # Build scripts
-├── iso/                      # GRUB ISO staging directory
-├── docs/                     # Design notes & full documentation (中文, 22 files)
-│   ├── architecture.md       # 系统架构
-│   ├── kernel/               # 内核子系统文档 (7 files)
-│   ├── userspace/            # 用户空间文档 (5 files)
-│   ├── fs/                   # 文件系统文档 (3 files)
-│   ├── dev/                  # 开发指南文档 (4 files)
-│   └── plan/roadmap.md       # 开发路线图
-├── arch/                     # Architecture stubs (arm, arm64, powerpc,
-│                             #   riscv, x86_64, x86)
-├── usr/                      # (empty — future user programs)
-├── pkg/                      # (pkgmgr stubs — not functional)
-├── test/                     # Test framework stubs
-└── scripts/                  # Helper scripts (build_iso.sh, install.sh)
+├── usr/src/                  # Commands, GUI apps, Sprach, PCC, libc
+├── usr/bin/                  # Built ELFs
+├── init/                     # Embedded ELF C arrays (generated)
+├── assets/                   # Desktop SVG icons
+├── pkg/                      # Package manager (source present, not in main build)
+├── tools/build/              # build_krn.sh + TUI/probes
+├── tools/testing/            # test_all.sh + host/QEMU helpers
+├── tools/test/               # QMP pixel/interaction verification
+├── arch/                     # Placeholder arch trees — see arch/README.md
+├── docs/                     # Design notes & documentation
+└── .github/workflows/        # CI
 ```
 
 ---
 
-## Limitations
+## Limitations (as of this tree)
 
-- **i386 only:** No 64-bit support, no SMP, no APIC (legacy PIC only)
-- **Single-process userspace:** M4SH runs as the sole user process at Ring 0
-- **No MMU isolation:** No virtual memory, no page-level protection
-- **No dynamic linking:** All code is statically linked
-- **No networking stack**
-- **No graphics** — serial console only
-- **YAFS is basic:** format/read/write/delete work but the implementation is
-  incomplete (no journaling, no crash recovery)
-- **No block cache:** Direct disk I/O
-- **No POSIX compatibility layer**
-- **No multi-user support**
-- **No real-time guarantees**
+- **i386 only.** No 64-bit, no SMP, no APIC (legacy PIC only). The
+  `arch/{arm,arm64,powerpc,riscv,x86_64}` trees are placeholders, not ports.
+- **Single-process userspace** at Ring 0; no MMU/paging isolation.
+- **No dynamic linking**; all code statically linked.
+- **Networking is basic:** static IP, no DHCP, no full congestion control.
+- **YAFS is basic:** no journaling, no crash recovery.
+- **`mkrn_spawn` is a stub** (no full ELF loading for a new process); `brk` is a
+  stub; `nice` is not implemented.
+- **`sys/src/security/selinux.c` and `sys/src/mm/swap2/` are not linked.**
+- **No disk-install path** (`scripts/install.sh` intentionally refuses).
+- **ELF flat-address overlap** for non-concurrent GUI binaries is tolerated with
+  warnings only; concurrent GUI processes can still collide without an MMU.
 
 ## Planned (near-term)
 
-- Userspace Ring 3 transition (separate kernel/userspace privilege levels)
-- Dynamic linker / shared library support
-- ATA/PATA and AHCI disk drivers
-- Block cache for filesystem performance
-- Expanded /sys pseudo-filesystem
-- More complete YAFS implementation
-- Networking (NE2000 / RTL8139 driver, lwIP stack)
-- Simple framebuffer console
+- Ring 3 userspace transition and paging/MMU
+- Real `spawn`/`execve` ELF loading and working `brk`
+- ATA/AHCI disk drivers + block cache
+- DHCP and a more complete TCP stack
+- Wire up (or remove) `selinux.c`, `swap2`, and the placeholder arch trees

@@ -890,6 +890,14 @@ typedef struct {
 void musr_hash_password(const char *password, const uint8_t *salt, char *hash_out);
 int musr_verify_password(const char *password, const char *stored_hash);
 void musr_make_password_hash(const char *password, char *hash_out);
+
+#ifdef M4K_TEST_AUTOLOGIN
+/* Shared fixed test credential for full-test ISOs ONLY.  boot.c seeds
+ * the initial password with it; mdm.c autologin uses it to authenticate
+ * headlessly.  The macro (and both use sites) are compiled out of every
+ * production build, so no fixed credential ships in a released ISO. */
+#define M4K_TEST_AUTOLOGIN_PW "123456"
+#endif
 int musr_read_passwd_db(passwd_entry_t *entries, int max);
 int musr_getpwnam(const char *name, passwd_entry_t *out);
 int musr_getpwuid(uint32_t uid, passwd_entry_t *out);

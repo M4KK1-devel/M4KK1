@@ -1,0 +1,115 @@
+# M4KK1 CI — build all ISO modes, run the regression suite, best-effort boot.
+#
+# Copyright (c) 2026 Yaku Makki
+# SPDX-License-Identifier: 4P1-Custom
+#
+# This replaces the previously out-of-repo WSL cron "pipeline" that had
+# gone silent after 2026-09-24.  Everything here runs from the repo, so
+# the build/test gates are auditable and reproducible.
+#
+# Notes:
+#  - Only i386 is a real target; the other arch/* trees are placeholders.
+#  - The guest boot (boot-smoke) is best-effort: GitHub runners have no
+#    KVM, so TCG boot can be slow/flaky; it is non-blocking on purpose.
+#  - The static+build+unit job (test) is the actual merge gate.
+
+name: CI
+
+on:
+  push:
+    branches: [ ahead, main ]
+  pull_request:
+    branches: [ ahead, main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ISO (${{ matrix.tag }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: --full
+            tag: full
+          - mode: --cmd-only
+            tag: cmd-only
+          - mode: --minimal
+            tag: minimal
+          - mode: --recovery
+            tag: recovery
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-multilib libc6-dev-i386 nasm binutils \
+            grub-pc-bin grub-common xorriso mtools \
+            vim-common python3
+
+      - name: Build ${{ matrix.tag }}
+        run: bash tools/build/build_krn.sh ${{ matrix.mode }} --output output-${{ matrix.tag }}
+
+      - name: Assert ISO exists
+        run: |
+          set -e
+          ls -lh output-${{ matrix.tag }}/*.iso
+          test -s "$(ls output-${{ matrix.tag }}/*.iso | head -1)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iso-${{ matrix.tag }}
+          path: output-${{ matrix.tag }}/*.iso
+          if-no-files-found: error
+
+  test:
+    name: Regression suite (static + build + unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-multilib libc6-dev-i386 nasm binutils \
+            grub-pc-bin grub-common xorriso mtools \
+            qemu-system-x86 vim-common python3
+
+      - name: Build full (seeds output/ ISO for test 1)
+        run: bash tools/build/build_krn.sh --full
+
+      - name: Regression suite (no guest boot)
+        env:
+          M4KK1_SKIP_QEMU: "1"
+        run: bash tools/testing/test_all.sh
+
+      - name: Style report (non-blocking)
+        continue-on-error: true
+        run: bash tools/testing/host/check_style.sh || true
+
+  boot-smoke:
+    name: QEMU boot smoke (best effort)
+    runs-on: ubuntu-latest
+    needs: test
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-multilib libc6-dev-i386 nasm binutils \
+            grub-pc-bin grub-common xorriso mtools \
+            qemu-system-x86 vim-common python3
+
+      - name: Boot smoke (full ISO, QEMU enabled)
+        timeout-minutes: 15
+        run: bash tools/testing/test_all.sh

@@ -1,19 +1,40 @@
 #!/bin/bash
 # qemu_runner.sh — 启动 QEMU 并注入测试
-# 用法: ./qemu_runner.sh [test_script]
+#
+# Copyright (c) 2026 Yaku Makki
+# SPDX-License-Identifier: 4P1-Custom
+#
+# 用法: ./qemu_runner.sh [iso] [extra qemu args...]
+#   不带参数时自动选用 output/ 下最新的 m4kk1_*.iso。
+#
+# 注意：M4KK1 是 32 位 i386 内核，必须用 qemu-system-i386。
+# 此前脚本误用了 qemu-system-x86_64（全仓库唯一一处），已修正。
 
-ISO="${1:-m4kk1-test.iso}"
-QEMU="qemu-system-x86_64"
+ISO="${1:-}"
+if [ -n "$ISO" ] && [ -f "$ISO" ]; then
+    shift
+else
+    ISO="$(ls -t "$(cd "$(dirname "$0")/../../.." && pwd)"/output/m4kk1_*.iso 2>/dev/null | head -1 || true)"
+    [ -n "$ISO" ] && shift
+fi
 
-if [ ! -f "$ISO" ]; then
-    echo "错误: ISO 文件 $ISO 不存在"
-    echo "请先在项目根目录运行: bash tools/build/build_krn.sh"
+QEMU="qemu-system-i386"
+
+if ! command -v "$QEMU" >/dev/null 2>&1; then
+    echo "错误: 未找到 $QEMU（请安装 qemu-system-x86）"
+    exit 1
+fi
+
+if [ -z "$ISO" ] || [ ! -f "$ISO" ]; then
+    echo "错误: 未找到 ISO 文件"
+    echo "请先在项目根目录运行: make iso"
     exit 1
 fi
 
 echo "=== M4KK1 QEMU 测试运行器 ==="
 echo "ISO: $ISO"
+echo "QEMU: $QEMU"
 echo "启动 QEMU (串口输出到 stdout)..."
 echo
 
-"$QEMU" -cdrom "$ISO" -serial stdio -m 256M -no-reboot -nographic 2>&1 | head -200
+exec "$QEMU" -cdrom "$ISO" -serial stdio -m 512 -no-reboot -nographic "$@"

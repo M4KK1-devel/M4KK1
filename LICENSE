@@ -1,0 +1,39 @@
+M4KK1 Operating System
+Copyright (c) 2026 Yaku Makki (makkichan947)
+
+License identifier: 4P1-Custom
+
+------------------------------------------------------------------------
+NOTICE
+------------------------------------------------------------------------
+M4KK1 is released under the project's own "4P1" standard.  Every
+first-party source file in this repository carries the header:
+
+    SPDX-License-Identifier: 4P1-Custom
+
+This file replaces the earlier README statement of "GPL-3.0", which did
+not match the SPDX identifier present in the source tree and had no
+accompanying license text.  If you are the copyright holder and intend
+M4KK1 to be distributed under GPL-3.0 (or any other OSI license), replace
+this file with the corresponding license text and update both the README
+and the per-file SPDX headers so they agree.  Until then, the operative
+declaration is 4P1-Custom as found in the sources.
+
+------------------------------------------------------------------------
+TERMS (summary — the SPDX identifier above is authoritative)
+------------------------------------------------------------------------
+Because no formal 4P1 license text is currently published in this
+repository, the following applies by default:
+
+1. Copyright is retained by the author.  No license to redistribute,
+   modify, or use M4KK1 in derived works is granted beyond what applicable
+   law (e.g. fair use) and the author's explicit written permission allow.
+
+2. The source is made available for reading, study, and reference.
+
+3. Third-party components vendored under this tree (for example
+   usr/src/tools/pcc-20220331/ and usr/src/tools/make-4.4.1/) remain under
+   their own upstream licenses; this notice does not relicense them.
+
+If the author publishes a formal 4P1 license document, that document
+supersedes this summary.

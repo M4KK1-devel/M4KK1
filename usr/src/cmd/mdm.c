@@ -341,7 +341,9 @@ void _start(void) {
         ser_puts("[MDM] TEST_AUTOLOGIN: skipping interactive login\n");
         MDM_MILESTONE(2);
         musr_strncpy(username, "root", sizeof(username) - 1);
-        musr_strncpy(password, "123456", sizeof(password) - 1);
+        /* Shared fixed test credential (see m4sh.h).  Only compiled under
+         * M4K_TEST_AUTOLOGIN; production builds never contain it. */
+        musr_strncpy(password, M4K_TEST_AUTOLOGIN_PW, sizeof(password) - 1);
         if (authenticate_user() == 0) {
             MDM_MILESTONE(3);
             session_active = 1;

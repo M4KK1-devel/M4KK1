@@ -1,19 +1,33 @@
 # M4KK1 4P1 - Makefile
-# Description: Top-level build system for M4KK1 Multi-Architecture OS.
+# Description: Top-level build front-end for M4KK1.
 #
 # Copyright (c) 2026 Yaku Makki
 # SPDX-License-Identifier: 4P1-Custom
+#
+# IMPORTANT: The single source of truth for building M4KK1 is
+#   tools/build/build_krn.sh
+# This Makefile is a thin front-end that delegates to it.  The historical
+# multi-arch make tree (tools/build/Makefile -> sys/src/Makefile ->
+# arch/*/Makefile) is retained only for reference; it is NOT a working
+# build path (see tools/build/Makefile header).
+#
+# Only the i386 target is real.  arch/{arm,arm64,powerpc,riscv,x86_64}
+# are placeholders (see `make list-arch`).
 
-# Default architecture
-DEFAULT_ARCH := x86_64
+# Default / advertised architectures.  See `make list-arch` for the
+# implemented-vs-placeholder breakdown.
+DEFAULT_ARCH := i386
+SUPPORTED_ARCHES := i386 x86_64 x86 arm arm64 powerpc riscv
 
-# Supported architectures
-SUPPORTED_ARCHES := x86_64 x86 arm arm64 powerpc riscv
+# Extra args forwarded to build_krn.sh, e.g.
+#   make iso ISO_MODE_ARGS=--cmd-only
+ISO_MODE_ARGS ?=
 
 # Export variables
 export
 
-# Include common build rules
+# Include common build variables / implicit rules (no terminal targets;
+# see the header of scripts/Makefile.include).
 include scripts/Makefile.include
 
 # Default target: show help
@@ -24,45 +38,74 @@ all: help
 .PHONY: help
 help:
 	@echo "========================================"
-	@echo "M4KK1 Multi-Architecture Build System"
+	@echo "M4KK1 Build System (i386)"
 	@echo "========================================"
 	@echo ""
 	@echo "Quick build commands:"
-	@echo "  make x86_64      - Build x86_64 architecture"
-	@echo "  make arm64       - Build ARM64 architecture"
-	@echo "  make riscv       - Build RISC-V architecture"
-	@echo "  make multarch    - Build all architectures"
-	@echo "  make iso         - Create multi-architecture ISO"
-	@echo "  make clean       - Clean build files"
+	@echo "  make iso                        - Build full desktop ISO (default)"
+	@echo "  make iso ISO_MODE_ARGS=--cmd-only   - Serial command-line ISO"
+	@echo "  make iso ISO_MODE_ARGS=--minimal    - Boot smoke-test ISO"
+	@echo "  make iso ISO_MODE_ARGS=--recovery   - Recovery ISO (fsck/reset-passwd)"
+	@echo "  make kernel                     - Build kernel + userspace (no ISO)"
+	@echo "  make test                       - Run regression suite"
+	@echo "  make clean                      - Clean build artifacts"
 	@echo ""
-	@echo "Advanced options:"
-	@echo "  cd tools/build && make help"
+	@echo "Interactive TUIs:"
+	@echo "  make menuconfig                 - Build configuration menu"
+	@echo "  make tui-build                  - Build dashboard"
+	@echo "  make tui-test                   - Test dashboard"
 	@echo ""
-	@echo "Supported architectures: x86_64, x86, arm, arm64, powerpc, riscv"
+	@echo "Info:"
+	@echo "  make list-arch                  - Show implemented vs placeholder arches"
+	@echo ""
+	@echo "NOTE: Only i386 is a real build target.  The OTHER arch/* trees are"
+	@echo "      placeholders and do not produce a bootable kernel."
 	@echo "========================================"
 
-# List supported architectures
+# List architectures, clearly separating implemented from placeholder.
 .PHONY: list-arch
 list-arch:
-	@echo "Supported architectures:"
-	@for arch in $(SUPPORTED_ARCHES); do \
-		echo "  $$arch"; \
-	done
+	@echo "Implemented build targets:"
+	@echo "  i386        - REAL (tools/build/build_krn.sh, 32-bit protected mode)"
+	@echo ""
+	@echo "Placeholders (source stubs only, NOT bootable):"
+	@echo "  x86_64 x86 arm arm64 powerpc riscv"
+	@echo ""
 
-# Architecture specific targets - delegate to tools/build
-.PHONY: x86_64 x86 arm arm64 powerpc riscv multarch
-x86_64 x86 arm arm64 powerpc riscv multarch:
-	@$(MAKE) -C tools/build $@
+# Architecture targets are retained for compatibility but all map to the
+# real i386 build; the other arch trees are stubs.
+.PHONY: i386 x86_64 x86 arm arm64 powerpc riscv
+i386 x86_64 x86 arm arm64 powerpc riscv:
+	@$(MAKE) iso
+
+.PHONY: multarch
+multarch:
+	@echo "Only i386 is implemented; the other arch trees are placeholders."
+	@echo "Nothing to do for 'multarch'. Build i386 with: make iso"
+	@exit 1
 
 # Clean target
 .PHONY: clean
 clean:
-	@$(MAKE) -C tools/build clean
+	@bash -c 'rm -rf build_objs; rm -f output/*.krn output/*.iso m4sh/*.elf init/init.elf'
+	@echo "Cleaned build artifacts."
 
-# ISO image build target
-.PHONY: iso
+# ISO image build target — the real entry point.
+.PHONY: iso iso-legacy
 iso:
-	@./scripts/build_iso.sh
+	@bash tools/build/build_krn.sh $(ISO_MODE_ARGS)
+
+# Legacy multi-stage ISO script.  Kept for historical reference only; it
+# targets an obsolete layout (*.kernel, genisoimage, sys/boot/bootcamp)
+# and is NOT supported.  Use `make iso`.
+iso-legacy:
+	@bash scripts/build_iso.sh
+
+# Kernel-only build (no ISO) — still uses the real script for consistency,
+# since kernel and userspace are always built together there.
+.PHONY: kernel
+kernel:
+	@bash tools/build/build_krn.sh $(ISO_MODE_ARGS)
 
 # Test target
 .PHONY: test
@@ -113,28 +156,22 @@ tui-testc: tools/testing/tui_testc
 tools/testing/tui_testc: tools/testing/tui_test.c
 	gcc -Wall -Wextra -O2 $< -o $@ -lncurses
 
-# Compiler targets
+# Compiler target — M4KK1's self-hosted compiler is PCC
+# (usr/src/tools/pcc), built by build_krn.sh and installed as /bin/pcc
+# and /bin/cc.  The old usr/opt/langcc and usr/bin/MLang trees do not
+# exist in this repository.
 .PHONY: compilers
 compilers:
-	@$(MAKE) -C usr/opt/langcc all
-	@$(MAKE) -C usr/bin/MLang all
+	@echo "M4KK1 self-hosted compiler is PCC (/bin/pcc, /bin/cc)."
+	@echo "It is built as part of: make iso   (installed into usr/bin/pcc)."
+	@bash tools/build/build_krn.sh --full
 
-# MLang compiler target
-.PHONY: mlang
-mlang:
-	@$(MAKE) -C usr/bin/MLang all
-
-# Package management target
-.PHONY: packages
-packages:
-	@$(MAKE) -C pkg all
-
-# Install target
+# Install target — there is no disk-install path yet.  Do not pretend.
 .PHONY: install
 install:
-	@./scripts/install.sh
-
-# Other targets
-.PHONY: kernel install list-arch
-kernel install list-arch:
-	@$(MAKE) -C tools/build $@
+	@echo "M4KK1 has no disk-install path yet (scripts/install.sh is a stub)."
+	@echo "Build a bootable ISO instead:"
+	@echo "  make iso"
+	@echo "Then run it:"
+	@echo "  qemu-system-i386 -cdrom output/m4kk1_*.iso -m 512 -serial stdio"
+	@exit 1

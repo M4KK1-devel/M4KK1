@@ -5,6 +5,10 @@
  *
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
+ *
+ * STATUS: NOT COMPILED.  tools/build/build_krn.sh does not reference this
+ * file; its contents are guarded by USE_STUB_* and superseded by the real
+ * implementations.  Kept for reference only.
  */
 
 #include "../include/stdint.h"

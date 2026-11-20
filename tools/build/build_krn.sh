@@ -792,6 +792,12 @@ $KCC $CFLAGS -c sys/src/lib/debug.c -o $OBJDIR/debug.o
 $KCC $CFLAGS -c sys/src/lib/kstrtox.c -o $OBJDIR/kstrtox.o
 
 echo "=== Linking kernel ==="
+# NOTE: the following are present but intentionally NOT linked into the
+# kernel image (see their READMEs / source headers):
+#   sys/src/security/selinux.c  SELinux-style framework, needs -DM4K_ENABLE_SELINUX
+#   sys/src/lib/stubs.c         USE_STUB_* fallbacks, superseded by real impls
+#   sys/src/mm/swap2/           design + sources, no linker integration yet
+# Do not add them here without a compile+link+boot verification pass.
 KRN_OBJS="$OBJDIR/entry.o \
     $OBJDIR/kmain.o \
     $OBJDIR/process.o \

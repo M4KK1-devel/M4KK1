@@ -21,6 +21,28 @@ static int build_passwd_entry(char *buf, int max,
     return pos;
 }
 
+/* Generate a random initial password for first boot.  Entropy is weak
+ * (tick counter + stack address) but the requirement is only to avoid a
+ * *fixed, publicly-known* default; the value is printed once and must be
+ * changed on first login.  Alphabet omits look-alike characters. */
+static void gen_initial_password(char *out, int max)
+{
+    static const char alphabet[] =
+        "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    uint32_t seed = (uint32_t)(uintptr_t)&out;
+    uint32_t s = (uint32_t)musr_sc_time()
+               ^ (musr_sc_uptime() * 2654435761u)
+               ^ seed;
+    int n = max - 1;
+    if (n > 12) n = 12;
+    if (n < 1) n = 1;
+    for (int i = 0; i < n; i++) {
+        s = s * 1664525u + 1013904223u;
+        out[i] = alphabet[(s >> 16) % (sizeof(alphabet) - 1)];
+    }
+    out[n] = '\0';
+}
+
 void musr_boot_setup(void)
 {
     int fd = musr_sc_open("/export/cfg/passwd.db", O_RDONLY);
@@ -39,9 +61,34 @@ void musr_boot_setup(void)
     ensure_dir("/export/home/testuser");
 
     char root_hash[256];
-    musr_make_password_hash("123456", root_hash);
     char testuser_hash[256];
+#ifdef M4K_TEST_AUTOLOGIN
+    /* Test builds only (full-test ISO): fixed credentials so headless
+     * QMP/serial probes can authenticate.  This branch is compiled out
+     * of every production ISO (--full / --cmd-only / --minimal /
+     * --recovery); see tools/build/build_krn.sh mode definitions. */
+    musr_make_password_hash(M4K_TEST_AUTOLOGIN_PW, root_hash);
     musr_make_password_hash("yakumakki", testuser_hash);
+#else
+    /* Production: generate per-install random initial passwords and
+     * print them once.  There is no fixed, publicly-known default
+     * account.  The user must change these on first login (passwd). */
+    char root_pw[16];
+    char test_pw[16];
+    gen_initial_password(root_pw, sizeof(root_pw));
+    gen_initial_password(test_pw, sizeof(test_pw));
+    musr_make_password_hash(root_pw, root_hash);
+    musr_make_password_hash(test_pw, testuser_hash);
+
+    c_ylw();
+    out_puts("boot: initial credentials (change on first login with 'passwd'):\n");
+    out_puts("        root     : ");
+    out_puts(root_pw);
+    out_puts("\n        testuser : ");
+    out_puts(test_pw);
+    out_puts("\n");
+    c_rst();
+#endif
 
     fd = musr_sc_open("/export/cfg/passwd.db", O_CREAT | O_WRONLY);
     if (fd < 0) {
