@@ -40,7 +40,6 @@ output/
 /verify_ocr.txt
 
 # Vibe
-AGENTS.md
 CLAUDE.md
 
 # Local debug/temp artifacts

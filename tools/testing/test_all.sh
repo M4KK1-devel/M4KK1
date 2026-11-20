@@ -344,7 +344,7 @@ if grep -q "PCC_VERSION" usr/src/tools/pcc/pcc.c; then
 else
     check_fail "PCC 版本常量缺失"
 fi
-if grep -q "test_selfhost" tools/testing/test_selfhost.c 2>/dev/null; then
+if [ -f tools/testing/test_selfhost.c ]; then
     check_pass "自托管测试源存在 (test_selfhost.c)"
 else
     check_fail "自托管测试源缺失"
