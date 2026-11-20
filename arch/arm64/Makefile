@@ -1,5 +1,16 @@
 # M4KK1 ARM64 Architecture Makefile
 # 独特的M4KK1 ARM64架构构建
+#
+# ---------------------------------------------------------------------------
+# NOT A BUILDABLE TARGET.  This tree is a source template only:
+#   - .asm sources are assembled with i386 NASM (-f elf32)
+#   - CFLAGS use 32-bit x86 flags (-m32)
+#   - sys/src/arch/arm64/include does not exist
+# See arch/README.md for what a real port requires.
+# ---------------------------------------------------------------------------
+ifneq ($(M4K_ALLOW_STUB_BUILD),1)
+$(error arch/arm64 is a placeholder, NOT a bootable target - see arch/README.md)
+endif
 
 # 源代码文件
 arch_src := $(wildcard boot/*.asm kernel/*.asm mm/*.asm)

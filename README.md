@@ -18,6 +18,34 @@ aspirational or not yet wired into the build.
 
 ---
 
+## Verified status (2026-11-21)
+
+All results below are from a real run, not inference. Environment: Arch Linux
+(WSL2), gcc 16.2.1, GNU ld 2.47, NASM 3.02, GNU Make 4.4.1, QEMU 11.0.3.
+
+| Check | Result |
+| :--- | :--- |
+| `make iso` (all 4 modes) | **4/4 exit 0** — full 34.79 MB, cmd-only 33.85 MB, minimal 32.85 MB, recovery 33.91 MB |
+| QEMU boot, all 4 ISOs | **4/4 start clean** — GRUB → kernel → buddy allocator → GDT; full reaches the MDM login form |
+| `make test` | **42 PASS / 0 FAIL / 2 SKIP** (the 2 SKIPs need an interactive guest) |
+| `make -C arch/<other>` | **fails fast** with a clear "placeholder" message (by design — see `arch/README.md`) |
+| Cross compilers | **absent** (no aarch64/riscv64/powerpc toolchain), so no other arch was built |
+
+Reproduce:
+
+```bash
+make iso && make test
+mkdir -p output/archive
+for m in --full --cmd-only --minimal --recovery; do
+    make iso ISO_MODE_ARGS=$m && cp output/*.iso output/archive/   # each build wipes output/*.iso
+done
+```
+
+Note: `build_krn.sh` runs `rm -f "$OUTPUT_DIR"/*.iso` on every invocation, so
+mode ISOs cannot coexist in `output/` — archive them if you need all four.
+
+---
+
 ## Current State
 
 ### Kernel (Y4KU)

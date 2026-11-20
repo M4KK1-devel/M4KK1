@@ -1,5 +1,15 @@
 # M4KK1 x86_64 Architecture Makefile
 # 独特的M4KK1 x86_64架构构建
+#
+# ---------------------------------------------------------------------------
+# NOT A BUILDABLE TARGET.  Template only:
+#   - CFLAGS still use 32-bit flags (-m32), so nothing here is 64-bit code
+#   - it includes ../../sys/src/scripts/Makefile.include, which does not exist
+# See arch/README.md for what a real long-mode port requires.
+# ---------------------------------------------------------------------------
+ifneq ($(M4K_ALLOW_STUB_BUILD),1)
+$(error arch/x86_64 is a placeholder, NOT a bootable target - see arch/README.md)
+endif
 
 # 源代码文件
 arch_src := $(wildcard boot/*.asm kernel/*.asm mm/*.asm)

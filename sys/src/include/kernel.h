@@ -15,10 +15,23 @@
 
 #define M4K_MAGIC 0x4D344B4B
 
+// Kernel version.  The authoritative source is the repo-root VERSION file
+// (MAJOR/MINOR/PATCH/BUILD/CLASSIFIER), which tools/build/build_krn.sh uses
+// to name the ISO.  Keep these in sync; they previously read 0.1.0-devel
+// while VERSION said 0.0.1 build22 alpha1, so the boot banner contradicted
+// the ISO filename.
+#ifndef M4K_VERSION_MAJOR
 #define M4K_VERSION_MAJOR 0
-#define M4K_VERSION_MINOR 1
-#define M4K_VERSION_PATCH 0
-#define M4K_VERSION_TYPE "devel"
+#endif
+#ifndef M4K_VERSION_MINOR
+#define M4K_VERSION_MINOR 0
+#endif
+#ifndef M4K_VERSION_PATCH
+#define M4K_VERSION_PATCH 1
+#endif
+#ifndef M4K_VERSION_TYPE
+#define M4K_VERSION_TYPE "alpha1"
+#endif
 
 #define M4K_MAX_PROCESSES 256
 #define M4K_STACK_SIZE 65536

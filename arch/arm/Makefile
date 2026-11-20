@@ -1,5 +1,17 @@
 # M4KK1 ARM Architecture Makefile
 # 独特的M4KK1 ARM架构构建
+#
+# ---------------------------------------------------------------------------
+# NOT A BUILDABLE TARGET.  This tree is a source template only:
+#   - boot/*.asm is real ARM assembly, but it is fed to i386 NASM (-f elf32)
+#   - CFLAGS use 32-bit x86 flags (-m32)
+#   - the include path sys/src/arch/arm/include does not exist
+# Verified: `make` here fails in nasm with "no such instruction: msr cpsr_c".
+# See arch/README.md for what a real port requires.
+# ---------------------------------------------------------------------------
+ifneq ($(M4K_ALLOW_STUB_BUILD),1)
+$(error arch/arm is a placeholder, NOT a bootable target - see arch/README.md)
+endif
 
 # 源代码文件
 arch_src := $(wildcard boot/*.asm kernel/*.asm mm/*.asm)

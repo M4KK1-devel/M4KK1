@@ -61,6 +61,21 @@ if [ "${M4KK1_SKIP_QEMU:-0}" = "1" ]; then
     HAS_QEMU=0
 fi
 
+# 测试0: 前置构建（--full）
+# 测试1 断言 ISO、测试2 断言 usr/bin 下的 MDM/flip_test，两者都是 --full
+# 的产物。若把构建放在后面，整套测试的结果会取决于"上一次构建用的是哪个
+# 模式"——先跑过 --cmd-only 就会让测试2 假失败。因此这里先构建一次，
+# 后续测试只复用结果，不再重复构建（README 里的 make test 因此约 1.5 分钟）。
+echo "=== 测试0: 前置编译（--full）==="
+BUILD_OK=0
+if ./tools/build/build_krn.sh --full > /tmp/build.log 2>&1; then
+    BUILD_OK=1
+    check_pass "编译成功（--full）"
+else
+    check_fail "编译失败（--full）"
+    echo "查看编译日志: tail -50 /tmp/build.log"
+fi
+
 # 测试1: 检查ISO文件
 echo "=== 测试1: ISO文件检查 ==="
 if ls output/m4kk1_*.iso >/dev/null 2>&1; then
@@ -155,13 +170,10 @@ else
     check_fail "仍有 $SPRINTF_COUNT 处 sprintf 未替换"
 fi
 
-# 测试4: 编译验证
+# 测试4: 编译验证（复用测试0 的构建结果，不重复耗时构建）
 echo ""
 echo "=== 测试4: 编译验证 ==="
-# Build FULL explicitly: the QEMU assertions below expect MDM (graphical
-# login); a default build reading build.config may produce a cmd-only
-# ISO with no MDM.
-if ./tools/build/build_krn.sh --full > /tmp/build.log 2>&1; then
+if [ "$BUILD_OK" -eq 1 ]; then
     check_pass "编译成功"
 else
     check_fail "编译失败"

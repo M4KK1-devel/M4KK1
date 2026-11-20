@@ -10,12 +10,16 @@
 # 注意：M4KK1 是 32 位 i386 内核，必须用 qemu-system-i386。
 # 此前脚本误用了 qemu-system-x86_64（全仓库唯一一处），已修正。
 
-ISO="${1:-}"
-if [ -n "$ISO" ] && [ -f "$ISO" ]; then
+ROOT_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+
+# 仅当第一个参数确实是 ISO 文件时才当作 ISO 消费，避免吞掉额外的 QEMU 参数。
+ISO=""
+if [ $# -gt 0 ] && [ -f "$1" ]; then
+    ISO="$1"
     shift
-else
-    ISO="$(ls -t "$(cd "$(dirname "$0")/../../.." && pwd)"/output/m4kk1_*.iso 2>/dev/null | head -1 || true)"
-    [ -n "$ISO" ] && shift
+fi
+if [ -z "$ISO" ]; then
+    ISO="$(ls -t "$ROOT_DIR"/output/m4kk1_*.iso 2>/dev/null | head -1 || true)"
 fi
 
 QEMU="qemu-system-i386"
@@ -37,4 +41,8 @@ echo "QEMU: $QEMU"
 echo "启动 QEMU (串口输出到 stdout)..."
 echo
 
-exec "$QEMU" -cdrom "$ISO" -serial stdio -m 512 -no-reboot -nographic "$@"
+# 注意：不能用 -nographic，它与 -serial stdio 都会抢占 stdio，QEMU 会报
+#   "-serial stdio: cannot use stdio by multiple character devices"
+# 并直接退出。这里显式关掉显示与监控，只把串口留在 stdio。
+exec "$QEMU" -cdrom "$ISO" -m 512 -no-reboot \
+     -display none -serial stdio -monitor none "$@"

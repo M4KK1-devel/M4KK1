@@ -1,5 +1,15 @@
 # M4KK1 x86 Architecture Makefile
 # 独特的M4KK1 x86架构构建
+#
+# ---------------------------------------------------------------------------
+# NOT A BUILDABLE TARGET.  Template only.  The real 32-bit x86 kernel lives
+# in sys/src (arch/m4kk1 + build_krn.sh); this tree duplicates it as a stub
+# that references the nonexistent sys/src/arch/x86/include.
+# See arch/README.md.
+# ---------------------------------------------------------------------------
+ifneq ($(M4K_ALLOW_STUB_BUILD),1)
+$(error arch/x86 is a placeholder - the real i386 kernel is sys/src + build_krn.sh, see arch/README.md)
+endif
 
 # 源代码文件
 arch_src := $(wildcard boot/*.asm kernel/*.asm mm/*.asm)

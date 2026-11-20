@@ -1,5 +1,13 @@
 # M4KK1 PowerPC Architecture Makefile
 # 独特的M4KK1 PowerPC架构构建
+#
+# ---------------------------------------------------------------------------
+# NOT A BUILDABLE TARGET.  Template only: i386 NASM + -m32 flags, and
+# sys/src/arch/powerpc/include does not exist.  See arch/README.md.
+# ---------------------------------------------------------------------------
+ifneq ($(M4K_ALLOW_STUB_BUILD),1)
+$(error arch/powerpc is a placeholder, NOT a bootable target - see arch/README.md)
+endif
 
 # 源代码文件
 arch_src := $(wildcard boot/*.asm kernel/*.asm mm/*.asm)
