@@ -10,6 +10,26 @@
 # Documentation
 *.md  diff=markdown
 
+# --- Line endings -------------------------------------------------------
+# The build is driven by bash/nasm/gcc inside Linux or WSL2.  With the
+# Windows default core.autocrlf=true a checkout would rewrite every script
+# to CRLF, and `bash tools/build/build_krn.sh` then dies with
+# "$'\r': command not found".  Pin the files the toolchain consumes to LF
+# regardless of the host's autocrlf setting.
+*.sh      text eol=lf
+*.c       text eol=lf
+*.h       text eol=lf
+*.asm     text eol=lf
+*.S       text eol=lf
+*.ld      text eol=lf
+*.py      text eol=lf
+*.mk      text eol=lf
+Makefile  text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.md      text eol=lf
+*.config  text eol=lf
+
 # Binary files (should not be tracked)
 *.o   -diff
 *.elf -diff
