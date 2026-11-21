@@ -36,6 +36,7 @@
  */
 
 #ifndef _M4KK1_CMD_ALTR_ALTR_H_
+
 #define _M4KK1_CMD_ALTR_ALTR_H_
 
 #include "m4sh.h"
@@ -84,7 +85,12 @@ extern char cwd[256];
 #define C_LINENO        0x00858585   /* gutter numbers */
 #define C_LINENO_CUR    0x00C6C6C6   /* current line number */
 #define C_FG            0x00D4D4D4   /* default text */
-#define C_ACCENT        0x00007ACC   /* focus borders, accents */
+/* System accent (ui_apple.h UA_BLUE).  Kept as a literal here:
+ * including ui_apple.h from this header trips a PCC internal error
+ * (usr/src/lib/ui_apple.h:195) for every file that pulls altr.h
+ * in, and the two files that actually need ua_* helpers include it
+ * themselves. */
+#define C_ACCENT        0x000A84FF   /* focus borders, accents */
 #define C_FIND_BG       0x00252626   /* find widget */
 #define C_TREE_DIR      0x00C0955A   /* folder icon tone */
 #define C_TREE_FILE     0x009CDCFE   /* file tone */

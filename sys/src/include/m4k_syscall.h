@@ -82,6 +82,11 @@
 #define M4K_SYS_SLEEP                 0x4D00005B
 #define M4K_SYS_GET_MOUSE_POS         0x4D00005C
 #define M4K_SYS_FILL_GRADIENT         0x4D00005D
+/* Compositing primitives for the design-language layer: blend a
+ * buffer over the back buffer with per-surface opacity and rounded
+ * corners (materials), and blend a solid rounded rect (shadows). */
+#define M4K_SYS_GFX_BLIT_ALPHA        0x4D000060
+#define M4K_SYS_FILL_ALPHA            0x4D000061
 
 /* ── Process cloning flags ── */
 

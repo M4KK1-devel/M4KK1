@@ -203,26 +203,26 @@ static void sm_kill_sel(void)
 /* ── render ── */
 static void sm_render(void)
 {
-    ga_rect(&app, 0, 0, SM_W, SM_H, 0x00E8E8EC);
+    ga_rect(&app, 0, 0, SM_W, SM_H, UA_WINDOW_BG);
     ga_chrome(&app, "System Monitor");
 
-    ga_str(&app, SM_COL_PID,  GA_TITLE_H + 5, "PID",  0x00606060);
-    ga_str(&app, SM_COL_NAME, GA_TITLE_H + 5, "NAME", 0x00606060);
-    ga_str(&app, SM_COL_ST,   GA_TITLE_H + 5, "ST",   0x00606060);
+    ga_str(&app, SM_COL_PID,  GA_TITLE_H + 5, "PID",  UA_LABEL2);
+    ga_str(&app, SM_COL_NAME, GA_TITLE_H + 5, "NAME", UA_LABEL2);
+    ga_str(&app, SM_COL_ST,   GA_TITLE_H + 5, "ST",   UA_LABEL2);
 
-    ga_rect(&app, SM_LIST_X, SM_LIST_Y, SM_LIST_W, SM_LIST_H,
-            0x00FFFFFF);
+    ua_fill_round(app.buf, app.w, app.h, SM_LIST_X, SM_LIST_Y,
+                  SM_LIST_W, SM_LIST_H, UA_R_CARD, UA_WELL);
     int rows = SM_LIST_H / SM_ROW_H;
     for (int r = 0; r < rows; r++) {
         int pi = proc_at(r);
         if (pi < 0)
             break;
         int y = SM_LIST_Y + r * SM_ROW_H;
-        uint32_t fg = 0x00202020;
+        uint32_t fg = UA_LABEL;
         if (pi == sel) {
             ga_rect(&app, SM_LIST_X + 1, y, SM_LIST_W - 2,
-                    SM_ROW_H, 0x003060C0);
-            fg = 0x00FFFFFF;
+                    SM_ROW_H, UA_BLUE_TINT2);
+            fg = UA_LABEL;
         }
         char b[12];
         ga_itoa((int)procs[pi].pid, b);
@@ -237,24 +237,24 @@ static void sm_render(void)
 
     /* filter box */
     ga_rect(&app, SM_LIST_X, SM_LIST_Y + SM_LIST_H + 4,
-            SM_LIST_W, 14, 0x00FFFFFF);
+            SM_LIST_W, 14, UA_WELL);
     if (filter_len) {
         filter[filter_len] = 0;
         ga_str(&app, SM_LIST_X + 2, SM_LIST_Y + SM_LIST_H + 7,
-               filter, 0x00202020);
+               filter, UA_LABEL);
     } else {
         ga_str(&app, SM_LIST_X + 2, SM_LIST_Y + SM_LIST_H + 7,
-               "filter: press f", 0x00A0A0A0);
+               "filter: press f", UA_LABEL3);
     }
 
     /* graphs */
-    ga_str(&app, SM_GRAPH_X, SM_LIST_Y - 10, "CPU load", 0x00606060);
+    ga_str(&app, SM_GRAPH_X, SM_LIST_Y - 10, "CPU load", UA_LABEL2);
     ga_graph(&app, SM_GRAPH_X, SM_LIST_Y, SM_GRAPH_W, SM_G1_H,
-             cpu_hist, hist_n, SM_HIST, 0x0030C030, 0x00104A10);
+             cpu_hist, hist_n, SM_HIST, UA_BLUE, UA_BLUE_TINT2);
     int gy = SM_LIST_Y + SM_G1_H + 24;
-    ga_str(&app, SM_GRAPH_X, gy - 10, "Memory", 0x00606060);
+    ga_str(&app, SM_GRAPH_X, gy - 10, "Memory", UA_LABEL2);
     ga_graph(&app, SM_GRAPH_X, gy, SM_GRAPH_W, SM_G2_H,
-             mem_hist, hist_n, SM_HIST, 0x00C03030, 0x004A1010);
+             mem_hist, hist_n, SM_HIST, UA_GREEN, 0x00D3F5DC);
 
     /* heap panel: this process's own m4k_libc arena (hardened
      * allocator).  live/free = block counts, frag = share of free
@@ -291,7 +291,7 @@ static void sm_render(void)
         APPEND("K  bad ");
         strcat_num(b, o, (int)(hst.bad_free + hst.double_free
                                + hst.corrupted));
-        ga_str(&app, SM_LIST_X, hy, b, 0x00505050);
+        ga_str(&app, SM_LIST_X, hy, b, UA_LABEL2);
     }
 
     /* buttons */
@@ -321,8 +321,11 @@ static void sm_render(void)
      * when apps sleep/poll. */
     APPEND(" sleep ");
     strcat_num(b, o, (int)sinfo.timer_waiters);
-    ga_rect(&app, 4, SM_H - 22, SM_W - 8, 18, 0x00D0D0D4);
-    ga_str(&app, 8, SM_H - 17, b, 0x00202020);
+    /* Inset + rounded: a square status strip inside a rounded window
+     * collides with the window's own corners at the bottom. */
+    ua_fill_round(app.buf, app.w, app.h, 4, SM_H - 24, SM_W - 8, 18,
+                  UA_R_CARD, UA_SIDEBAR);
+    ga_str(&app, 10, SM_H - 19, b, UA_LABEL);
 }
 
 /* ── click at window-local (lx,ly) ── */

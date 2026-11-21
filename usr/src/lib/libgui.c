@@ -8,6 +8,7 @@
 
 #include "m4sh.h"
 #include "libcopland.h"
+#include "ui_apple.h"
 
 /* Color constants */
 #define GUI_COLOR_BLACK   0x00000000
@@ -48,44 +49,65 @@ int gui_draw_text(int x, int y, const char *str, uint32_t fg, uint32_t bg) {
     return m4k_draw_text(x, y, str, fg, bg);
 }
 
-/* Draw input box with border */
-int gui_draw_input_box(int x, int y, int w, int h, const char *text, int focused) {
-    uint32_t border_color = focused ? GUI_COLOR_BLUE : GUI_COLOR_GRAY;
-    uint32_t bg_color = GUI_COLOR_WHITE;
-    
-    /* Draw border */
-    gui_draw_rect(x, y, w, h, border_color);
-    /* Draw background (inside) */
-    gui_draw_rect(x + 2, y + 2, w - 4, h - 4, bg_color);
-    /* Draw text */
-    if (text && text[0]) {
-        gui_draw_text(x + 6, y + 6, text, GUI_COLOR_BLACK, bg_color);
+/* Rounded filled rectangle.
+ *
+ * libgui paints straight to the framebuffer, one syscall per
+ * rectangle, so a rounded shape is a stack of scanline rects: the
+ * corner rows are inset by the circle equation.  Cheap enough for a
+ * login screen, and it is what lets the first thing a user sees use
+ * the same geometry as the desktop behind it. */
+int gui_fill_round(int x, int y, int w, int h, int r, uint32_t color) {
+    if (w <= 0 || h <= 0)
+        return -1;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (int row = 0; row < h; row++) {
+        int ins;
+        if (r <= 0 || (row >= r && row < h - r)) {
+            ins = 0;
+        } else {
+            int dy = (row < r) ? (r - row) : (row - (h - r) + 1);
+            int t = r * r - dy * dy;
+            int s = (t > 0) ? t : 0, n;
+            /* Integer square root by Newton iteration.  The t == 0 case
+             * (the very first corner row, where dy == r) has to be
+             * excluded: s would be 0 and the next step divides by it.
+             * That is a #DE on the first scanline of the login card. */
+            if (s > 0) {
+                for (;;) { n = (s + t / s) / 2; if (n >= s) break; s = n; }
+            }
+            ins = r - s;
+        }
+        if (ins < 0) ins = 0;
+        if (w - 2 * ins <= 0) continue;
+        gui_draw_rect(x + ins, y + row, w - 2 * ins, 1, color);
     }
     return 0;
 }
 
-/* Draw 3D button */
+/* Input field: a recessed well with a hairline rim, blue when focused.
+ * The old version was a 1995 sunken box -- a grey frame two pixels
+ * thick around a white fill, which on a soft card read as a hole. */
+int gui_draw_input_box(int x, int y, int w, int h, const char *text, int focused) {
+    gui_fill_round(x, y, w, h, UA_R_CONTROL, focused ? UA_BLUE : UA_FILL2);
+    gui_fill_round(x + 1, y + 1, w - 2, h - 2, UA_R_CONTROL - 1, UA_WELL);
+    if (text && text[0])
+        gui_draw_text(x + 8, y + (h - 16) / 2, text, UA_LABEL, UA_WELL);
+    return 0;
+}
+
+/* Primary button: solid accent fill, white label, rounded.  There is
+ * exactly one such button on the login screen, and on macOS the
+ * default action is the blue one -- not a grey bevel with a light
+ * source nobody else in the system obeys. */
 int gui_draw_button(int x, int y, int w, int h, const char *label, int pressed) {
-    uint32_t top_color = pressed ? GUI_COLOR_DARK : GUI_COLOR_LIGHT;
-    uint32_t bottom_color = pressed ? GUI_COLOR_LIGHT : GUI_COLOR_DARK;
-    uint32_t face_color = GUI_COLOR_GRAY;
-    
-    /* Draw face */
-    gui_draw_rect(x + 2, y + 2, w - 4, h - 4, face_color);
-    
-    /* Draw top/left highlight */
-    gui_draw_rect(x, y, w, 2, top_color);
-    gui_draw_rect(x, y, 2, h, top_color);
-    
-    /* Draw bottom/right shadow */
-    gui_draw_rect(x, y + h - 2, w, 2, bottom_color);
-    gui_draw_rect(x + w - 2, y, 2, h, bottom_color);
-    
-    /* Draw label centered */
+    uint32_t face = pressed ? UA_BLUE_PRESSED : UA_BLUE;
+
+    gui_fill_round(x, y, w, h, UA_R_CONTROL, face);
     if (label) {
         int text_x = x + (w - (int)musr_strlen(label) * 9) / 2;
         int text_y = y + (h - 16) / 2;
-        gui_draw_text(text_x, text_y, label, GUI_COLOR_BLACK, face_color);
+        gui_draw_text(text_x, text_y, label, UA_LABEL_ON_BLUE, face);
     }
     return 0;
 }
@@ -115,19 +137,12 @@ int gui_draw_gradient(uint32_t color_top, uint32_t color_bottom) {
  * fill_gradient syscall — no separate flip needed (next composite
  * presents it). */
 
-struct gui_wallpaper_theme {
-    uint32_t top, bottom;
-    uint8_t gradient;   /* 1 = vertical gradient, 0 = solid top */
-};
-
 #define GUI_WALLPAPER_THEMES 6
-static const struct gui_wallpaper_theme gui_wallpapers[] = {
-    { 0x00000044u, 0x0066FFu, 1 },   /* 0: classic blue (default) */
-    { 0x00224488u, 0x0044AACCu, 1 }, /* 1: ocean */
-    { 0x00331166u, 0x00AA44CCu, 1 }, /* 2: twilight */
-    { 0x001A1A2Eu, 0x00444466u, 1 }, /* 3: graphite */
-    { 0x00663300u, 0x00CCAA33u, 1 }, /* 4: desert */
-    { 0x00104010u, 0x0030A030u, 1 }, /* 5: forest */
+/* The one wallpaper table (ui_apple.h): the shell, this login-screen
+ * gradient and the Preferences swatches all read the same rows. */
+static const struct { uint32_t top, bottom; }
+gui_wallpapers[GUI_WALLPAPER_THEMES] = {
+    UA_WALLPAPER_TABLE
 };
 
 int gui_wallpaper_set_theme(int theme)
@@ -151,7 +166,11 @@ int gui_wallpaper_get_theme(void)
 
 int gui_draw_wallpaper(void)
 {
-    int t = gui_wallpaper_theme;
+    /* Read the SHARED theme, not this process's idea of it.  The
+     * login screen used to paint theme 0 forever: gui_wallpaper_set_theme
+     * wrote shm->wallpaper_theme, but the painter never read it back,
+     * so a user who picked "Forest" still logged in to classic blue. */
+    int t = gui_wallpaper_get_theme();
     if (t < 0 || t >= GUI_WALLPAPER_THEMES)
         t = 0;
     return gui_draw_gradient(gui_wallpapers[t].top,

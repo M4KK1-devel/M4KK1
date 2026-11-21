@@ -23,6 +23,7 @@
 
 /* Drawing primitives */
 int gui_draw_rect(int x, int y, int w, int h, uint32_t color);
+int gui_fill_round(int x, int y, int w, int h, int r, uint32_t color);
 int gui_draw_text(int x, int y, const char *str, uint32_t fg, uint32_t bg);
 int gui_draw_input_box(int x, int y, int w, int h, const char *text, int focused);
 int gui_draw_button(int x, int y, int w, int h, const char *label, int pressed);

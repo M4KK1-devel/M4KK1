@@ -109,18 +109,18 @@ static void inf_render_sys(void)
     if (musr_sc_sysinfo(&si) == 0) {
         fmt_kb(v, si.total_ram / 1024);
         row_str(line, "Memory total:", v);
-        ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
 
         fmt_kb(v, si.used_ram / 1024);
         row_str(line, "Memory used:", v);
-        ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
 
         ga_itoa((int)si.process_count, v);
         row_str(line, "Processes:", v);
-        ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
     } else {
         row_str(line, "sysinfo:", "unavailable");
-        ga_str(&app, 8, y, line, 0x00C06060); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_RED); y += GA_ROW_H + 2;
     }
 
     uint32_t up_ms = musr_sc_uptime();
@@ -132,14 +132,14 @@ static void inf_render_sys(void)
     while (v[i]) i++;
     v[i++] = 's'; v[i] = 0;
     row_str(line, "Uptime:", v);
-    ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+    ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
 
     struct utsname un;
     if (musr_sc_uname(&un) == 0) {
         row_str(line, "OS:", un.sysname);
-        ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
         row_str(line, "Version:", un.release);
-        ga_str(&app, 8, y, line, 0x00C8C8C8); y += GA_ROW_H + 2;
+        ga_str(&app, 8, y, line, UA_LABEL); y += GA_ROW_H + 2;
     }
 }
 
@@ -180,8 +180,8 @@ static void inf_render_proc(void)
 
     /* header */
     ga_str(&app, 8, GA_TITLE_H + 6,
-           "PID  NAME           ST  MEM", 0x00FFB060);
-    ga_rect(&app, 8, GA_TITLE_H + 15, INF_W - 16, 1, 0x00404050);
+           "PID  NAME           ST  MEM", UA_LABEL2);
+    ua_hline(app.buf, app.w, app.h, 8, GA_TITLE_H + 15, INF_W - 16, UA_SEP);
 
     int y = GA_TITLE_H + 20;
     int first = inf_pgno * INF_PROC_ROWS;
@@ -193,7 +193,7 @@ static void inf_render_proc(void)
         if (idx >= inf_nprocs)
             break;
         proc_row(line, &inf_procs[idx]);
-        ga_str(&app, 8, y, line, 0x00C8C8C8);
+        ga_str(&app, 8, y, line, UA_LABEL);
         y += GA_ROW_H + 2;
     }
 
@@ -208,7 +208,7 @@ static void inf_render_proc(void)
     append(line, "  total ", 62);
     ga_itoa(inf_nprocs, num);
     append(line, num, 62);
-    ga_str(&app, 8, INF_H - 26, line, 0x00808080);
+    ga_str(&app, 8, INF_H - 26, line, UA_LABEL3);
 
     /* serial dump of the visible rows: host probe evidence */
     tag[0] = 0;
@@ -236,7 +236,7 @@ static void inf_render_proc(void)
 
 static void inf_render(void)
 {
-    ga_rect(&app, 0, GA_TITLE_H, INF_W, INF_H - GA_TITLE_H, 0x00181820);
+    ga_rect(&app, 0, GA_TITLE_H, INF_W, INF_H - GA_TITLE_H, UA_WINDOW_BG);
     ga_chrome(&app, app.title);
 
     if (inf_page == 1)
@@ -246,7 +246,7 @@ static void inf_render(void)
 
     ga_str(&app, 8, INF_H - 14,
            inf_page ? "Tab sys  P/N page  q close"
-                    : "Tab procs  q close", 0x00808080);
+                    : "Tab procs  q close", UA_LABEL3);
     ga_flip(&app);
 }
 

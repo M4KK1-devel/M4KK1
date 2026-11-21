@@ -24,6 +24,7 @@
 #include "../lib/musr_inline.h"
 #include "../lib/icons.h"
 #include "../lib/icons_data.h"
+#include "../lib/ui_apple.h"
 
 /* Globals required by m4sh.h */
 int out_fd = 1;
@@ -32,19 +33,21 @@ char cwd[256] = "/";
 /* ── Window geometry ── */
 #define FM_W          560
 #define FM_H          400
-#define FM_TITLE_H    18
+#define FM_TITLE_H    UA_TITLE_H
 #define FM_TAB_H      20
 #define FM_ADDR_H     22
 #define FM_ROW_H      16
 #define FM_ROWS       ((FM_H - FM_TITLE_H - FM_TAB_H - FM_ADDR_H - 18) / FM_ROW_H)
 
-/* Colors (BGRA) */
-#define FM_COL_TITLE   0x00A05010
-#define FM_COL_BODY    0x00F0F0F0
-#define FM_COL_TAB     0x00C8C8D0
-#define FM_COL_TABSEL  0x00FFFFFF
-#define FM_COL_TEXT    0x00202020
-#define FM_COL_SEL     0x003060C0
+/* Palette: design tokens, not local guesses.  The old orange titlebar
+ * existed in this one app only — exactly the drift a token file
+ * prevents. */
+#define FM_COL_TITLE   UA_WINDOW_TITLE
+#define FM_COL_BODY    UA_WINDOW_BG
+#define FM_COL_TAB     UA_SIDEBAR
+#define FM_COL_TABSEL  UA_WINDOW_BG
+#define FM_COL_TEXT    UA_LABEL
+#define FM_COL_SEL     UA_BLUE_TINT2
 
 /* ── Tabs ── */
 #define FM_MAX_TABS 16
@@ -477,15 +480,21 @@ static void fm_render(void)
 {
     struct fm_tab *t = &fm_tabs[fm_cur_tab];
 
-    /* Title bar.  The close box uses exactly the 12x12 geometry
-     * sprach's client-chrome hit-test looks for (x = W-15..W-3,
-     * y = 3..15); without it the window had no visible way out and
-     * the only exits were the Window menu and Alt+F4. */
+    /* Window chrome: one titlebar, traffic lights on the left, app
+     * name centred.  This window used to carry the only orange bar and
+     * the only top-right text "x" in the system, so it looked like a
+     * program from another desktop.  Same geometry as every other
+     * window now. */
     fm_rect(fm_buf, FM_W, 0, 0, FM_W, FM_TITLE_H, FM_COL_TITLE);
-    fm_rect(fm_buf, FM_W, FM_W - 15, 3, 12, 12, 0x00E05050);
-    fm_rect(fm_buf, FM_W, FM_W - 15, 3, 12, 1, 0x00FF9090);
-    fm_char(fm_buf, FM_W, FM_W - 12, 6, 'x', 0x00FFFFFF);
-    fm_str(fm_buf, FM_W, 6, 5, "Files", 0x00FFFFFF);
+    fm_rect(fm_buf, FM_W, 0, FM_TITLE_H - 1, FM_W, 1, UA_SEP);
+    ua_disc(fm_buf, FM_W, FM_H, UA_TRAFFIC_X0, FM_TITLE_H / 2,
+            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+    ua_disc(fm_buf, FM_W, FM_H, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP,
+            FM_TITLE_H / 2, UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+    ua_disc(fm_buf, FM_W, FM_H, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2,
+            FM_TITLE_H / 2, UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
+    fm_str(fm_buf, FM_W, (FM_W - 5 * 6) / 2, FM_TITLE_H / 2 - 3,
+           "Files", UA_LABEL2);
 
     /* Tab strip.  The strip background must be filled for the WHOLE
      * width first: only in-use tabs paint their own plate, so the rest
@@ -1184,6 +1193,10 @@ void _start(void)
         m4k_exit(1);
     }
     shm->surfaces[my_slot].buffer_ptr = (uint32_t)(uintptr_t)fm_buf;
+    /* Window material: rounded corners + drop shadow, clipped and
+     * drawn by the compositor. */
+    shm->surfaces[my_slot].radius = UA_R_WINDOW;
+    shm->surfaces[my_slot].shadow = 6;
     ser_puts("[FM] surface ready (slot=");
     print_u32((uint32_t)my_slot);
     ser_puts(")\n");

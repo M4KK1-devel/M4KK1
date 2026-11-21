@@ -849,6 +849,254 @@ static uint32_t vesa_blit_core(
     return 0;
 }
 
+/* ── Alpha blit core (design language: materials + rounded corners) ──
+ *
+ * Copland's legacy path used to blit every surface opaque, so chrome
+ * could only be "translucent" by pre-blending against the wallpaper —
+ * which is wrong the moment a menu overlaps a window.  This core does
+ * the blend against what is ALREADY in the back buffer (i.e. the real
+ * backdrop, wallpaper or window, whichever is underneath), and clips
+ * to a rounded rectangle at the same time so window corners can show
+ * the desktop through them.
+ *
+ * `radius` is a corner radius in pixels (0 = square).  Corner edges
+ * are anti-aliased with a one-pixel coverage term; the cost is one
+ * square root per boundary pixel per row, which is nothing next to the
+ * per-pixel blend it sits inside.
+ *
+ * opacity == 255 and radius == 0 short-circuits to the memcpy path so
+ * plain windows pay nothing new.
+ */
+static uint32_t vesa_blit_alpha_core(
+    int x, int y, int w, int h,
+    const uint32_t *src, int stride, int opacity, int radius,
+    int full_w, int full_h, int off_x, int off_y)
+{
+    if (!fb_info.initialized || !back_buffer || !src)
+        return (uint32_t)-1;
+    if (w <= 0 || h <= 0)
+        return 0;
+    if (stride < w)
+        stride = w;
+    if (opacity <= 0)
+        return 0;
+    if (opacity > 255)
+        opacity = 255;
+    if (full_w <= 0) full_w = w;
+    if (full_h <= 0) full_h = h;
+
+    /* Clip.  Track how much of the source was clipped so the rounded
+     * corner maths still refers to the ORIGINAL rectangle. */
+    if (x < 0) { w += x; src += (uint32_t)(-x); off_x -= x; x = 0; }
+    if (y < 0) { h += y; src += (uint32_t)(-y) * (uint32_t)stride;
+                 off_y -= y; y = 0; }
+    int scr_w = (int)fb_info.width;
+    int scr_h = (int)fb_info.height;
+    if (x + w > scr_w) w = scr_w - x;
+    if (y + h > scr_h) h = scr_h - y;
+    if (w <= 0 || h <= 0)
+        return 0;
+
+    if (radius > full_w / 2) radius = full_w / 2;
+    if (radius > full_h / 2) radius = full_h / 2;
+    if (radius < 0) radius = 0;
+
+    if (opacity == 255 && radius == 0) {
+        uint32_t *dst = back_buffer + (uint32_t)y * (uint32_t)scr_w
+                      + (uint32_t)x;
+        for (int row = 0; row < h; row++) {
+            const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
+            uint32_t *d = dst + (uint32_t)row * (uint32_t)scr_w;
+            uint32_t cnt = (uint32_t)w;
+            __asm__ volatile("cld; rep movsl"
+                : "+c"(cnt), "+D"(d), "+S"(s)
+                :
+                : "memory");
+        }
+        return 0;
+    }
+
+    for (int row = 0; row < h; row++) {
+        int fy = off_y + row;              /* row inside FULL rect */
+        int inset = 0;
+        int edge = 0;                      /* distance from edge, for AA */
+        /* Corner rows: how far the rounded edge pushes the span in. */
+        if (radius > 0 && (fy < radius || fy >= full_h - radius)) {
+            int dy = (fy < radius) ? (radius - fy)
+                                   : (fy - (full_h - radius) + 1);
+            edge = dy;
+            int t = radius * radius - dy * dy;
+            int s = (t > 0) ? t : 0, n;
+            if (s > 0) {
+                for (;;) { n = (s + t / s) / 2; if (n >= s) break; s = n; }
+            } else {
+                s = 0;
+            }
+            inset = radius - s;
+        }
+
+        const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
+        uint32_t *d = back_buffer + (uint32_t)y * (uint32_t)scr_w
+                    + (uint32_t)row * (uint32_t)scr_w
+                    + (uint32_t)x;
+        (void)edge;
+        for (int col = 0; col < w; col++) {
+            int fx = off_x + col;          /* column inside FULL rect */
+            int a = opacity;
+
+            /* Rounded-rect coverage: outside the corner circle the
+             * pixel keeps the backdrop, inside it is fully painted,
+             * and the single boundary band ramps so the corner is not
+             * stair-stepped.  Corner rows only — straight rows have
+             * inset 0 and skip this entirely. */
+            if (radius > 0 && (fy < radius || fy >= full_h - radius)) {
+                if (fx < inset || fx >= full_w - inset)
+                    continue;
+                if (fx == inset || fx == full_w - inset - 1) {
+                    int dy = (fy < radius) ? (radius - fy)
+                                           : (fy - (full_h - radius) + 1);
+                    int dx = (fx == inset) ? (radius - inset)
+                                           : (radius - (full_w - inset - 1 - fx));
+                    int d2 = dx * dx + dy * dy;
+                    int r2 = radius * radius;
+                    if (d2 >= r2 + radius)
+                        continue;
+                    if (d2 > r2 - radius && radius > 0) {
+                        int over = d2 - (r2 - radius);
+                        a = a * (255 - (over * 255) / (2 * radius)) / 255;
+                    }
+                }
+            }
+
+            uint32_t sp = s[col];
+            if (a >= 255) {
+                d[col] = sp;
+            } else if (a > 0) {
+                uint32_t dp = d[col];
+                uint32_t sr = (sp >> 16) & 0xFFu, sg = (sp >> 8) & 0xFFu,
+                         sb = sp & 0xFFu;
+                uint32_t dr = (dp >> 16) & 0xFFu, dg = (dp >> 8) & 0xFFu,
+                         db = dp & 0xFFu;
+                uint32_t ia = (uint32_t)(255 - a);
+                dr = (sr * (uint32_t)a + dr * ia) / 255u;
+                dg = (sg * (uint32_t)a + dg * ia) / 255u;
+                db = (sb * (uint32_t)a + db * ia) / 255u;
+                d[col] = (dr << 16) | (dg << 8) | db;
+            }
+        }
+    }
+    return 0;
+}
+
+uint32_t m4k_syscall_gfx_blit_alpha_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    struct m4k_blit_alpha_params {
+        const uint32_t *src;
+        uint32_t stride;     /* source row stride in pixels */
+        uint32_t opacity;    /* 0..255 */
+        uint32_t radius;     /* corner radius in pixels */
+        /* The blit may cover only a sub-rectangle of a rounded
+         * surface (Copland's damage path composites the intersection
+         * only, so translucent layers are not blended twice).  The
+         * offsets say where this sub-rect sits inside the full
+         * rounded rect; 0/0/0/0 means "this IS the full rect". */
+        uint32_t full_w, full_h;
+        uint32_t off_x, off_y;
+    };
+    const struct m4k_blit_alpha_params *bp =
+        (const struct m4k_blit_alpha_params *)arg5;
+
+    if (!bp)
+        return (uint32_t)-1;
+    return vesa_blit_alpha_core((int)arg1, (int)arg2, (int)arg3,
+                                (int)arg4, bp->src, (int)bp->stride,
+                                (int)bp->opacity, (int)bp->radius,
+                                (int)bp->full_w, (int)bp->full_h,
+                                (int)bp->off_x, (int)bp->off_y);
+}
+
+/* Solid rounded rectangle, alpha-blended into the back buffer.  Used
+ * for window drop shadows: several nested calls with decreasing alpha
+ * give the soft falloff, and the corner radius keeps the shadow's
+ * shape matched to the window's. */
+uint32_t m4k_syscall_fill_alpha_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    struct m4k_fill_alpha_params {
+        uint32_t color;      /* 0x00RRGGBB */
+        uint32_t opacity;    /* 0..255 */
+        uint32_t radius;     /* corner radius in pixels */
+    };
+    const struct m4k_fill_alpha_params *fp =
+        (const struct m4k_fill_alpha_params *)arg5;
+
+    int x = (int)arg1, y = (int)arg2, w = (int)arg3, h = (int)arg4;
+
+    if (!fb_info.initialized || !back_buffer || !fp)
+        return (uint32_t)-1;
+    if (w <= 0 || h <= 0 || fp->opacity == 0)
+        return 0;
+
+    int opacity = (int)fp->opacity;
+    if (opacity > 255) opacity = 255;
+    uint32_t sr = (fp->color >> 16) & 0xFFu;
+    uint32_t sg = (fp->color >> 8) & 0xFFu;
+    uint32_t sb = fp->color & 0xFFu;
+
+    int scr_w = (int)fb_info.width;
+    int scr_h = (int)fb_info.height;
+    /* oy is the UNCLIPPED top edge: the rounded corners are defined
+     * against the rectangle the caller asked for, not the part of it
+     * that survived the screen clip. */
+    int oy = y;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > scr_w) w = scr_w - x;
+    if (y + h > scr_h) h = scr_h - y;
+    if (w <= 0 || h <= 0)
+        return 0;
+
+    int radius = (int)fp->radius;
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+    if (radius < 0) radius = 0;
+
+    for (int row = 0; row < h; row++) {
+        int sy = oy + row;
+        int inset = 0;
+        if (radius > 0 && (sy < oy + radius || sy >= oy + h - radius)) {
+            int dy = (sy < oy + radius) ? (oy + radius - sy)
+                                        : (sy - (oy + h - radius) + 1);
+            int t = radius * radius - dy * dy;
+            int s = (t > 0) ? t : 0, n;
+            if (s > 0) {
+                for (;;) { n = (s + t / s) / 2; if (n >= s) break; s = n; }
+            } else {
+                s = 0;
+            }
+            inset = radius - s;
+        }
+        if (inset > w) inset = w;
+        uint32_t *d = back_buffer + (uint32_t)sy * (uint32_t)scr_w
+                    + (uint32_t)x;
+        for (int col = inset; col < w - inset; col++) {
+            uint32_t dp = d[col];
+            uint32_t dr = (dp >> 16) & 0xFFu;
+            uint32_t dg = (dp >> 8) & 0xFFu;
+            uint32_t db = dp & 0xFFu;
+            uint32_t ia = (uint32_t)(255 - opacity);
+            dr = (sr * (uint32_t)opacity + dr * ia) / 255u;
+            dg = (sg * (uint32_t)opacity + dg * ia) / 255u;
+            db = (sb * (uint32_t)opacity + db * ia) / 255u;
+            d[col] = (dr << 16) | (dg << 8) | db;
+        }
+    }
+    return 0;
+}
+
 uint32_t m4k_syscall_gfx_blit_impl(
     uint32_t arg1, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5)

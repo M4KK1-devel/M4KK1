@@ -162,7 +162,7 @@ static void lv_center(int y, const char *s, uint32_t c)
 
 static void lv_render(void)
 {
-	ga_rect(&app, 0, GA_TITLE_H, LV_W, LV_H - GA_TITLE_H, 0x00181820);
+	ga_rect(&app, 0, GA_TITLE_H, LV_W, LV_H - GA_TITLE_H, UA_WINDOW_BG);
 	ga_chrome(&app, app.title);
 	int y = GA_TITLE_H + 4;
 	int maxch = (LV_W - 8) / 6;
@@ -182,15 +182,15 @@ static void lv_render(void)
 			int hl = filter_len;
 			if (occ + hl > maxch)
 				hl = maxch - occ;
-			ga_str_clip(&app, 4, y, txt, occ, 0x00C8C8C8);
+			ga_str_clip(&app, 4, y, txt, occ, UA_LABEL);
 			if (hl > 0)
 				ga_str_clip(&app, 4 + occ * 6, y,
-					    txt + occ, hl, 0x00FFD040);
+					    txt + occ, hl, UA_BLUE);
 			ga_str_clip(&app, 4 + (occ + filter_len) * 6, y,
 				    txt + occ + filter_len, maxch,
-				    0x00C8C8C8);
+				    UA_LABEL);
 		} else {
-			ga_str_clip(&app, 4, y, txt, maxch, 0x00C8C8C8);
+			ga_str_clip(&app, 4, y, txt, maxch, UA_LABEL);
 		}
 		y += GA_ROW_H;
 	}
@@ -199,49 +199,49 @@ static void lv_render(void)
 	if (lv_vis_count() == 0 && !filter_input) {
 		int cy = GA_TITLE_H + (LV_H - GA_TITLE_H) / 2 - 22;
 		if (filter_len) {
-			lv_center(cy, "No matching lines", 0x00C8C8C8);
-			lv_center(cy + 18, filter_pat, 0x00FFD040);
+			lv_center(cy, "No matching lines", UA_LABEL);
+			lv_center(cy + 18, filter_pat, UA_BLUE);
 			lv_center(cy + 36, "Esc clears the filter",
-				  0x00808080);
+				  UA_LABEL3);
 		} else if (load_state == 1) {
-			lv_center(cy, "Log file not found", 0x00C8C8C8);
-			lv_center(cy + 18, "/var/log/messages", 0x00808080);
+			lv_center(cy, "Log file not found", UA_LABEL);
+			lv_center(cy + 18, "/var/log/messages", UA_LABEL3);
 			lv_center(cy + 36, "nothing has been logged yet",
-				  0x00808080);
+				  UA_LABEL3);
 		} else if (load_state == 2) {
-			lv_center(cy, "Log file is empty", 0x00C8C8C8);
-			lv_center(cy + 18, "/var/log/messages", 0x00808080);
+			lv_center(cy, "Log file is empty", UA_LABEL);
+			lv_center(cy + 18, "/var/log/messages", UA_LABEL3);
 			lv_center(cy + 36, "no entries have been written",
-				  0x00808080);
+				  UA_LABEL3);
 		} else {
-			lv_center(cy, "No entries", 0x00C8C8C8);
+			lv_center(cy, "No entries", UA_LABEL);
 		}
 	}
 
 	/* footer */
 	char n1[12], n2[12];
 	if (filter_input) {
-		ga_str(&app, 4, LV_H - 12, "Filter:", 0x00FFD040);
-		ga_str(&app, 52, LV_H - 12, filter_pat, 0x00FFFFFF);
+		ga_str(&app, 4, LV_H - 12, "Filter:", UA_BLUE);
+		ga_str(&app, 52, LV_H - 12, filter_pat, UA_LABEL);
 		ga_str(&app, 52 + filter_len * 6, LV_H - 12, "_",
-		       0x00FFD040);
+		       UA_BLUE);
 	} else if (filter_len) {
 		ga_itoa(match_count, n1);
 		ga_itoa(line_count, n2);
 		int x = 4;
-		ga_str(&app, x, LV_H - 12, "match ", 0x00808080);
+		ga_str(&app, x, LV_H - 12, "match ", UA_LABEL3);
 		x += 6 * 6;
-		ga_str(&app, x, LV_H - 12, n1, 0x00FFD040);
+		ga_str(&app, x, LV_H - 12, n1, UA_BLUE);
 		x += ga_strlen(n1) * 6;
-		ga_str(&app, x, LV_H - 12, "/", 0x00808080);
+		ga_str(&app, x, LV_H - 12, "/", UA_LABEL3);
 		x += 6;
-		ga_str(&app, x, LV_H - 12, n2, 0x00808080);
+		ga_str(&app, x, LV_H - 12, n2, UA_LABEL3);
 		x += (ga_strlen(n2) + 1) * 6;
 		ga_str(&app, x, LV_H - 12,
-		       "  F next, Esc clear", 0x00808080);
+		       "  F next, Esc clear", UA_LABEL3);
 	} else {
 		ga_str(&app, 4, LV_H - 12,
-		       "PgUp/PgDn scroll, / filter, q close", 0x00808080);
+		       "PgUp/PgDn scroll, / filter, q close", UA_LABEL3);
 	}
 	ga_flip(&app);
 }

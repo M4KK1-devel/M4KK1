@@ -540,6 +540,11 @@ static inline int m4k_getrlimit(int r, struct m4k_rlimit *l) { return (int)m4k_s
 #define M4K_SYS_SLEEP                 0x4D00005B
 #define M4K_SYS_GET_MOUSE_POS         0x4D00005C
 #define M4K_SYS_FILL_GRADIENT         0x4D00005D
+/* Materials: blend into the back buffer with opacity + rounded
+ * corners (0x4D000060) and a solid rounded rect for shadows
+ * (0x4D000061).  Numbers must match sys/src/include/m4k_syscall.h. */
+#define M4K_SYS_GFX_BLIT_ALPHA        0x4D000060
+#define M4K_SYS_FILL_ALPHA            0x4D000061
 struct m4k_framebuffer_info {
     uint32_t phys_addr;
     uint32_t width;
@@ -631,6 +636,75 @@ static inline int m4k_gfx_blit_stride(int x, int y, int w, int h,
     p.src = src;
     p.stride = stride;
     return (int)m4k_sc5(M4K_SYS_GFX_BLIT_STRIDE, (uint32_t)x, (uint32_t)y,
+                        (uint32_t)w, (uint32_t)h, (uint32_t)&p);
+}
+/* Compositing with materials.
+ *
+ * m4k_gfx_blit_alpha blends `src` over what is already on screen
+ * (opacity 0..255) and clips it to a rounded rectangle of `radius`
+ * pixels (0 = square).  This is what makes translucent chrome honest:
+ * the surface sees the real backdrop — wallpaper or the window it
+ * overlaps — instead of a colour pre-blended against a guess.
+ *
+ * m4k_gfx_fill_alpha blends a solid rounded rect, used for window
+ * drop shadows. */
+struct m4k_blit_alpha_params_packed {
+    const void *src;
+    uint32_t stride;
+    uint32_t opacity;
+    uint32_t radius;
+    uint32_t full_w, full_h;   /* 0 = same as w/h */
+    uint32_t off_x, off_y;     /* sub-rect offset inside the full rect */
+};
+static inline int m4k_gfx_blit_alpha(int x, int y, int w, int h,
+                                     const void *src, uint32_t stride,
+                                     uint32_t opacity, uint32_t radius) {
+    struct m4k_blit_alpha_params_packed p;
+    p.src = src;
+    p.stride = stride ? stride : (uint32_t)w;
+    p.opacity = opacity;
+    p.radius = radius;
+    p.full_w = (uint32_t)w;
+    p.full_h = (uint32_t)h;
+    p.off_x = 0;
+    p.off_y = 0;
+    return (int)m4k_sc5(M4K_SYS_GFX_BLIT_ALPHA, (uint32_t)x, (uint32_t)y,
+                        (uint32_t)w, (uint32_t)h, (uint32_t)&p);
+}
+/* Sub-rectangle variant: blend only the (w,h) block at (off_x,off_y)
+ * inside a rounded rect of full_w x full_h.  Copland's damage path
+ * needs this — compositing the intersection is what keeps a
+ * translucent layer from being blended twice at damage seams. */
+static inline int m4k_gfx_blit_alpha_sub(int x, int y, int w, int h,
+                                         const void *src, uint32_t stride,
+                                         uint32_t opacity, uint32_t radius,
+                                         uint32_t full_w, uint32_t full_h,
+                                         uint32_t off_x, uint32_t off_y) {
+    struct m4k_blit_alpha_params_packed p;
+    p.src = src;
+    p.stride = stride ? stride : (uint32_t)w;
+    p.opacity = opacity;
+    p.radius = radius;
+    p.full_w = full_w;
+    p.full_h = full_h;
+    p.off_x = off_x;
+    p.off_y = off_y;
+    return (int)m4k_sc5(M4K_SYS_GFX_BLIT_ALPHA, (uint32_t)x, (uint32_t)y,
+                        (uint32_t)w, (uint32_t)h, (uint32_t)&p);
+}
+struct m4k_fill_alpha_params_packed {
+    uint32_t color;
+    uint32_t opacity;
+    uint32_t radius;
+};
+static inline int m4k_gfx_fill_alpha(int x, int y, int w, int h,
+                                     uint32_t color, uint32_t opacity,
+                                     uint32_t radius) {
+    struct m4k_fill_alpha_params_packed p;
+    p.color = color;
+    p.opacity = opacity;
+    p.radius = radius;
+    return (int)m4k_sc5(M4K_SYS_FILL_ALPHA, (uint32_t)x, (uint32_t)y,
                         (uint32_t)w, (uint32_t)h, (uint32_t)&p);
 }
 /* Kernel-side vertical gradient fill: one syscall replaces the

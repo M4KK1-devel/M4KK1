@@ -60,14 +60,11 @@ static const char *tab_names[PF_TABS] = {
     "Wallpaper", "Mouse", "Time", "Account"
 };
 
-/* theme colors must mirror libgui gui_wallpapers[] */
-static const uint32_t theme_top[PF_NTHEMES] = {
-    0x00000044, 0x00224488, 0x00331166,
-    0x001A1A2E, 0x00663300, 0x00104010
-};
-static const uint32_t theme_bot[PF_NTHEMES] = {
-    0x0066FF, 0x0044AACC, 0x00AA44CC,
-    0x00444466, 0x00CCAA33, 0x0030A030
+/* Swatches come from the one wallpaper table in ui_apple.h.  The
+ * local copy used to lag behind the shell, so the picker showed six
+ * saturated blues that the desktop no longer painted. */
+static const struct { uint32_t top, bot; } pf_wall[PF_NTHEMES] = {
+    UA_WALLPAPER_TABLE
 };
 
 /* ── persistence ── */
@@ -181,22 +178,23 @@ static void rtc_read(void)
 /* ── render ── */
 static void render(void)
 {
-    ga_rect(&app, 0, 0, PF_W, PF_H, 0x00E8E8EC);
+    ga_rect(&app, 0, 0, PF_W, PF_H, UA_WINDOW_BG);
     ga_chrome(&app, "Preferences");
 
     /* left tab column */
     ga_rect(&app, 0, GA_TITLE_H, PF_TAB_W,
-            PF_H - GA_TITLE_H, 0x00C8C8D0);
+            PF_H - GA_TITLE_H, UA_SIDEBAR);
     for (int i = 0; i < PF_TABS; i++) {
         int y = GA_TITLE_H + 6 + i * 26;
         if (i == tab)
-            ga_rect(&app, 2, y, PF_TAB_W - 4, 22, 0x00FFFFFF);
+            ua_fill_round(app.buf, app.w, app.h, 2, y, PF_TAB_W - 4, 22,
+                          UA_R_CONTROL, UA_WINDOW_BG);
         char b[12];
         b[0] = '1' + i;
         b[1] = ' ';
         b[2] = 0;
-        ga_str(&app, 10, y + 7, b, 0x00202020);
-        ga_str(&app, 22, y + 7, tab_names[i], 0x00202020);
+        ga_str(&app, 10, y + 7, b, UA_LABEL);
+        ga_str(&app, 22, y + 7, tab_names[i], UA_LABEL);
     }
 
     int px = PF_TAB_W + 14;
@@ -204,9 +202,9 @@ static void render(void)
 
     if (tab == 0) {
         ga_str2(&app, px, GA_TITLE_H + 10, "Wallpaper",
-                0x00202020);
+                UA_LABEL);
         ga_str(&app, px, GA_TITLE_H + 34,
-               "Click a theme (applies + saves):", 0x00606060);
+               "Click a theme (applies + saves):", UA_LABEL2);
         /* 3x2 swatches, painted with each theme's gradient */
         for (int i = 0; i < PF_NTHEMES; i++) {
             int sx = px + (i % 3) * ((pw - 20) / 3 + 6);
@@ -214,7 +212,7 @@ static void render(void)
             int sw = (pw - 20) / 3, sh = 50;
             for (int yy = 0; yy < sh; yy++) {
                 uint32_t c;
-                uint32_t a = theme_top[i], b2 = theme_bot[i];
+                uint32_t a = pf_wall[i].top, b2 = pf_wall[i].bot;
                 /* crude vertical lerp per scanline */
                 uint32_t dr = ((b2 >> 16) & 0xFF)
                             - ((a >> 16) & 0xFF);
@@ -234,33 +232,33 @@ static void render(void)
              * the swatch, which is invisible on the white theme and
              * was overpainted by the gradient on the others. */
             if (i == wp_theme) {
-                ga_rect(&app, sx - 3, sy - 3, sw + 6, 3, 0x003060C0);
-                ga_rect(&app, sx - 3, sy + sh, sw + 6, 3, 0x003060C0);
-                ga_rect(&app, sx - 3, sy - 3, 3, sh + 6, 0x003060C0);
-                ga_rect(&app, sx + sw, sy - 3, 3, sh + 6, 0x003060C0);
+                ga_rect(&app, sx - 3, sy - 3, sw + 6, 3, UA_BLUE);
+                ga_rect(&app, sx - 3, sy + sh, sw + 6, 3, UA_BLUE);
+                ga_rect(&app, sx - 3, sy - 3, 3, sh + 6, UA_BLUE);
+                ga_rect(&app, sx + sw, sy - 3, 3, sh + 6, UA_BLUE);
             }
             char n[2] = { (char)('0' + i), 0 };
             ga_str(&app, sx + sw / 2 - 3, sy + sh + 4, n,
-                   0x00202020);
+                   UA_LABEL);
         }
     } else if (tab == 1) {
-        ga_str2(&app, px, GA_TITLE_H + 10, "Mouse", 0x00202020);
+        ga_str2(&app, px, GA_TITLE_H + 10, "Mouse", UA_LABEL);
         ga_str(&app, px, GA_TITLE_H + 34,
-               "Pointer speed (Left/Right):", 0x00606060);
+               "Pointer speed (Left/Right):", UA_LABEL2);
         for (int i = 0; i < 8; i++) {
             int bx = px + i * ((pw - 20) / 8 + 2);
             int bw2 = (pw - 20) / 8 - 2;
             ga_rect(&app, bx, GA_TITLE_H + 52, bw2, 22,
-                    i < mouse_speed ? 0x003060C0 : 0x00A0A0A8);
+                    i < mouse_speed ? UA_BLUE : UA_FILL1);
         }
         char v[4];
         v[0] = '0' + mouse_speed;
         v[1] = 0;
-        ga_str2(&app, px + pw - 30, GA_TITLE_H + 84, v, 0x00202020);
+        ga_str2(&app, px + pw - 30, GA_TITLE_H + 84, v, UA_LABEL);
         ga_button(&app, px, GA_TITLE_H + 120, 70, 18, "Save", 0);
     } else if (tab == 2) {
         ga_str2(&app, px, GA_TITLE_H + 10, "Date & Time",
-                0x00202020);
+                UA_LABEL);
         rtc_read();
         char b[40];
         int o = 0;
@@ -282,13 +280,13 @@ static void render(void)
         b[o++] = '0' + rtc[1] / 10;
         b[o++] = '0' + rtc[1] % 10;
         b[o] = 0;
-        ga_str(&app, px, GA_TITLE_H + 40, b, 0x00202020);
+        ga_str(&app, px, GA_TITLE_H + 40, b, UA_LABEL);
         ga_str(&app, px, GA_TITLE_H + 56,
-               "Adjust (root): +/- 1 minute", 0x00606060);
+               "Adjust (root): +/- 1 minute", UA_LABEL2);
         ga_button(&app, px, GA_TITLE_H + 72, 40, 18, "+1m", 0);
         ga_button(&app, px + 48, GA_TITLE_H + 72, 40, 18, "-1m", 0);
     } else {
-        ga_str2(&app, px, GA_TITLE_H + 10, "Account", 0x00202020);
+        ga_str2(&app, px, GA_TITLE_H + 10, "Account", UA_LABEL);
         char b[32];
         int o = 0;
         const char *p = "uid: ";
@@ -297,17 +295,17 @@ static void render(void)
         ga_itoa(m4k_getuid(), t);
         for (int i = 0; t[i]; i++) b[o++] = t[i];
         b[o] = 0;
-        ga_str(&app, px, GA_TITLE_H + 40, b, 0x00202020);
+        ga_str(&app, px, GA_TITLE_H + 40, b, UA_LABEL);
         p = "name: ";
         o = 0;
         while (*p) b[o++] = *p++;
         for (int i = 0; account_name[i]; i++) b[o++] = account_name[i];
         b[o] = 0;
-        ga_str(&app, px, GA_TITLE_H + 54, b, 0x00202020);
+        ga_str(&app, px, GA_TITLE_H + 54, b, UA_LABEL);
         ga_str(&app, px, GA_TITLE_H + 76,
-               "n = rename account name", 0x00606060);
+               "n = rename account name", UA_LABEL2);
         ga_str(&app, px, GA_TITLE_H + 88,
-               "(saved to /export/cfg/pref/)", 0x00A0A0A0);
+               "(saved to /export/cfg/pref/)", UA_LABEL3);
     }
     (void)px; (void)pw;
 }
@@ -471,9 +469,9 @@ void _start(void)
             if (rename_mode) {
                 input_tmp[rename_len] = 0;
                 ga_str(&app, PF_TAB_W + 14, PF_H - 20,
-                       input_tmp, 0x00202020);
+                       input_tmp, UA_LABEL);
                 ga_char(&app, PF_TAB_W + 14 + rename_len * 6,
-                        PF_H - 20, '_', 0x00C03030);
+                        PF_H - 20, '_', UA_RED);
             }
             ga_flip(&app);
         }

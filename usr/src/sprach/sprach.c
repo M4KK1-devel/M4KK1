@@ -37,6 +37,7 @@
 #include "../lib/icons.h"
 #include "../lib/icons_data.h"
 #include "../lib/musr_inline.h"
+#include "../lib/ui_apple.h"
 #include "../../../sys/src/copland/copland_proto.h"
 #include "sprach.h"
 #include "sprach_theme.h"
@@ -462,6 +463,69 @@ static void sp_draw_str_bold(uint32_t *buf, int bw, int bh, int x, int y,
         s++;
     }
 #endif
+}
+
+/* ── Wallpaper sampling (for materials) ──
+ *
+ * The desktop wallpaper is a vertical gradient.  Sprach knows its
+ * exact formula, so chrome that sits over bare wallpaper (menubar,
+ * dock band, and the glass plate inside it) can be composited as a
+ * translucent material by blending against the colour that is really
+ * behind it — real vibrancy without a per-pixel alpha channel.
+ *
+ * KEEP IN SYNC with copland_wallpapers[] in usr/src/cmd/copland.c and
+ * with the table in sprach_desktop_paint(): those two paint the
+ * exposed band and the work area respectively. */
+static const struct { uint32_t top, bot; } sp_wall_themes[6] = {
+    UA_WALLPAPER_TABLE
+};
+
+/** sp_wall_at - wallpaper colour at screen row y. */
+static uint32_t sp_wall_at(int y)
+{
+    uint32_t theme = shm_wallpaper_theme();
+    uint32_t top, bot, f;
+    uint32_t c;
+
+    if (theme >= 6)
+        theme = 0;
+    if (y < 0)
+        y = 0;
+    if (y >= SCREEN_H)
+        y = SCREEN_H - 1;
+    top = sp_wall_themes[theme].top;
+    bot = sp_wall_themes[theme].bot;
+    f = (uint32_t)y * 255u / (uint32_t)(SCREEN_H - 1);
+    c = (((top & 0xFF0000u) * (255u - f) + (bot & 0xFF0000u) * f) / 255u)
+        & 0xFF0000u;
+    c |= (((top & 0xFF00u) * (255u - f) + (bot & 0xFF00u) * f) / 255u)
+         & 0xFF00u;
+    c |= (((top & 0xFFu) * (255u - f) + (bot & 0xFFu) * f) / 255u)
+         & 0xFFu;
+    return c;
+}
+
+/** sp_material - `base` at `op` (0..255) over the wallpaper at row y. */
+static uint32_t sp_material(int y, uint32_t base, int op)
+{
+    return ua_blend(sp_wall_at(y), base, op);
+}
+
+/** sp_material_span - fill a horizontal run with the material tint. */
+static void sp_material_span(uint32_t *buf, int bw, int bh, int x, int y,
+                             int w, uint32_t base, int op)
+{
+    ua_span(buf, bw, bh, x, y, w, sp_material(y, base, op), 255);
+}
+
+/** sp_brand_mark - system mark for the menubar: a solid accent disc
+ * carrying "4", the 4P1 lineage.  Ten pixels is the smallest size at
+ * which a 5x7 glyph inside a disc is still legible. */
+static void sp_brand_mark(uint32_t *buf, int bw, int bh, int x, int y,
+                          uint32_t c)
+{
+    ua_disc(buf, bw, bh, x + 6, y + 6, 6, c, c);
+    sp_draw_char(buf, bw, bh, x + 4, y + 3, '4', UA_LABEL_ON_BLUE);
 }
 
 /* ── Dock icons (32x32, pixel-drawn) ── */
@@ -1154,11 +1218,6 @@ static int sprach_dock_entries(struct sprach_ctx *ctx,
     return n;
 }
 
-static int sprach_dock_x(int idx)
-{
-    return DOCK_PAD + idx * DOCK_ICON_PITCH;
-}
-
 /* Is this catalog app running right now? */
 static int sprach_app_running(struct sprach_ctx *ctx, int cat)
 {
@@ -1264,42 +1323,105 @@ static void sp_icon_kind(uint32_t *buf, int bw, int bh, int x, int y,
     }
 }
 
+/* ── Dock geometry ──
+ *
+ * The dock is a FLOATING capsule, not a full-width bar.  The surface
+ * still covers the 48-px band (a surface is the smallest thing this
+ * compositor can move), but everything outside the capsule is painted
+ * with the wallpaper colour for that scanline, so the band reads as
+ * empty desktop with a single object floating in it.
+ *
+ * This is what replaces the old "light grey strip across the whole
+ * bottom of the screen", which was the most dated element on the
+ * desktop: a bar that touched both screen edges cannot be a floating
+ * object, and an object is what makes a desktop feel spatial. */
+#define DOCK_CAP_H    40
+#define DOCK_CAP_Y    ((TASKBAR_H - DOCK_CAP_H) / 2)
+
+static int sprach_dock_cap_w(int n)
+{
+    int w;
+
+    if (n <= 0)
+        return 0;
+    w = (n - 1) * DOCK_ICON_PITCH + DOCK_ICON_SIZE + 2 * DOCK_PAD;
+    if (w > SCREEN_W - 16)
+        w = SCREEN_W - 16;
+    return w;
+}
+
+static int sprach_dock_cap_x(int n)
+{
+    return (SCREEN_W - sprach_dock_cap_w(n)) / 2;
+}
+
+static int sprach_dock_x(int idx, int n)
+{
+    return sprach_dock_cap_x(n) + DOCK_PAD + idx * DOCK_ICON_PITCH;
+}
+
 void sprach_draw_taskbar(struct sprach_ctx *ctx)
 {
     struct dock_entry e[DOCK_MAX_ENTRIES];
     int n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
-    int icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
+    int band_y = SCREEN_H - TASKBAR_H;
+    int cap_w = sprach_dock_cap_w(n);
+    int cap_x = sprach_dock_cap_x(n);
+    int icon_y = DOCK_CAP_Y + (DOCK_CAP_H - DOCK_ICON_SIZE) / 2;
     int hover_x = -1;
+    int row;
 
-    /* -- Dock plate -------------------------------------------------
-     * macOS dock styling: light panel, subtle vertical gradient, a
-     * bright hairline on the top edge and a dimmer one under it.
-     * Copland has no per-pixel alpha, so the plate is opaque. */
-    mac_grad_v(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W, TASKBAR_H,
-               0, MAC_DOCK_BG, MAC_DOCK_BG2);
-    mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W,
-              MAC_DOCK_EDGE_HI);
-    mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 1, SCREEN_W,
-              MAC_DOCK_EDGE);
+    /* 1. Band = wallpaper.  A translucent plate is only convincing
+     *    when what surrounds it is the same surface it is made of;
+     *    painting the band with the wallpaper keeps the capsule from
+     *    sitting on a grey plinth. */
+    for (row = 0; row < TASKBAR_H; row++)
+        ua_span(taskbar_buf, SCREEN_W, TASKBAR_H, 0, row, SCREEN_W,
+                sp_wall_at(band_y + row), 255);
+
+    /* 2. Shadow: four rings, each a little further out and a little
+     *    fainter.  Drawn outward-in so the falloff reads as depth
+     *    rather than as an outline. */
+    for (row = 4; row >= 1; row--)
+        ua_fill_round_a(taskbar_buf, SCREEN_W, TASKBAR_H,
+                        cap_x - row, DOCK_CAP_Y - row + 2,
+                        cap_w + row * 2, DOCK_CAP_H + row * 2,
+                        UA_R_DOCK + row, 0x00000000, 14);
+
+    /* 3. Capsule material: the wallpaper tint under the glass, so the
+     *    capsule changes tone with the wallpaper behind it. */
+    for (row = 0; row < DOCK_CAP_H; row++) {
+        int ins = ua_inset(UA_R_DOCK, row, DOCK_CAP_H);
+        uint32_t tint = sp_material(band_y + DOCK_CAP_Y + row,
+                                    UA_MAT_BAR, UA_OP_BAR);
+        if (row == 0)
+            tint = ua_blend(tint, 0x00FFFFFFu, 110);
+        else if (row == DOCK_CAP_H - 1)
+            tint = ua_blend(tint, 0x00000000u, 26);
+        else if (row == 1)
+            tint = ua_blend(tint, 0x00FFFFFFu, 40);
+        ua_span(taskbar_buf, SCREEN_W, TASKBAR_H,
+                cap_x + ins, DOCK_CAP_Y + row, cap_w - 2 * ins, tint, 255);
+    }
 
     if (ctx->dock_hover >= 0 && ctx->dock_hover < n)
-        hover_x = sprach_dock_x(ctx->dock_hover);
+        hover_x = sprach_dock_x(ctx->dock_hover, n);
 
-    /* Hovered icon sits on a rounded tile and lifts a few pixels --
+    /* Hovered icon sits on a tinted tile and lifts a few pixels --
      * the closest a scaler-less compositor gets to magnification. */
     if (hover_x >= 0) {
-        mac_fill_round_a(taskbar_buf, SCREEN_W, TASKBAR_H,
-                         hover_x - 4, icon_y - 6,
-                         DOCK_ICON_SIZE + 8, DOCK_ICON_SIZE + 12,
-                         10, MAC_ACCENT, 56);
-        mac_stroke_round(taskbar_buf, SCREEN_W, TASKBAR_H,
-                         hover_x - 4, icon_y - 6,
-                         DOCK_ICON_SIZE + 8, DOCK_ICON_SIZE + 12,
-                         10, MAC_ACCENT_DIM);
+        ua_fill_round_a(taskbar_buf, SCREEN_W, TASKBAR_H,
+                        hover_x - 5, icon_y - 5,
+                        DOCK_ICON_SIZE + 10, DOCK_ICON_SIZE + 10,
+                        UA_R_CARD, UA_BLUE, 46);
+        ua_stroke_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                        hover_x - 5, icon_y - 5,
+                        DOCK_ICON_SIZE + 10, DOCK_ICON_SIZE + 10,
+                        UA_R_CARD, UA_BLUE_TINT2);
     }
 
     for (int i = 0; i < n; i++) {
-        int bx = sprach_dock_x(i);
+        int bx = sprach_dock_x(i, n);
         int iy = (bx == hover_x) ? icon_y - 4 : icon_y;
         int running = 0;
         int focused = 0;
@@ -1349,90 +1471,68 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
                          kind, asset);
         }
 
-        /* Running indicator: an accent dot under the icon.  The
-         * focused window's dot is wider, so "open" and "front-most"
-         * stay distinguishable at 32 px. */
+        /* Running indicator: a dot under the icon; the focused window's
+         * dot is wider, so "open" and "front-most" stay distinguishable
+         * at 32 px. */
         if (running) {
             int dw = focused ? 8 : 4;
-            mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
-                           bx + DOCK_ICON_SIZE / 2 - dw / 2,
-                           TASKBAR_H - 6, dw, 3, 1,
-                           focused ? MAC_ACCENT : 0x00808088);
+            ua_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
+                          bx + DOCK_ICON_SIZE / 2 - dw / 2,
+                          DOCK_CAP_Y + DOCK_CAP_H - 6, dw, 3, 1,
+                          focused ? UA_BLUE : 0x00808088);
         }
     }
-
-    if (ctx->dock_hover >= 0)
-        sprach_dock_tip(ctx);
 }
 
 /* ── Dock hover hit-test ──
  * Returns the dock entry under the cursor, or -1 when the cursor is
- * not over an icon.  Shares sprach_dock_entries() with the painter,
- * so geometry and hit-testing can no longer disagree. */
+ * not over the capsule.  Shares the geometry helpers with the painter,
+ * so the plate and the hit box can no longer disagree. */
 int sprach_dock_hit(struct sprach_ctx *ctx, int mx, int my)
 {
     struct dock_entry e[DOCK_MAX_ENTRIES];
-    int n, icon_y, ly;
+    int n, ly, cap_w, cap_x;
 
     if (my < SCREEN_H - TASKBAR_H || my >= SCREEN_H)
         return -1;
 
     ly = my - (SCREEN_H - TASKBAR_H);
-    icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
-    if (ly < icon_y - 6 || ly >= icon_y + DOCK_ICON_SIZE + 6)
+    if (ly < DOCK_CAP_Y || ly >= DOCK_CAP_Y + DOCK_CAP_H)
         return -1;
 
     n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
+    cap_w = sprach_dock_cap_w(n);
+    cap_x = sprach_dock_cap_x(n);
+    if (mx < cap_x || mx >= cap_x + cap_w)
+        return -1;
+
     for (int i = 0; i < n; i++) {
-        int bx = sprach_dock_x(i);
-        if (mx >= bx - 4 && mx < bx + DOCK_ICON_SIZE + 4)
+        int bx = sprach_dock_x(i, n);
+        if (mx >= bx - 6 && mx < bx + DOCK_ICON_SIZE + 6)
             return i;
     }
     return -1;
 }
 
-/* ── Dock hover tooltip ──
- * Paints the hovered entry's name in the 5x7 font on a light chip at
- * the top-left inside the dock band.  Returns the characters drawn. */
-int sprach_dock_tip(struct sprach_ctx *ctx)
+/* ── Menubar hover label ──
+ * The hovered app's name is shown in the MENUBAR, next to the system
+ * name — the macOS model, where the menubar describes what is in
+ * front.  A floating tooltip would need a surface of its own above
+ * the dock band; a name in the bar costs nothing, never overlaps the
+ * icon it describes, and is where a Mac user already looks.
+ *
+ * Returns 1 when the hovered entry changed since the bar was last
+ * painted, i.e. the bar must be redrawn this tick.  Both the title
+ * area and the menubar's own material band are on the same surface,
+ * so a single repaint covers it. */
+int sprach_menubar_hover_dirty(struct sprach_ctx *ctx)
 {
-    struct dock_entry e[DOCK_MAX_ENTRIES];
-    const char *name = 0;
-    int n, cw, chars;
-
-    n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
-    if (ctx->dock_hover < 0 || ctx->dock_hover >= n)
+    if (ctx->dock_hover == ctx->menu_hover_painted)
         return 0;
-
-    if (e[ctx->dock_hover].kind == DOCK_LP)
-        name = "Launchpad";
-    else if (e[ctx->dock_hover].kind == DOCK_PIN)
-        name = sp_catalog[e[ctx->dock_hover].cat].name;
-    else {
-        struct sprach_client *c = &ctx->clients[e[ctx->dock_hover].client];
-        name = c->title ? c->title : "Window";
-    }
-    if (!name || !name[0])
-        return 0;
-
-    chars = 0;
-    while (name[chars] && chars < 20)
-        chars++;
-
-    cw = 2 + chars * 6 + 2;
-    if (cw > SCREEN_W - 4)
-        cw = SCREEN_W - 4;
-
-    sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, 2, 2, cw, 16,
-            SPRACH_COL_TASKBAR_TOP);
-    sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, 2, 2, cw, 1, 0x00FFFFFF);
-    sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, 2, 2, 1, 16, 0x00FFFFFF);
-    sp_draw_str(taskbar_buf, SCREEN_W, TASKBAR_H, 4, 5, name,
-                SPRACH_COL_TASKBAR_ACTTXT);
-    sp_px(taskbar_buf, SCREEN_W, TASKBAR_H, 2 + cw, 17,
-          SPRACH_COL_ACCENT);
-    return chars;
+    ctx->menu_hover_painted = ctx->dock_hover;
+    return 1;
 }
+
 /* ── Taskbar invalidation ──
  * Returns 1 when the dock buffer must be repainted: window set or
  * active-window state changed.  Lets the main loop skip the fill+icon
@@ -1534,6 +1634,35 @@ static int mb_win_action(int mi, int client_mode)
     return (mi == 0) ? 0 : 2;
 }
 
+/* Name of whatever the WM currently has in front, for the menubar's
+ * context slot.  Two window models have to be consulted: the WM-owned
+ * demo windows in wins[] (tracked by ctx->active) and the standalone
+ * clients -- guiapp apps, fm and the terminal -- which the WM only
+ * knows by surface slot, matched against focus_fg_slot.  Reading
+ * ctx->active alone reported "Desktop" for every client window, i.e.
+ * for every app a user actually opens. */
+static const char *sprach_front_name(struct sprach_ctx *ctx)
+{
+    int i;
+
+    if (ctx->active >= 0 && ctx->active < SPRACH_WINDOW_COUNT &&
+        ctx->wins[ctx->active].slot >= 0 &&
+        !ctx->wins[ctx->active].hidden &&
+        ctx->wins[ctx->active].title_str)
+        return ctx->wins[ctx->active].title_str;
+
+    for (i = 0; i < SPRACH_CLIENT_MAX; i++) {
+        if (ctx->clients[i].slot >= 0 &&
+            ctx->clients[i].slot == focus_fg_slot && ctx->clients[i].title)
+            return ctx->clients[i].title;
+    }
+
+    if (ctx->term_slot >= 0 && focus_fg_slot == ctx->term_slot)
+        return "Terminal";
+
+    return "Desktop";
+}
+
 static const char *mb_desk_items[SPRACH_DESKTOPS + 1] = {
     "Desktop 1", "Desktop 2", "Desktop 3", "Desktop 4", "Show Desktop"
 };
@@ -1591,7 +1720,7 @@ static int sprach_mb_item_enabled(struct sprach_ctx *ctx, int idx, int mi)
  * hit box and the glyphs can never drift apart. */
 static int sprach_mb_title_x(int idx)
 {
-    int mx = 24 + 5 * 7 + 12;
+    int mx = MB_CTX_X + MB_CTX_W + 12;
     int i;
 
     for (i = 0; i < idx; i++) {
@@ -1652,10 +1781,7 @@ static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
 
     h = MBMENU_PAD * 2 + n * MBMENU_ITEM_H;
     sp_fill(mbmenu_buf, MBMENU_W * (MBMENU_PAD * 2 +
-             MBMENU_ITEM_H * MBMENU_MAX_ITEMS), 0x00F4F4F4);
-    sp_frame(mbmenu_buf, MBMENU_W,
-             MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
-             0, 0, MBMENU_W, h, 0x00B0B0B0);
+             MBMENU_ITEM_H * MBMENU_MAX_ITEMS), UA_MAT_MENU);
 
     for (i = 0; i < n; i++) {
         int iy = MBMENU_PAD + i * MBMENU_ITEM_H;
@@ -1663,15 +1789,15 @@ static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
         int sel = ok && (i == ctx->mbmenu_hover);
 
         if (sel)
-            sp_rect(mbmenu_buf, MBMENU_W,
-                    MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
-                    3, iy, MBMENU_W - 6, MBMENU_ITEM_H - 2,
-                    0x000A84FF);
+            ua_fill_round(mbmenu_buf, MBMENU_W,
+                          MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
+                          4, iy, MBMENU_W - 8, MBMENU_ITEM_H - 1,
+                          UA_R_CONTROL, UA_BLUE);
         sp_draw_str(mbmenu_buf, MBMENU_W,
                     MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
-                    12, iy + 7, sprach_mb_item(ctx, ctx->mbmenu_open, i),
-                    sel ? 0x00FFFFFF
-                        : (ok ? 0x00202020 : 0x00A8A8A8));
+                    10, iy + 7, sprach_mb_item(ctx, ctx->mbmenu_open, i),
+                    sel ? UA_LABEL_ON_BLUE
+                        : (ok ? UA_LABEL : UA_LABEL3));
     }
 
     {
@@ -1728,15 +1854,71 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
     char time_str[9];
     int ty = (MENUBAR_H - 7) / 2;
 
-    mac_grad_v(menubar_buf, SCREEN_W, MENUBAR_H, 0, 0, SCREEN_W, MENUBAR_H,
-               0, MAC_BAR_BG, MAC_BAR_BG2);
-    mac_hline(menubar_buf, SCREEN_W, MENUBAR_H, 0, MENUBAR_H - 1, SCREEN_W,
-              MAC_BAR_EDGE);
+    /* Material, not a painted bar.  The menubar is a translucent
+     * layer: the wallpaper's tone shows through it, and a single
+     * hairline separates it from content.  The old vertical gradient
+     * plus two hairlines was a titlebar from another decade — flat
+     * fill plus one separator reads calmer and is what the eye
+     * actually needs to know the bar ends here. */
+    for (i = 0; i < MENUBAR_H; i++)
+        sp_material_span(menubar_buf, SCREEN_W, MENUBAR_H, 0, i, SCREEN_W,
+                         UA_MAT_BAR, UA_OP_BAR);
+    ua_hline(menubar_buf, SCREEN_W, MENUBAR_H, 0, MENUBAR_H - 1, SCREEN_W,
+             UA_SEP);
 
-    sprach_apple_mark(menubar_buf, SCREEN_W, MENUBAR_H, 9,
-                      (MENUBAR_H - 12) / 2, MAC_BAR_TEXT);
-    sp_draw_str_bold(menubar_buf, SCREEN_W, MENUBAR_H, 24, ty,
-                     "M4KK1", MAC_BAR_TEXT);
+    /* System mark + name.  The mark is a solid accent disc carrying
+     * "4" (the 4P1 lineage) rather than a fruit silhouette: this is
+     * an Apple-STYLE language, not Apple's logo. */
+    sp_brand_mark(menubar_buf, SCREEN_W, MENUBAR_H, 10,
+                  (MENUBAR_H - 12) / 2, UA_BLUE);
+    sp_draw_str_bold(menubar_buf, SCREEN_W, MENUBAR_H, 26, ty,
+                     "M4KK1", UA_LABEL);
+
+    /* Context slot — the name of the app this bar is describing.
+     * macOS always shows it between the system menu and the app menus;
+     * it is how you answer "what is in front?" without looking at the
+     * screen behind the bar.  Hovering a dock icon previews that app
+     * here, which is the tooltip: in the bar, where a Mac user already
+     * looks, and never covering the icon it names.
+     * The width is fixed (MB_CTX_W) so the menus after it never shift
+     * when the name changes length. */
+    {
+        const char *cname = 0;
+        int hot = 0;
+
+        if (ctx->dock_hover >= 0) {
+            struct dock_entry he[DOCK_MAX_ENTRIES];
+            int hn = sprach_dock_entries(ctx, he, DOCK_MAX_ENTRIES);
+
+            if (ctx->dock_hover < hn) {
+                if (he[ctx->dock_hover].kind == DOCK_LP)
+                    cname = "Launchpad";
+                else if (he[ctx->dock_hover].kind == DOCK_PIN)
+                    cname = sp_catalog[he[ctx->dock_hover].cat].name;
+                else {
+                    struct sprach_client *hc =
+                        &ctx->clients[he[ctx->dock_hover].client];
+                    cname = hc->title ? hc->title : "Window";
+                }
+                hot = 1;
+            }
+        }
+        if (!cname || !cname[0])
+            cname = sprach_front_name(ctx);
+
+        {
+            char slot_s[MB_CTX_CHARS + 1];
+            int n = 0;
+
+            while (cname[n] && n < MB_CTX_CHARS) {
+                slot_s[n] = cname[n];
+                n++;
+            }
+            slot_s[n] = '\0';
+            sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, MB_CTX_X, ty,
+                        slot_s, hot ? UA_LABEL : UA_LABEL2);
+        }
+    }
 
     /* Three real menus (Window / Desktop / Help).  The open one gets a
      * filled plate, so the menubar itself shows which dropdown is
@@ -1746,11 +1928,11 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
         int open = (ctx->mbmenu_open == i + 1);
 
         if (open)
-            mac_fill_round(menubar_buf, SCREEN_W, MENUBAR_H,
-                           mx - 6, 3, sprach_mb_title_w(i) + 12,
-                           MENUBAR_H - 8, 5, MAC_ACCENT);
+            ua_fill_round(menubar_buf, SCREEN_W, MENUBAR_H,
+                          mx - 7, 4, sprach_mb_title_w(i) + 14,
+                          MENUBAR_H - 9, UA_R_CONTROL, UA_BLUE);
         sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, mx, ty, mb_titles[i],
-                    open ? 0x00FFFFFF : MAC_BAR_TEXT);
+                    open ? UA_LABEL_ON_BLUE : UA_LABEL);
     }
 
     {
@@ -1771,10 +1953,10 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
 
                 if (i == ctx->desktop_idx)
                     sp_disc(menubar_buf, SCREEN_W, MENUBAR_H, cx, py, r,
-                            MAC_BAR_TEXT, MAC_BAR_TEXT);
+                            UA_LABEL, UA_LABEL);
                 else
                     sp_disc(menubar_buf, SCREEN_W, MENUBAR_H, cx, py, r,
-                            0x00606060, 0x00606060);
+                            UA_LABEL4, UA_LABEL4);
             }
         }
     }
@@ -1800,7 +1982,7 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
         int tx = SCREEN_W - 8 * 7 - 10;
         for (i = 0; i < 8; i++)
             sp_draw_char(menubar_buf, SCREEN_W, MENUBAR_H, tx + i * 7, ty,
-                         time_str[i], MAC_BAR_TEXT);
+                         time_str[i], UA_LABEL);
 
         {
             int tray_x = tx - TRAY_W - 8;
@@ -1808,11 +1990,11 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
             uint32_t net_up = musr_sc3(S_NETINFO, (uint32_t)&ip,
                                        (uint32_t)&mask, (uint32_t)&gw);
             sp_icon_volume(menubar_buf, SCREEN_W, MENUBAR_H,
-                           tray_x, 4, MAC_BAR_TEXT);
+                           tray_x, 4, UA_LABEL);
             sp_icon_network(menubar_buf, SCREEN_W, MENUBAR_H,
-                            tray_x + 20, 4, MAC_BAR_TEXT, net_up != 0);
+                            tray_x + 20, 4, UA_LABEL, net_up != 0);
             sp_icon_bluetooth(menubar_buf, SCREEN_W, MENUBAR_H,
-                              tray_x + 40, 4, MAC_BAR_TEXT, ctx->bt_on);
+                              tray_x + 40, 4, UA_LABEL, ctx->bt_on);
         }
     }
 }
@@ -1887,6 +2069,9 @@ int sprach_create_clock_popup(struct sprach_ctx *ctx)
             ctx->clock_slot = i;
             ctx->shm->surfaces[i].buffer_ptr =
                 (uint32_t)(uintptr_t)clock_popup_buf;
+            ctx->shm->surfaces[i].radius = UA_R_POPUP;
+            ctx->shm->surfaces[i].opacity = UA_OP_POPUP;
+            ctx->shm->surfaces[i].shadow = 8;
             return 0;
         }
     }
@@ -1936,6 +2121,9 @@ int sprach_create_toast(struct sprach_ctx *ctx)
             ctx->toast_slot = i;
             ctx->shm->surfaces[i].buffer_ptr =
                 (uint32_t)(uintptr_t)toast_buf;
+            ctx->shm->surfaces[i].radius = UA_R_POPUP;
+            ctx->shm->surfaces[i].opacity = UA_OP_POPUP;
+            ctx->shm->surfaces[i].shadow = 6;
             return 0;
         }
     }
@@ -2532,6 +2720,11 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
             s->dmg_w = 0;
             s->buffer_ptr =
                 (uint32_t)(uintptr_t)app_menu_buf;
+            /* Apple menu material: 10-px radius, 95 % opacity,
+             * a short shadow so the panel floats over the window. */
+            s->radius = UA_R_MENU;
+            s->opacity = UA_OP_MENU;
+            s->shadow = 4;
             s->in_use = 1;      /* publish LAST: the compositor
                                  * must never see in_use=1 with
                                  * half-filled geometry */
@@ -2554,6 +2747,9 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
                 s->dmg_w = 0;
                 s->buffer_ptr =
                     (uint32_t)(uintptr_t)app_panel_buf;
+                s->radius = UA_R_POPUP;
+                s->opacity = UA_OP_POPUP;
+                s->shadow = 8;
                 s->in_use = 1;
                 ctx->panel_slot = i;
                 break;
@@ -2575,6 +2771,9 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
                 s->dmg_w = 0;
                 s->buffer_ptr =
                     (uint32_t)(uintptr_t)mbmenu_buf;
+                s->radius = UA_R_MENU;
+                s->opacity = UA_OP_MENU;
+                s->shadow = 4;
                 s->in_use = 1;
                 ctx->mbmenu_slot = i;
                 break;
@@ -2925,25 +3124,23 @@ void sprach_draw_app_menu(struct sprach_ctx *ctx)
 {
     if (ctx->menu_slot < 0 || !ctx->menu_open)
         return;
-    sp_fill(app_menu_buf, APP_MENU_W * APP_MENU_H, 0x00E8E8E8);
-    sp_frame(app_menu_buf, APP_MENU_W, APP_MENU_H, 0, 0,
-             APP_MENU_W, APP_MENU_H, SPRACH_COL_BORDER);
+    sp_fill(app_menu_buf, APP_MENU_W * APP_MENU_H, UA_MAT_MENU);
     for (int i = 0; i < APP_MENU_ITEMS; i++) {
         int iy = 4 + i * APP_MENU_ITEM_H;
         int sel = (ctx->mouse_x >= 6 && ctx->mouse_x < 6 + APP_MENU_W &&
                    ctx->mouse_y >= MENUBAR_H + iy &&
                    ctx->mouse_y < MENUBAR_H + iy + APP_MENU_ITEM_H - 4);
         if (sel)
-            sp_rect(app_menu_buf, APP_MENU_W, APP_MENU_H, 3, iy - 2, APP_MENU_W - 6,
-                    APP_MENU_ITEM_H - 4, 0x003060C0);
+            ua_fill_round(app_menu_buf, APP_MENU_W, APP_MENU_H, 4, iy - 2,
+                          APP_MENU_W - 8, APP_MENU_ITEM_H - 4,
+                          UA_R_CONTROL, UA_BLUE);
         sp_draw_str(app_menu_buf, APP_MENU_W, APP_MENU_H, 12, iy + 5,
                     app_menu_items[i],
-                    sel ? 0x00FFFFFF : SPRACH_COL_MENUBAR_FG);
+                    sel ? UA_LABEL_ON_BLUE : UA_LABEL);
         /* Separator under Force Quit (grouping break, Mac style). */
         if (i == 2)
-            sp_rect(app_menu_buf, APP_MENU_W, APP_MENU_H, 4,
-                    iy + APP_MENU_ITEM_H - 2, APP_MENU_W - 8, 1,
-                    SPRACH_COL_BORDER);
+            ua_hline(app_menu_buf, APP_MENU_W, APP_MENU_H, 8,
+                     iy + APP_MENU_ITEM_H - 2, APP_MENU_W - 16, UA_SEP);
     }
     ctx->shm->dirty = 1;
 }
@@ -3416,6 +3613,9 @@ int sprach_create_launchpad(struct sprach_ctx *ctx)
             s->flags = COPLAND_SURF_CHROME /* hidden at first */;
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)lp_buf;
+            s->radius = UA_R_POPUP + 4;
+            s->opacity = 246u;
+            s->shadow = 10;
             s->in_use = 1;      /* publish LAST (same reason as
                                  * sprach_create_app_menu) */
             ctx->lp_slot = i;
@@ -3587,38 +3787,15 @@ static void sprach_desktop_paint(struct sprach_ctx *ctx)
 {
     if (desk_slot < 0)
         return;
-    /* Background: the active wallpaper theme gradient, matching the
-     * compositor's full-screen math (top at screen y=0) so the layer
-     * blends seamlessly with the exposed wallpaper around it. */
-    uint32_t theme = shm_wallpaper_theme();
-    static const struct { uint32_t top, bot; } th[] = {
-        { 0x00000044u, 0x0066FFu }, { 0x00224488u, 0x0044AACCu },
-        { 0x00331166u, 0x00AA44CCu }, { 0x001A1A2Eu, 0x00444466u },
-        { 0x00663300u, 0x00CCAA33u }, { 0x00104010u, 0x0030A030u },
-    };
-    if (theme >= 6)
-        theme = 0;
-#ifdef USE_ZIG_DRAW
-    /* Zig row-LUT gradient: one bulk fill per scanline. */
-    zsp_gradient(desk_buf, SCREEN_W, WORK_AREA_H, th[theme].top,
-                 th[theme].bot, WORK_AREA_Y, SCREEN_H - 1);
-#else
-    uint32_t top = th[theme].top, bot = th[theme].bot;
+    /* Background: the wallpaper gradient, sampled from the SAME table
+     * the chrome uses for its materials (sp_wall_at), so the menubar
+     * and dock glass always agrees with what is behind them. */
     for (int y = 0; y < WORK_AREA_H; y++) {
-        /* global screen scanline = WORK_AREA_Y + y */
-        uint32_t f = (uint32_t)(WORK_AREA_Y + y) * 0xFFu
-                     / (uint32_t)(SCREEN_H - 1);
-        uint32_t c = (((top & 0xFF0000u) * (0xFF - f)
-                       + (bot & 0xFF0000u) * f) >> 8) & 0xFF0000u;
-        c |= (((top & 0xFF00u) * (0xFF - f)
-               + (bot & 0xFF00u) * f) >> 8) & 0xFF00u;
-        c |= (((top & 0xFFu) * (0xFF - f)
-               + (bot & 0xFFu) * f) >> 8) & 0xFFu;
+        uint32_t c = sp_wall_at(WORK_AREA_Y + y);
         uint32_t *row = &desk_buf[y * SCREEN_W];
         for (int x = 0; x < SCREEN_W; x++)
             row[x] = c;
     }
-#endif
 
     /* Icon grid */
     for (int a = 0; a < desk_count && a < DESK_ICON_MAX; a++) {
@@ -3630,8 +3807,9 @@ static void sprach_desktop_paint(struct sprach_ctx *ctx)
                    ctx->mouse_y >= cy + MENUBAR_H &&
                    ctx->mouse_y < cy + MENUBAR_H + DESK_CELL_H);
         if (sel)
-            sp_rect(desk_buf, SCREEN_W, WORK_AREA_H, cx + 4, cy + 4,
-                    DESK_CELL_W - 8, DESK_CELL_H - 8, 0x4060A000);
+            ua_fill_round_a(desk_buf, SCREEN_W, WORK_AREA_H, cx + 4, cy + 4,
+                            DESK_CELL_W - 8, DESK_CELL_H - 8, UA_R_CARD,
+                            UA_BLUE, 70);
         uint32_t *ic = lp_icon_for(&lp_apps[a]);
         int ix = cx + (DESK_CELL_W - 32) / 2;
         int iy = cy + 6;
@@ -3649,9 +3827,16 @@ static void sprach_desktop_paint(struct sprach_ctx *ctx)
         int nl = 0;
         for (const char *p = lp_apps[a].name; *p; p++)
             nl++;
+        /* Label: a 1-px dark offset under the glyphs.  Icon captions
+         * sit on arbitrary wallpaper values, and that one pixel is the
+         * difference between "legible" and "hoping". */
+        sp_draw_str(desk_buf, SCREEN_W, WORK_AREA_H,
+                    cx + (DESK_CELL_W - nl * 6) / 2 + 1, cy + 45,
+                    lp_apps[a].name, 0x00101418);
         sp_draw_str(desk_buf, SCREEN_W, WORK_AREA_H,
                     cx + (DESK_CELL_W - nl * 6) / 2, cy + 44,
-                    lp_apps[a].name, sel ? 0x00FFFFFF : 0x00E8E8E8);
+                    lp_apps[a].name,
+                    sel ? 0x00FFFFFF : 0x00EDEDF2);
     }
     ctx->shm->surfaces[desk_slot].dmg_x = 0;
     ctx->shm->surfaces[desk_slot].dmg_y = WORK_AREA_Y;
@@ -4272,6 +4457,9 @@ int sprach_create_wmenu(struct sprach_ctx *ctx)
             s->flags = COPLAND_SURF_CHROME /* hidden at first */;
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)wmenu_buf;
+            s->radius = UA_R_MENU;
+            s->opacity = UA_OP_MENU;
+            s->shadow = 4;
             s->in_use = 1;      /* publish LAST (same reason as
                                  * sprach_create_app_menu) */
             ctx->wmenu_slot = i;
@@ -4316,6 +4504,9 @@ int sprach_create_switcher(struct sprach_ctx *ctx)
             s->flags = COPLAND_SURF_CHROME;  /* hidden */
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)sw_buf;
+            s->radius = UA_R_POPUP;
+            s->opacity = 248u;
+            s->shadow = 8;
             s->in_use = 1;         /* publish last */
             ctx->sw_slot = i;
             return 0;
@@ -7111,9 +7302,11 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     hit = 1;
                 }
 
-                /* Brand text → toggle the app menu dropdown */
-                if (!hit && ctx->mouse_x >= 6 &&
-                    ctx->mouse_x < 6 + 5 * 8 + 6) {
+                /* Brand mark + name → toggle the app menu dropdown.
+                 * The hit box stops at the context slot so it can never
+                 * overlap the app name that follows it. */
+                if (!hit && ctx->mouse_x >= 4 &&
+                    ctx->mouse_x < MB_CTX_X - 4) {
                     sprach_app_menu_toggle(ctx, !ctx->menu_open);
                     hit = 1;
                 }
@@ -7240,6 +7433,19 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                 int item = (ctx->mouse_y - MENUBAR_H) / APP_MENU_ITEM_H;
                 if (item >= 0 && item < APP_MENU_ITEMS)
                     sprach_app_menu_activate(ctx, item);
+                hit = 1;
+            }
+
+            /* Menubar dropdowns: a click anywhere outside them
+             * dismisses them.  Neither the brand menu nor the
+             * Window/Desktop/Help dropdown had this branch, so both
+             * stayed on screen after a click on the desktop -- the one
+             * behaviour a menu absolutely has to get right.  The click
+             * is swallowed (hit = 1) rather than falling through to
+             * whatever sits underneath: dismissing a menu must not also
+             * press the thing behind it, same as macOS. */
+            if (!hit && (ctx->menu_open || ctx->mbmenu_open)) {
+                sprach_dismiss_popups(ctx, POP_KEEP_NONE);
                 hit = 1;
             }
 
@@ -7450,19 +7656,16 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         }
                         if (fs->w == FM_SURF_W)
                             is_ga = 1;
-                        /* Close box.  Every guiapp window paints a
-                         * 12x12 "x" in the top-right of its own title
-                         * bar, but the hit box was a fixed 12-px strip
-                         * (w-15..w-3) taken from the 560-px file
-                         * manager, so a click on a wider window's "x"
-                         * missed it and started a DRAG instead.  Use
-                         * the whole top-right corner, and route the
-                         * close through the registry so the client is
-                         * also told COPLAND_SURF_CLOSED (clearing
-                         * VISIBLE alone only hides it now). */
-                        if (is_ga && ly < 20) {
-                            if (has_close &&
-                                lx >= (int)fs->w - 20) {
+                        /* Traffic lights (Apple chrome, top-left).
+                         * The old hit box was "the whole top-right
+                         * 20 px", which matched the old red box in
+                         * the old titlebar; the bar is now light with
+                         * close / minimise / zoom on the left, so the
+                         * hit geometry follows the dots and the rest
+                         * of the titlebar drags.  altr keeps its
+                         * no-close convention (it owns its tab strip). */
+                        if (is_ga && ly < UA_TITLE_H) {
+                            if (has_close && lx >= 4 && lx < 24) {
                                 struct sprach_client *cc =
                                     sprach_client_by_slot(ctx, top);
                                 ser_puts("[SPRACH] APP CLOSE (ask client to exit)\n");
@@ -7483,6 +7686,29 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                                  * second FOCUS line for the same close. */
                                 focus_fg_slot = -1;
                                 sprach_focus_fallback(ctx);
+                            } else if (has_close && lx >= 23 && lx < 37) {
+                                /* Yellow: minimise.  Real behaviour —
+                                 * the surface goes invisible and the
+                                 * dock keeps a running dot. */
+                                struct sprach_client *mc =
+                                    sprach_client_by_slot(ctx, top);
+                                if (mc)
+                                    sprach_client_minimize(ctx, mc);
+                            } else if (has_close && lx >= 39 && lx < 53) {
+                                /* Green: zoom.  Client buffers are
+                                 * fixed-size, so "fill the screen"
+                                 * would read past a client's pixels;
+                                 * zoom therefore re-centres the
+                                 * window in the work area, which is
+                                 * the classic non-resizable-window
+                                 * behaviour.  Documented in
+                                 * ui-apple-design.md §5. */
+                                fs->x = (SCREEN_W - (int)fs->w) / 2;
+                                fs->y = WORK_AREA_Y +
+                                        (WORK_AREA_H - (int)fs->h) / 2;
+                                sprach_desktop_paint(ctx);
+                                ctx->shm->dirty = 1;
+                                ser_puts("[SPRACH] APP ZOOM (recentre)\n");
                             } else {
                                 uint32_t bp = fs->buffer_ptr;
                                 ser_puts("[SPRACH] FOCUS CLICK app ");
@@ -7685,6 +7911,7 @@ void _start(void)
     }
     ctx.dock_hover = -1;
     ctx.dock_hover_painted = -2;
+    ctx.menu_hover_painted = -2;
     ctx.sw_slot = -1;
     ctx.alt_open = 0;
     ctx.alt_sel = -1;
@@ -7995,10 +8222,14 @@ void _start(void)
             taskbar_repainted = 1;
         }
 
-        /* ── Menubar clock: repaint + composite once per second ── */
+        /* ── Menubar: repaint on the 1 Hz clock tick, or whenever the
+         * hovered dock entry changed (the app name shown in the bar
+         * must follow the cursor immediately, not on the next
+         * second). ── */
         int menubar_repainted = 0;
         int sec_now = epoch_now % 86400;
-        if (sec_now != ctx.menu_last_second) {
+        int clock_ticked = (sec_now != ctx.menu_last_second);
+        if (clock_ticked || sprach_menubar_hover_dirty(&ctx)) {
 #ifdef SPRACH_FPS_DIAG
             uint32_t t_mb = musr_sc_uptime();
 #endif
@@ -8009,7 +8240,7 @@ void _start(void)
 #endif
             menubar_repainted = 1;
             /* Clock popup (if open) repaints on the same 1 Hz tick. */
-            if (ctx.clock_open && ctx.clock_slot >= 0) {
+            if (clock_ticked && ctx.clock_open && ctx.clock_slot >= 0) {
                 sprach_draw_clock_popup(&ctx);
                 ctx.clock_last_sec = sec_now;
             }
@@ -8040,6 +8271,25 @@ void _start(void)
             }
         } else if ((ctx.tick % SPRACH_ANIM_TICKS) == 0) {
             shm->dirty = 1;
+        }
+
+        /* ── Reap finished children ──
+         * Every app launch is fork + spawn, and the parent (this loop)
+         * used to never wait.  A closed app therefore stayed a zombie
+         * forever, and a zombie still owns its ELF image window: fm
+         * loads at 0x1D00000, so the next launch of fm died in execve
+         * with "image 0x1D00000..0x1E153F4 collides with pid 4" and
+         * the icon silently did nothing.  That is what "double-click
+         * an app twice and the second time it never opens" was.
+         *
+         * waitpid(-1, WNOHANG) drains every zombie and returns -1 as
+         * soon as no child is left, 0 when children exist but none has
+         * exited, so this loop always terminates. */
+        {
+            int wst;
+            while (m4k_waitpid(-1, &wst, 1 /* WNOHANG */) > 0) {
+                /* reap and drop */
+            }
         }
 
         /* ── Heartbeat ── */

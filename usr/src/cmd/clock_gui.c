@@ -142,29 +142,34 @@ void _start(void)
             two(line + 3, mm); line[5] = ':';
             two(line + 6, (int)rtc[5]); line[8] = 0;
 
-            /* title bar: solid normally, red blink while ringing */
+            /* Shared chrome, shared close affordance.  The old header
+             * was a solid orange bar with a drawn-on red "x" that had
+             * no hit-test: it looked like a close button and did
+             * nothing.  ga_chrome() paints the system titlebar, and
+             * the WM already routes clicks on it, so close/minimise
+             * work here exactly as in every other window. */
+            ga_chrome(&app, "Clock");
+
+            /* Ringing is signalled by the digits turning red, not by
+             * a flashing titlebar: the titlebar is no longer ours to
+             * blink, and a colour change on the element that carries
+             * the information is the calmer signal. */
             int ringing = 0;
             for (int i = 0; i < n_alarms; i++)
                 if (alarms[i].armed == 2)
                     ringing = 1;
-            uint32_t tcol = 0x00A05010;
-            if (ringing && (rtc[5] & 1))
-                tcol = 0x00E03030;
-            ga_rect(&app, 0, 0, CLK_W, GA_TITLE_H, tcol);
-            ga_str(&app, 4, 5, "Clock", 0x00FFFFFF);
-            int cx = CLK_W - GA_CLOSE_W - 3;
-            ga_rect(&app, cx, 3, GA_CLOSE_W, GA_CLOSE_W, 0x00C03030);
-            ga_char(&app, cx + 3, 5, 'x', 0x00FFFFFF);
-
             ga_rect(&app, 0, GA_TITLE_H, CLK_W, CLK_H - GA_TITLE_H,
-                    0x00181820);
-            ga_str(&app, 44, 34, line, 0x00FFFFFF);
+                    UA_WINDOW_BG);
+            /* 2x digits, centred: the clock face is the content. */
+            ga_str2(&app, (CLK_W - 8 * 12) / 2, GA_TITLE_H + 16, line,
+                    (ringing && (rtc[5] & 1)) ? UA_RED : UA_LABEL);
             /* date below: MM/DD/YYYY */
             char d[12];
             two(d, (int)rtc[1]); d[2] = '/';
             two(d + 3, (int)rtc[2]); d[5] = '/';
             ga_itoa((int)rtc[0], d + 6);
-            ga_str(&app, 80, 62, d, 0x00909090);
+            ga_str(&app, (CLK_W - ga_strlen(d) * 6) / 2,
+                   GA_TITLE_H + 44, d, UA_LABEL3);
 
             /* alarm status line (probe target) */
             char aline[30];
@@ -207,7 +212,7 @@ void _start(void)
                 }
             }
             ga_str(&app, 4, 94, aline,
-                   ringing ? 0x00FF6060 : 0x00909090);
+                   ringing ? UA_RED : UA_LABEL2);
 
             ga_flip(&app);
         }

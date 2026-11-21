@@ -214,7 +214,7 @@ static void load_today(void)
 
 static void render(void)
 {
-    ga_rect(&app, 0, 0, CL_W, CL_H, 0x00F0F0F4);
+    ga_rect(&app, 0, 0, CL_W, CL_H, UA_WINDOW_BG);
     ga_chrome(&app, "Calendar");
 
     /* header: prev / month-year / next */
@@ -234,14 +234,14 @@ static void render(void)
     hdr[o++] = '0' + cur_y % 10;
     hdr[o] = 0;
     ga_str2(&app, (CL_W - o * 12) / 2, GA_TITLE_H + 8, hdr,
-            0x00202020);
+            UA_LABEL);
 
     /* weekday header */
     const char *wd[7] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
     for (int i = 0; i < 7; i++)
         ga_str(&app, CL_GRID_X + i * CL_CELL_W
                    + CL_CELL_W / 2 - 6, CL_GRID_Y - 12,
-               wd[i], 0x00606060);
+               wd[i], UA_LABEL2);
 
     /* day grid: 6 rows x 7 cols */
     int first = dow(cur_y, cur_m, 1);
@@ -253,11 +253,11 @@ static void render(void)
         int is_today = (d == today_d && cur_m == today_m
                         && cur_y == today_y);
         int is_sel = (d == sel_d);
-        uint32_t bg = 0x00FFFFFF;
+        uint32_t bg = UA_WINDOW_BG;
         if (is_sel)
-            bg = 0x003060C0;
+            bg = UA_BLUE;
         else if (is_today)
-            bg = 0x00FFE0B0;
+            bg = UA_BLUE_TINT;
         ga_rect(&app, cx + 1, cy + 1, CL_CELL_W - 2,
                 CL_CELL_H - 2, bg);
         char b[4];
@@ -265,25 +265,25 @@ static void render(void)
         b[1] = '0' + d % 10;
         b[2] = 0;
         ga_str(&app, cx + 3, cy + 3, b,
-               is_sel ? 0x00FFFFFF : 0x00202020);
+               is_sel ? UA_LABEL_ON_BLUE : UA_LABEL);
     }
 
     /* events panel */
     int ey = CL_GRID_Y + 6 * CL_CELL_H + 8;
-    ga_rect(&app, 8, ey, CL_W - 16, CL_H - ey - 6, 0x00FFFFFF);
+    ga_rect(&app, 8, ey, CL_W - 16, CL_H - ey - 6, UA_WELL);
     ga_str(&app, 12, ey + 4, "Events (Enter=new, d=clear):",
-           0x00606060);
+           UA_LABEL2);
     for (int i = 0; i < ev_count; i++)
         ga_str_clip(&app, 12, ey + 16 + i * 10, ev_text[i],
-                    (CL_W - 28) / 6, 0x00202020);
+                    (CL_W - 28) / 6, UA_LABEL);
 
     /* input mode indicator */
     if (input_mode) {
-        ga_rect(&app, 12, CL_H - 16, CL_W - 24, 12, 0x00FFF0C0);
+        ga_rect(&app, 12, CL_H - 16, CL_W - 24, 12, UA_BLUE_TINT);
         ga_str_clip(&app, 14, CL_H - 14, input_buf,
-                    (CL_W - 28) / 6, 0x00202020);
+                    (CL_W - 28) / 6, UA_LABEL);
         ga_char(&app, 14 + input_len * 6, CL_H - 14, '_',
-                0x00C03030);
+                UA_RED);
     }
 }
 

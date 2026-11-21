@@ -39,10 +39,20 @@
 #define SPRACH_MBMENU_COUNT 3   /* Window / Desktop / Help dropdowns */
 #define SPRACH_WIN_W        256
 #define SPRACH_WIN_H        192
-#define SPRACH_TITLE_H      18
+#define SPRACH_TITLE_H      20   /* = UA_TITLE_H: one chrome */
 #define SCREEN_W            800
 #define SCREEN_H            600
 #define MENUBAR_H           24
+
+/* ── Menubar context slot ──
+ * macOS puts the front app's name between the system menu and the app
+ * menus, and the menus never move because that slot is a fixed width.
+ * Same here: the slot shows the hovered dock app (or the front window,
+ * or "Desktop"), and the Window/Desktop/Help titles are laid out after
+ * it, so a name appearing can never overwrite a menu title. */
+#define MB_CTX_X            68
+#define MB_CTX_W            92
+#define MB_CTX_CHARS        (MB_CTX_W / 6)
 #define TASKBAR_H           48
 #define TASKBAR_BTN_W       96
 #define DOCK_ICON_SIZE      32      /* 32x32 dock icons (no text buttons) */
@@ -103,10 +113,10 @@
 #define SPRACH_COL_BTN_MAX_D    0x00206020
 #define SPRACH_COL_BTN_SHADOW   0x00800000
 #define CTRL_SIZE               10
-#define CTRL_Y                   4
-#define CTRL_CLOSE_X             8
-#define CTRL_MIN_X              22
-#define CTRL_MAX_X              36
+#define CTRL_Y                  5      /* centred in the 20px bar */
+#define CTRL_CLOSE_X             9      /* left edges; centres 14/30/46 */
+#define CTRL_MIN_X              25
+#define CTRL_MAX_X              41
 /* Clickable size vs painted size are deliberately different: the 10px
  * dots look right at this scale but are too small to hit reliably with
  * a real mouse (and impossible with the software pointer).  The hit
@@ -251,6 +261,12 @@ struct sprach_ctx {
 
     /* Menubar clock cache: last rendered epoch-second (HH:MM:SS clock) */
     int menu_last_second;
+
+    /* Menubar hover cache: dock_hover value the menubar was last
+     * painted with.  The hovered app's name lives in the menubar
+     * (macOS model), so a hover change repaints the BAR, not a
+     * tooltip.  Init -2 so the first paint always happens. */
+    int menu_hover_painted;
 
     /* Clock popup window (menubar time click): 1 = open.  Drawn on its
      * own surface (clock_slot) below the menubar. */
@@ -479,7 +495,7 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
                                   int sw, int sh, int lx, int ly);
 int sprach_taskbar_dirty(struct sprach_ctx *ctx);
 int sprach_dock_hit(struct sprach_ctx *ctx, int mx, int my);
-int sprach_dock_tip(struct sprach_ctx *ctx);
+int sprach_menubar_hover_dirty(struct sprach_ctx *ctx);
 
 /* Client window registry + Alt+Tab switcher + dock launchers */
 void sprach_clients_sync(struct sprach_ctx *ctx);

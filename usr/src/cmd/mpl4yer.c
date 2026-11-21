@@ -209,13 +209,13 @@ static void compute_bars(void)
 /* ── render ── */
 static void render(void)
 {
-    ga_rect(&app, 0, 0, MP_W, MP_H, 0x00181820);
+    ga_rect(&app, 0, 0, MP_W, MP_H, UA_WINDOW_BG);
     ga_chrome(&app, "mpl4yer");
 
     /* track name */
-    ga_str2(&app, 12, GA_TITLE_H + 12, cur_name, 0x00FFFFFF);
+    ga_str2(&app, 12, GA_TITLE_H + 12, cur_name, UA_LABEL);
     const char *st = playing ? "PLAYING" : (pos ? "PAUSED" : "STOP");
-    ga_str(&app, MP_W - 70, GA_TITLE_H + 34, st, 0x0030C030);
+    ga_str(&app, MP_W - 70, GA_TITLE_H + 34, st, UA_GREEN);
 
     /* spectrum bars */
     int bx = 12, bw = (MP_W - 24 - 11 * 4) / 12;
@@ -223,15 +223,15 @@ static void render(void)
         int h = bars[b] * 100 / 1000;
         int bh = h * 90 / 100;
         ga_rect(&app, bx + b * (bw + 4), 150 - bh, bw, bh,
-                0x0030A0C0);
+                UA_BLUE_TINT2);
     }
 
     /* progress bar (click to seek) */
     int pb_y = 162;
-    ga_rect(&app, 12, pb_y, MP_W - 24, 12, 0x00303040);
+    ua_fill_round(app.buf, app.w, app.h, 12, pb_y, MP_W - 24, 12, 6, UA_FILL3);
     if (pcm_len) {
         int fw = (MP_W - 24) * pos / pcm_len;
-        ga_rect(&app, 12, pb_y, fw, 12, 0x00C08020);
+        ua_fill_round(app.buf, app.w, app.h, 12, pb_y, fw, 12, 6, UA_BLUE);
     }
     char b[32];
     int o = 0;
@@ -247,7 +247,7 @@ static void render(void)
     o = ga_strlen(b);
     b[o++] = 's';
     b[o] = 0;
-    ga_str(&app, 12, pb_y + 18, b, 0x00A0A0A0);
+    ga_str(&app, 12, pb_y + 18, b, UA_LABEL2);
 
     /* buttons */
     ga_button(&app, MP_W - 150, pb_y + 16, 66, 20,

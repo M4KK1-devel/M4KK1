@@ -33,6 +33,7 @@
 #include "../lib/libcopland.h"
 #include "../lib/musr_inline.h"
 #include "../lib/musr_memmove.h"
+#include "../lib/ui_apple.h"
 #include "m4sh.h"
 
 /* Globals required by the m4sh.h ABI (unused here) */
@@ -958,14 +959,31 @@ static int term_poll_output(void)
 
 static void term_render(void)
 {
-    /* Chrome: title bar + Mac OS 9 controls */
-    term_rect(0, 0, TERM_BUF_W, TERM_TITLE_H, TCOL_TITLE);
-    term_glyph(CTRL_CLOSE_X, CTRL_Y, 'X', 0x00FFFFFF);
-    term_glyph(CTRL_MIN_X, CTRL_Y, '-', 0x00FFFFFF);
-    term_glyph(CTRL_MAX_X, CTRL_Y, '+', 0x00FFFFFF);
-    const char *title = "m4sh";
-    for (int i = 0; title[i]; i++)
-        term_glyph(56 + i * FONT_W, CTRL_Y, title[i], 0x00C0C0C0);
+    /* Chrome: the same titlebar every other window has.  This used to
+     * be a navy bar with "X - +" glyphs — Mac OS 9, two design
+     * generations behind the apps around it.  A terminal is a window
+     * like any other: light bar, hairline, three traffic lights on the
+     * left, centred title. */
+    int cy = TERM_TITLE_H / 2;
+    term_rect(0, 0, TERM_BUF_W, TERM_TITLE_H, UA_WINDOW_TITLE);
+    term_rect(0, TERM_TITLE_H - 1, TERM_BUF_W, 1, UA_SEP);
+    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H, UA_TRAFFIC_X0, cy,
+            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H,
+            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP, cy,
+            UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H,
+            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2, cy,
+            UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
+    {
+        const char *title = "m4sh";
+        int tl = 0, tx;
+        while (title[tl])
+            tl++;
+        tx = (TERM_W - tl * FONT_W) / 2;
+        for (int i = 0; i < tl; i++)
+            term_glyph(tx + i * FONT_W, cy - 4, title[i], UA_LABEL2);
+    }
 
     /* Body */
     term_rect(0, TERM_TITLE_H, TERM_BUF_W,

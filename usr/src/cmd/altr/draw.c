@@ -10,6 +10,7 @@
  */
 
 #include "altr.h"
+#include "../../lib/ui_apple.h"
 
 /* Globals required by m4sh.h ABI (defined once for all altr objects) */
 int out_fd = 1;
@@ -130,16 +131,33 @@ void draw_frame(void)
     /* base */
     al_rect(0, 0, AL2_W, AL2_H, C_BG);
 
-    /* ── title bar ── */
+    /* ── title bar ──
+     * altr keeps a dark editor theme on purpose (it is a modal text
+     * editor; a light surface behind 5x7 monospace cells is harder to
+     * read than a terminal), but the *window controls* are not a
+     * themeable surface: close is always the leftmost dot, and the WM
+     * already hit-tests the top 20 px for exactly those three
+     * targets.  Without drawing them the window had an invisible close
+     * button -- discoverable only by guessing.
+     *
+     * The title is the document, centred. The app name is no longer
+     * duplicated here: the menubar's context slot names the front
+     * app, which is where a Mac user reads it. */
     al_rect(0, 0, AL2_W, AL2_TITLE_H, C_TITLE_BG);
+    ua_hline(al_buf, AL2_W, AL2_H, 0, AL2_TITLE_H - 1, AL2_W, UA_SEP);
+    ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0, UA_TRAFFIC_Y,
+            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+    ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP,
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+    ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0 + 2 * UA_TRAFFIC_GAP,
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
     {
-        char t[96];
+        char t[64];
         int o = 0;
         const char *p = (d && d->path[0]) ? d->path : "Untitled";
-        for (const char *s = "altr — "; *s && o < 90; s++) t[o++] = *s;
-        for (int i = 0; p[i] && o < 92; i++) t[o++] = p[i];
+        for (int i = 0; p[i] && o < 63; i++) t[o++] = p[i];
         t[o] = 0;
-        al_str(6, 6, t, C_FG);
+        al_str((AL2_W - o * 6) / 2, (AL2_TITLE_H - 7) / 2, t, C_FG);
     }
 
     /* ── activity bar (left icon strip) ── */

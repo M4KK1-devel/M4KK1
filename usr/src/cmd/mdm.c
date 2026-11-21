@@ -7,6 +7,7 @@
  */
 
 #include "../lib/libgui.h"
+#include "../lib/ui_apple.h"
 
 /* Global variables required by m4sh.h functions */
 int out_fd = 1;
@@ -29,7 +30,7 @@ char cwd[256] = "/";
 #define BUTTON_X        350
 #define BUTTON_Y        330
 
-#define TITLE_X         320
+#define TITLE_X         350
 #define TITLE_Y         170
 
 /* Input field state */
@@ -71,20 +72,25 @@ static void draw_login_form(void) {
     /* Unified system wallpaper (blue gradient 0x000044→0x0066FF) */
     gui_draw_wallpaper();
     
-    /* Draw form background */
-    gui_draw_rect(FORM_X, FORM_Y, FORM_WIDTH, FORM_HEIGHT, GUI_COLOR_WHITE);
-    gui_draw_rect(FORM_X + 2, FORM_Y + 2, FORM_WIDTH - 4, FORM_HEIGHT - 4, GUI_COLOR_LIGHT);
-    
+    /* One rounded card.  The old form was a white rectangle with a
+     * grey rectangle inset by 2 px -- a bevelled panel faking depth on
+     * a screen that already has a wallpaper behind it.  The card is
+     * opaque on purpose: libgui has no alpha, and a fake translucent
+     * card (pre-blended per scanline) would need the text baked with a
+     * per-row background, which the 8x16 kernel font cannot do. */
+    gui_fill_round(FORM_X, FORM_Y, FORM_WIDTH, FORM_HEIGHT,
+                   UA_R_POPUP, UA_WINDOW_BG);
+
     /* Draw title */
-    gui_draw_text(TITLE_X, TITLE_Y, "M4KK1 Login", GUI_COLOR_BLACK, GUI_COLOR_LIGHT);
-    
+    gui_draw_text(TITLE_X, TITLE_Y, "M4KK1 Login", UA_LABEL, UA_WINDOW_BG);
+
     /* Draw username field */
-    gui_draw_text(INPUT_X, USERNAME_Y - 20, "Username:", GUI_COLOR_BLACK, GUI_COLOR_LIGHT);
+    gui_draw_text(INPUT_X, USERNAME_Y - 20, "Username:", UA_LABEL2, UA_WINDOW_BG);
     gui_draw_input_box(INPUT_X, USERNAME_Y, INPUT_WIDTH, INPUT_HEIGHT, 
                        username, current_field == FIELD_USERNAME);
     
     /* Draw password field */
-    gui_draw_text(INPUT_X, PASSWORD_Y - 20, "Password:", GUI_COLOR_BLACK, GUI_COLOR_LIGHT);
+    gui_draw_text(INPUT_X, PASSWORD_Y - 20, "Password:", UA_LABEL2, UA_WINDOW_BG);
     
     /* Mask password with asterisks */
     char masked[64] = "";
@@ -99,12 +105,12 @@ static void draw_login_form(void) {
     
     /* Draw login button */
     gui_draw_button(BUTTON_X, BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                    "Login", login_button_pressed);
+                    "Log In", login_button_pressed);
 
     /* Red error message after failed login */
     if (login_failed)
         gui_draw_text(ERRMSG_X, ERRMSG_Y, "Login failed!",
-                      GUI_COLOR_RED, GUI_COLOR_LIGHT);
+                      UA_RED, UA_WINDOW_BG);
 
     /* First-boot hint.
      *
@@ -113,9 +119,9 @@ static void draw_login_form(void) {
      * which scrolls away.  boot.c now also writes it to
      * /export/cfg/firstboot.txt; point at it, otherwise a first-time
      * user has no way to know an account was ever created. */
-    gui_draw_text(250, 405,
+    gui_draw_text(216, 405,
                   "First boot: see /export/cfg/firstboot.txt",
-                  GUI_COLOR_BLACK, GUI_COLOR_LIGHT);
+                  UA_LABEL3, UA_WINDOW_BG);
 
     /* Present to screen */
     gui_flip();

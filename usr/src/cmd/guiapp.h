@@ -23,14 +23,17 @@
 
 #include "m4sh.h"
 #include "../lib/libcopland.h"
+/* Design tokens.  Every guiapp window shares one chrome, so the
+ * tokens live in one header rather than being re-guessed per app. */
+#include "../lib/ui_apple.h"
 
 /* Globals required by m4sh.h (every app defines these) */
 extern int out_fd;
 extern char cwd[256];
 
 /* ── app geometry conventions ── */
-#define GA_TITLE_H     18
-#define GA_CLOSE_W     12
+#define GA_TITLE_H     UA_TITLE_H   /* 20: Apple window titlebar */
+#define GA_CLOSE_W     12           /* legacy: no longer painted   */
 #define GA_ROW_H       10          /* 5x7 text line pitch */
 
 /* ══════════════ tiny 5x7 font (same table as calc/fm) ══════════════ */
@@ -121,6 +124,12 @@ static int ga_init(struct ga_app *pApp)
         return -1;
     pApp->shm->surfaces[pApp->slot].buffer_ptr =
         (uint32_t)(uintptr_t)pApp->buf;
+    /* Window material: rounded corners and a soft shadow.  This is
+     * the whole "windows are cards floating over the desktop"
+     * idea, and it is one assignment per surface because the
+     * compositor does the clipping and the shadow. */
+    pApp->shm->surfaces[pApp->slot].radius = UA_R_WINDOW;
+    pApp->shm->surfaces[pApp->slot].shadow = 6;
     return 0;
 }
 
@@ -303,21 +312,84 @@ static void ga_itoa(int v, char *out)
     out[o] = 0;
 }
 
+/* Bold by double-strike: the 5x7 face has no weight of its own, so a
+ * bold title is the same glyphs drawn twice with a one-pixel offset.
+ * That is also how every label hierarchy in this system is built —
+ * one face, hierarchy from weight and colour. */
+static void ga_str_bold(struct ga_app *pApp, int x, int y,
+                        const char *s, uint32_t c)
+{
+    for (int i = 0; s && s[i]; i++) {
+        ga_char(pApp, x + i * 6, y, s[i], c);
+        ga_char(pApp, x + i * 6 + 1, y, s[i], c);
+    }
+}
+
 /**
- * ga_chrome - draw the standard title bar + close box.
- * Returns 1 if (lx,ly) window-local coordinates hit the close box.
+ * ga_chrome - draw the standard window title bar.
+ *
+ * Apple window anatomy: a light titlebar separated from content by one
+ * hairline, three traffic lights on the LEFT, and a centred title in
+ * secondary grey.  The old bar was an orange slab with a red box in the
+ * top-right corner — a different design language from the terminal's
+ * chrome, sitting in the same desktop.  There is now exactly one window
+ * chrome in the system.
+ *
+ * Returns 0; click routing lives in ga_chrome_hit() and in the WM (the
+ * WM owns close, so a window can be closed even if its app ignores
+ * chrome clicks).
  */
 static int ga_chrome(struct ga_app *pApp, const char *title)
 {
-    uint32_t tc = 0x00A05010;
-    ga_rect(pApp, 0, 0, pApp->w, GA_TITLE_H, tc);
-    ga_str_clip(pApp, 4, 5, title,
-                (pApp->w - GA_CLOSE_W - 8) / 6, 0x00FFFFFF);
-    /* close box: red square with X, top-right */
-    int cx = pApp->w - GA_CLOSE_W - 3;
-    ga_rect(pApp, cx, 3, GA_CLOSE_W, GA_CLOSE_W, 0x00C03030);
-    ga_char(pApp, cx + 3, 5, 'x', 0x00FFFFFF);
+    int cy = GA_TITLE_H / 2;
+    int n, tw;
+
+    ga_rect(pApp, 0, 0, pApp->w, GA_TITLE_H, UA_WINDOW_TITLE);
+    ga_rect(pApp, 0, GA_TITLE_H - 1, pApp->w, 1, UA_SEP);
+
+    /* Traffic lights.  Order and colour are the macOS convention
+     * (close / minimise / zoom, left to right); the WM hit-tests the
+     * same three centres, so the dots are controls, not decoration. */
+    ua_disc(pApp->buf, pApp->w, pApp->h, UA_TRAFFIC_X0, cy,
+            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+    ua_disc(pApp->buf, pApp->w, pApp->h, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP, cy,
+            UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+    ua_disc(pApp->buf, pApp->w, pApp->h,
+            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2, cy,
+            UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
+
+    /* Centred title, clipped so a long name never reaches the dots. */
+    n = 0;
+    while (title && title[n])
+        n++;
+    tw = n * 6 - 1;
+    if (tw > pApp->w - 2 * (UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 8))
+        tw = pApp->w - 2 * (UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 8);
+    if (tw < 0)
+        tw = 0;
+    ga_str_clip(pApp, (pApp->w - tw) / 2, cy - 3, title, n, UA_LABEL2);
     return 0;
+}
+
+/** ga_chrome_hit - which titlebar control is at (lx,ly), if any. */
+#define GA_HIT_NONE   0
+#define GA_HIT_CLOSE  1
+#define GA_HIT_MIN    2
+#define GA_HIT_MAX    3
+static int ga_chrome_hit(struct ga_app *pApp, int lx, int ly)
+{
+    (void)pApp;
+    if (ly < 0 || ly >= GA_TITLE_H)
+        return GA_HIT_NONE;
+    if (lx >= UA_TRAFFIC_X0 - 7 && lx < UA_TRAFFIC_X0 + 7)
+        return GA_HIT_CLOSE;
+    if (lx >= UA_TRAFFIC_X0 + UA_TRAFFIC_GAP - 7 &&
+        lx < UA_TRAFFIC_X0 + UA_TRAFFIC_GAP + 7)
+        return GA_HIT_MIN;
+    if (lx >= UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 - 7 &&
+        lx < UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 7)
+        return GA_HIT_MAX;
+    return GA_HIT_NONE;
 }
 
 /* ══════════════ shared widget helpers (sys suite apps) ══════════════
@@ -327,22 +399,33 @@ static int ga_chrome(struct ga_app *pApp, const char *title)
 #define GA_BTN_DOWN 1
 #define GA_BTN_UP   0
 
-/** ga_button - draw a 3D-shaded button.  Returns 1 when (lx,ly) is
- * inside its rect (click hit-test). */
+/** ga_button - a push button in the system style.
+ *
+ * A flat rounded fill with one hairline rim, and a single accent --
+ * blue -- for the "on" state.  The old version drew a 1 px white
+ * highlight on the top/left and a dark line on the bottom/right of
+ * every button: a bevel that says "light comes from the upper left"
+ * on a control that the compositor already gives a real drop shadow.
+ * Two light sources in one window is what made the app suite look
+ * older than the shell it ran on.  Returns 1 (hit-test is the
+ * caller's ga_in, as before). */
 static int ga_button(struct ga_app *pApp, int x, int y,
                      int w, int h, const char *label, int pressed)
 {
-    uint32_t face = pressed ? 0x00808080 : 0x00C8C8C8;
-    ga_rect(pApp, x, y, w, h, face);
-    /* top/left highlight, bottom/right shadow */
-    ga_rect(pApp, x, y, w, 1, 0x00FFFFFF);
-    ga_rect(pApp, x, y, 1, h, 0x00FFFFFF);
-    ga_rect(pApp, x, y + h - 1, w, 1, 0x00505050);
-    ga_rect(pApp, x + w - 1, y, 1, h, 0x00505050);
+    if (pressed) {
+        ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
+                      UA_R_CONTROL, UA_BLUE);
+    } else {
+        ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
+                      UA_R_CONTROL, UA_FILL3);
+        ua_stroke_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
+                        UA_R_CONTROL, UA_SEP_STRONG);
+    }
     if (label) {
         int n = ga_strlen(label);
         ga_str(pApp, x + (w - n * 6) / 2,
-               y + (h - 7) / 2, label, 0x00202020);
+               y + (h - 7) / 2, label,
+               pressed ? UA_LABEL_ON_BLUE : UA_LABEL);
     }
     return 1;   /* bounds checked by caller via ga_in */
 }
@@ -353,15 +436,28 @@ static int ga_in(int lx, int ly, int x, int y, int w, int h)
     return lx >= x && lx < x + w && ly >= y && ly < y + h;
 }
 
-/** ga_progress - horizontal progress bar (0..1000 permille). */
+/** ga_progress - horizontal progress bar (0..1000 permille).
+ *
+ * Light trough, accent fill, both rounded: a dark 0x606060 slab on a
+ * white window read as a hole punched through the surface.  The fill
+ * turns red only when the value is at the top of its range, which is
+ * the one case where colour carries information instead of decoration. */
 static void ga_progress(struct ga_app *pApp, int x, int y,
                         int w, int h, int permille)
 {
-    ga_rect(pApp, x, y, w, h, 0x00606060);
+    uint32_t fill = UA_BLUE;
+
+    ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
+                  h / 2 > UA_R_CONTROL ? UA_R_CONTROL : h / 2, UA_FILL3);
     if (permille < 0) permille = 0;
     if (permille > 1000) permille = 1000;
+    if (permille >= 900)
+        fill = UA_RED;
     int fw = (w - 2) * permille / 1000;
-    ga_rect(pApp, x + 1, y + 1, fw, h - 2, 0x0030A030);
+    if (fw > 0)
+        ua_fill_round(pApp->buf, pApp->w, pApp->h, x + 1, y + 1, fw, h - 2,
+                      (h - 2) / 2 > UA_R_CONTROL ? UA_R_CONTROL : (h - 2) / 2,
+                      fill);
 }
 
 /** ga_graph - plot a history of 0..1000 permille samples as a
@@ -373,10 +469,16 @@ static void ga_graph(struct ga_app *pApp, int x, int y,
                      int w, int h, const uint16_t *samples,
                      int n, int cap, uint32_t line, uint32_t fill)
 {
-    ga_rect(pApp, x, y, w, h, 0x00181820);
+    /* A well, not a black box: the graph is data inside a document
+     * window, so it gets the same recessed fill an input field uses,
+     * with hairline grid rules.  The trace colours come from the
+     * caller and are now tints rather than near-black slabs. */
+    ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
+                  UA_R_CARD, UA_WELL);
     /* grid lines every quarter */
     for (int g = 1; g < 4; g++)
-        ga_rect(pApp, x, y + h * g / 4, w, 1, 0x00303040);
+        ua_hline(pApp->buf, pApp->w, pApp->h, x + 1, y + h * g / 4,
+                 w - 2, UA_SEP);
     if (cap < 2)
         cap = 2;
     if (n > cap)

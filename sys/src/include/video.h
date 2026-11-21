@@ -108,6 +108,22 @@ uint32_t m4k_syscall_gfx_blit_impl(
 uint32_t m4k_syscall_gfx_blit_stride_impl(
     uint32_t arg1, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5);
+/* Alpha blit with optional corner rounding.  arg5 points at
+ * struct m4k_blit_alpha_params { src, stride, opacity, radius }.
+ * The source is blended over whatever is already in back_buffer, so
+ * translucent chrome sees the REAL backdrop (wallpaper or the window
+ * underneath) instead of a pre-baked guess.  radius clips the blit to
+ * a rounded rectangle with 1-px anti-aliased corners; opacity==255
+ * and radius==0 take the memcpy fast path. */
+uint32_t m4k_syscall_gfx_blit_alpha_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5);
+/* Solid rounded rect blended into back_buffer.
+ * arg5 points at struct m4k_fill_alpha_params { color, opacity,
+ * radius }.  Window shadows are a few nested calls of this. */
+uint32_t m4k_syscall_fill_alpha_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5);
 /* Fill a rect in back_buffer with a vertical gradient (kernel-side
  * per-row color, one syscall instead of one draw_rect per row).
  * arg5 points at struct m4k_gradient_params { top, bottom } in the

@@ -62,6 +62,53 @@ static void copland_init_shm(struct copland_shm *shm)
     ser_puts(" ready\n");
 }
 
+/* Drop shadow: four nested rings of decreasing alpha, expanding by
+ * `spread`.  Drawing outward-in means the alpha accumulates as the
+ * ring approaches the window, which is the falloff a blur would give —
+ * without a blur pass we cannot afford in a software compositor.
+ *
+ * Rings are drawn through m4k_gfx_fill_alpha so they blend with what is
+ * underneath instead of painting a solid grey halo.  When `clip` is
+ * non-NULL (incremental path) each ring is intersected with it, so a
+ * partial repaint never re-darkens a shadow that is already there. */
+static void copland_surface_shadow(const struct copland_surface *s,
+                                   const struct mkrn_rect *clip)
+{
+    int spread = (int)s->shadow;
+    int level;
+
+    if (spread <= 0)
+        return;
+
+    for (level = spread; level >= 1; level--) {
+        int x = (int)s->x - level;
+        int y = (int)s->y - level + level / 2;   /* light comes from above */
+        int w = (int)s->w + level * 2;
+        int h = (int)s->h + level * 2;
+        int alpha = 26 - (level * 3);
+        int r;
+
+        if (alpha < 4)
+            alpha = 4;
+        if (clip) {
+            int l = x, t = y, rr = x + w, bb = y + h;
+            if (l < clip->left) l = clip->left;
+            if (t < clip->top) t = clip->top;
+            if (rr > clip->right) rr = clip->right;
+            if (bb > clip->bottom) bb = clip->bottom;
+            if (rr <= l || bb <= t)
+                continue;
+            r = 0;
+            m4k_gfx_fill_alpha(l, t, rr - l, bb - t, 0x00000000,
+                               (uint32_t)alpha, (uint32_t)r);
+        } else {
+            r = (int)s->radius + level;
+            m4k_gfx_fill_alpha(x, y, w, h, 0x00000000,
+                               (uint32_t)alpha, (uint32_t)r);
+        }
+    }
+}
+
 static void copland_render_surface(const struct copland_surface *s)
 {
     if (!(s->flags & COPLAND_SURF_VISIBLE))
@@ -78,23 +125,37 @@ static void copland_render_surface(const struct copland_surface *s)
     /* Client-rendered window content (Sprach model): blit the
      * surface's pixel buffer.  Otherwise fall back to a flat fill.
      * buffer_stride (terminal: 800-px store under a 680-px window)
-     * selects the stride-aware blit — see the incremental path. */
+     * selects the stride-aware blit — see the incremental path.
+     *
+     * opacity 0 means "client predates the material fields" → opaque.
+     * radius/shadow default to 0 → square, no shadow. */
+    uint32_t op = s->opacity ? s->opacity : 255u;
+
+    copland_surface_shadow(s, 0);
+
     if (s->buffer_ptr) {
-        if (s->buffer_stride && s->buffer_stride != (uint32_t)sw)
+        if (s->radius || op != 255u)
+            m4k_gfx_blit_alpha(s->x, s->y, sw, sh,
+                (const void *)(uintptr_t)s->buffer_ptr,
+                s->buffer_stride ? s->buffer_stride : (uint32_t)sw,
+                op, s->radius);
+        else if (s->buffer_stride && s->buffer_stride != (uint32_t)sw)
             m4k_gfx_blit_stride(s->x, s->y, sw, sh,
                 (const void *)(uintptr_t)s->buffer_ptr,
                 s->buffer_stride);
         else
             m4k_gfx_blit(s->x, s->y, sw, sh,
                          (const void *)(uintptr_t)s->buffer_ptr);
-    } else
+    } else if (s->radius || op != 255u)
+        m4k_gfx_fill_alpha(s->x, s->y, sw, sh, s->color, op, s->radius);
+    else
         gui_draw_rect(s->x, s->y, sw, sh, s->color);
 
-    /* 3D-ish border: light top/left, dark bottom/right */
-    gui_draw_rect(s->x, s->y, sw, 1, COPLAND_COLOR_WHITE);
-    gui_draw_rect(s->x, s->y, 1, sh, COPLAND_COLOR_WHITE);
-    gui_draw_rect(s->x, s->y + sh - 1, sw, 1, COPLAND_COLOR_DARK);
-    gui_draw_rect(s->x + sw - 1, s->y, 1, sh, COPLAND_COLOR_DARK);
+    /* No 3-D bevel.  The old white-top / dark-bottom border on every
+     * surface was the single most dated thing on screen (it made the
+     * menubar, the dock and every window read as 1995 chrome), and it
+     * ignored rounded corners anyway.  Surfaces now own their own
+     * hairline, and depth comes from the drop shadow above. */
 }
 
 /* Wallpaper gradient fill clipped to a region (incremental path).
@@ -104,12 +165,12 @@ static void copland_render_surface(const struct copland_surface *s)
  * copland_shm->wallpaper_theme so both composite paths and the WM's
  * Settings panel agree on one palette. */
 static const struct { uint32_t top, bottom; } copland_wallpapers[] = {
-    { 0x00000044u, 0x0066FFu },   /* 0: classic blue (default) */
-    { 0x00224488u, 0x0044AACCu }, /* 1: ocean */
-    { 0x00331166u, 0x00AA44CCu }, /* 2: twilight */
-    { 0x001A1A2Eu, 0x00444466u }, /* 3: graphite */
-    { 0x00663300u, 0x00CCAA33u }, /* 4: desert */
-    { 0x00104010u, 0x0030A030u }, /* 5: forest */
+    { 0x00152233u, 0x00395C7Au }, /* 0: Sequoia — deep calm blue        */
+    { 0x00222C3Eu, 0x00596884u }, /* 1: Horizon — slate                 */
+    { 0x00291F36u, 0x0058446Bu }, /* 2: Twilight — muted plum           */
+    { 0x00202022u, 0x00434549u }, /* 3: Graphite — neutral              */
+    { 0x00302619u, 0x0070603Fu }, /* 4: Sand — warm, low contrast       */
+    { 0x001A2A20u, 0x003C5F48u }, /* 5: Forest — desaturated green      */
 };
 #define COPLAND_WALLPAPER_THEMES 6
 
@@ -125,6 +186,11 @@ static void copland_wallpaper_rect(int x, int y, int w, int h)
                       copland_wallpapers[theme].top,
                       copland_wallpapers[theme].bottom);
 }
+
+/* Forward decl: defined next to copland_render_surface below; the
+ * incremental compositor needs it first (PCC is single-pass). */
+static void copland_surface_shadow(const struct copland_surface *s,
+                                   const struct mkrn_rect *clip);
 
 static void copland_composite_region(struct copland_shm *shm,
                                      const struct mkrn_rect *r)
@@ -163,11 +229,32 @@ static void copland_composite_region(struct copland_shm *shm,
              * the stride blit so the source is sampled with its true
              * pitch — the legacy path sheared it by (stride-w) px
              * per row (observed: 40-px-periodic 1-px ghost slivers
-             * of SGR background colours on colour-bearing rows). */
-            if (s->buffer_stride && s->buffer_stride != (uint32_t)s->w)
+             * of SGR background colours on colour-bearing rows).
+             *
+             * MATERIALS (opacity/radius): an alpha blit is NOT
+             * idempotent — compositing it twice at overlapping
+             * damage seams darkens the material.  So for those
+             * surfaces the blit covers exactly the intersection,
+             * carrying its offset inside the full rounded rect so
+             * the corner maths still matches the whole window. */
+            uint32_t op = s->opacity ? s->opacity : 255u;
+            uint32_t stride = s->buffer_stride ? s->buffer_stride
+                                               : (uint32_t)s->w;
+            const uint32_t *base =
+                (const uint32_t *)(uintptr_t)s->buffer_ptr;
+            copland_surface_shadow(s, r);
+            if (s->radius || op != 255u) {
+                int iw = isect.right - isect.left;
+                int ih = isect.bottom - isect.top;
+                int dx = isect.left - (int)s->x;
+                int dy = isect.top - (int)s->y;
+                m4k_gfx_blit_alpha_sub(isect.left, isect.top, iw, ih,
+                    base + (uint32_t)dy * stride + (uint32_t)dx, stride,
+                    op, s->radius, (uint32_t)s->w, (uint32_t)s->h,
+                    (uint32_t)dx, (uint32_t)dy);
+            } else if (stride != (uint32_t)s->w)
                 m4k_gfx_blit_stride(s->x, s->y, s->w, s->h,
-                    (const void *)(uintptr_t)s->buffer_ptr,
-                    s->buffer_stride);
+                    (const void *)(uintptr_t)s->buffer_ptr, stride);
             else
                 m4k_gfx_blit(s->x, s->y, s->w, s->h,
                              (const void *)(uintptr_t)s->buffer_ptr);

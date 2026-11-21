@@ -21,6 +21,7 @@
 
 #include "m4sh.h"
 #include "../lib/libcopland.h"
+#include "../lib/ui_apple.h"
 
 /* Globals required by m4sh.h */
 int out_fd = 1;
@@ -29,18 +30,21 @@ char cwd[256] = "/";
 /* ── Window geometry ── */
 #define CA_W           260
 #define CA_H           340
-#define CA_TITLE_H     18
+/* Must equal UA_TITLE_H: the WM hit-tests a client window's top
+ * 20 px for the traffic lights, so a client that paints a shorter
+ * header would put its own glyphs under the close target. */
+#define CA_TITLE_H     UA_TITLE_H
 #define CA_DISP_H      60
 
 /* Colors (BGRA) */
-#define CA_COL_TITLE   0x00A05010
-#define CA_COL_BODY    0x00303038
-#define CA_COL_DISP    0x00181820
-#define CA_COL_TEXT    0x00FFFFFF
-#define CA_COL_BTN     0x00404048
-#define CA_COL_BTNOP   0x00A06010
-#define CA_COL_BTNFN   0x00606068
-#define CA_COL_HIST    0x00808080
+#define CA_COL_TITLE   UA_WINDOW_TITLE
+#define CA_COL_BODY    UA_WINDOW_BG
+#define CA_COL_DISP    UA_WELL
+#define CA_COL_TEXT    UA_LABEL
+#define CA_COL_BTN     UA_FILL3
+#define CA_COL_BTNOP   UA_BLUE
+#define CA_COL_BTNFN   UA_FILL2
+#define CA_COL_HIST    UA_LABEL3
 
 /* ── Expression & history ── */
 #define CA_EXPR_MAX    64
@@ -487,11 +491,23 @@ static const char *const ca_grid[6][4] = {
 static void ca_render(struct copland_shm *shm, int slot)
 {
     ca_rect(0, 0, CA_W, CA_H, CA_COL_BODY);
+    /* System chrome: light titlebar, one hairline, three traffic
+     * lights at the left, centred title.  Same geometry as every
+     * other window -- the WM owns the click targets. */
     ca_rect(0, 0, CA_W, CA_TITLE_H, CA_COL_TITLE);
-    ca_str(6, 5, "calc", 0x00FFFFFF);
+    ua_hline(ca_buf, CA_W, CA_H, 0, CA_TITLE_H - 1, CA_W, UA_SEP);
+    ua_disc(ca_buf, CA_W, CA_H, UA_TRAFFIC_X0, UA_TRAFFIC_Y,
+            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+    ua_disc(ca_buf, CA_W, CA_H, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP,
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+    ua_disc(ca_buf, CA_W, CA_H, UA_TRAFFIC_X0 + 2 * UA_TRAFFIC_GAP,
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
+    ca_str((CA_W - 10 * 6) / 2, (CA_TITLE_H - 7) / 2, "Calculator",
+           UA_LABEL2);
 
     /* display: history hint (top, small) + expression/result (2x) */
-    ca_rect(4, CA_TITLE_H + 2, CA_W - 8, CA_DISP_H - 4, CA_COL_DISP);
+    ua_fill_round(ca_buf, CA_W, CA_H, 6, CA_TITLE_H + 4, CA_W - 12,
+                  CA_DISP_H - 8, UA_R_CARD, CA_COL_DISP);
     if (hist_browse >= 0) {
         char tag[CA_EXPR_MAX + 8];
         tag[0] = 0;
@@ -513,7 +529,7 @@ static void ca_render(struct copland_shm *shm, int slot)
         int show = len > maxch ? len - maxch : 0;
         ca_str2(CA_W - 12 - (len - show) * 12,
                 CA_TITLE_H + CA_DISP_H - 26,
-                big + show, error_flag ? 0x00FF6060 : CA_COL_TEXT);
+                big + show, error_flag ? UA_RED : CA_COL_TEXT);
     }
 
     /* button grid */
@@ -530,11 +546,12 @@ static void ca_render(struct copland_shm *shm, int slot)
             else if (lbl[0] == 'C' || (lbl[0] == '(' ) ||
                      (lbl[0] == ')' ))
                 bg = CA_COL_BTNFN;
-            ca_rect(x, y, CA_BTN_W, CA_BTN_H, bg);
-            ca_rect(x, y, CA_BTN_W, 1, 0x00606068);
+            ua_fill_round(ca_buf, CA_W, CA_H, x, y, CA_BTN_W,
+                          CA_BTN_H, UA_R_CARD, bg);
             int lw = ca_strlen(lbl) * 6;
             ca_str(x + (CA_BTN_W - lw) / 2, y + (CA_BTN_H - 7) / 2,
-                   lbl, 0x00F0F0F0);
+                   lbl, (bg == CA_COL_BTNOP) ? UA_LABEL_ON_BLUE
+                                             : UA_LABEL);
         }
     }
 

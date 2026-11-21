@@ -104,6 +104,22 @@ struct copland_surface {
      * must blit it with m4k_gfx_blit_stride.  Appended at the
      * struct tail to keep every existing offset stable. */
     uint32_t buffer_stride;
+    /* ── Design-language fields (appended at the tail, same reason as
+     * buffer_stride: every existing offset stays stable) ──
+     *
+     * opacity: material opacity, 0 = legacy default (fully opaque).
+     *          1..255 is blended by Copland over the REAL backdrop,
+     *          so a translucent bar over the wallpaper and the same
+     *          bar over a window both look right.
+     * radius:  corner radius in pixels (0 = square window).
+     * shadow:  drop-shadow spread in pixels (0 = none).  Windows use
+     *          6; chrome plates use 4 or 8.
+     *
+     * All three are honoured by copland_render_surface(); a client
+     * that never touches them keeps the old opaque square look. */
+    uint32_t opacity;
+    uint32_t radius;
+    uint32_t shadow;
 };
 
 /* ── IPC commands ── */

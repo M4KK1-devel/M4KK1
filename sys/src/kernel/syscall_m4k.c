@@ -778,6 +778,8 @@ void m4k_syscall_init_handlers(void)
     m4k_syscall_register(M4K_SYS_GFX_BLIT, m4k_syscall_gfx_blit_impl);
     m4k_syscall_register(M4K_SYS_GFX_BLIT_STRIDE, m4k_syscall_gfx_blit_stride_impl);
     m4k_syscall_register(M4K_SYS_FILL_GRADIENT, m4k_syscall_fill_gradient_impl);
+    m4k_syscall_register(M4K_SYS_GFX_BLIT_ALPHA, m4k_syscall_gfx_blit_alpha_impl);
+    m4k_syscall_register(M4K_SYS_FILL_ALPHA, m4k_syscall_fill_alpha_impl);
 #endif
     m4k_syscall_register(M4K_SYS_GET_MOUSE_EVENT, m4k_syscall_mouse_event_impl);
     m4k_syscall_register(M4K_SYS_GET_MOUSE_POS, m4k_syscall_mouse_pos_impl);

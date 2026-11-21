@@ -7,6 +7,7 @@
  */
 
 #include "altr.h"
+#include "../../lib/ui_apple.h"
 
 static volatile struct al_mailbox *al_mb =
     (volatile struct al_mailbox *)AL_MB_ADDR;
@@ -215,6 +216,11 @@ void _start(void)
         m4k_exit(1);
     }
     shm->surfaces[slot].buffer_ptr = (uint32_t)(uintptr_t)al_buf;
+    /* Same window geometry as every other surface: rounded corners
+     * and a drop shadow, so altr reads as a window of this system and
+     * not as a rectangle pasted on top of one. */
+    shm->surfaces[slot].radius = UA_R_WINDOW;
+    shm->surfaces[slot].shadow = 6;
     ser_puts("[ALTR2] surface ready\n");
 
     int need_render = 1;

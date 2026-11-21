@@ -93,16 +93,16 @@ static void render_row(int i, int y, struct statfs *st)
 {
     int selrow = (i == sel);
     ga_rect(&app, DK_LIST_X, y, DK_W - 12, DK_ROW_H - 6,
-            selrow ? 0x00D8E4F8 : 0x00FFFFFF);
+            selrow ? UA_BLUE_TINT2 : UA_WINDOW_BG);
     ga_str(&app, DK_LIST_X + 4, y + 4, mounts[i].source,
-           0x00202020);
+           UA_LABEL);
     ga_str(&app, DK_LIST_X + 4, y + 14, mounts[i].target,
-           0x00404040);
+           UA_LABEL2);
     ga_str(&app, DK_LIST_X + 190, y + 14, mounts[i].fstype,
-           0x00806010);
+           UA_ORANGE);
     const char *stt = mounts[i].mounted ? "mounted" : "unmounted";
     ga_str(&app, DK_W - 76, y + 4, stt,
-           mounts[i].mounted ? 0x0030A030 : 0x00A03030);
+           mounts[i].mounted ? UA_GREEN : UA_RED);
 
     /* capacity bar from statfs (32-bit safe: no 64-bit divide —
      * libpcc.a __udivdi3 is a broken self-recursion) */
@@ -123,16 +123,16 @@ static void render_row(int i, int y, struct statfs *st)
         for (int k = 0; t[k]; k++) b[o++] = t[k];
         b[o++] = 'K';
         b[o] = 0;
-        ga_str(&app, DK_LIST_X + 250, y + 24, b, 0x00606060);
+        ga_str(&app, DK_LIST_X + 250, y + 24, b, UA_LABEL2);
     }
 }
 
 static void render(void)
 {
-    ga_rect(&app, 0, 0, DK_W, DK_H, 0x00E8E8EC);
+    ga_rect(&app, 0, 0, DK_W, DK_H, UA_WINDOW_BG);
     ga_chrome(&app, "Disk Manager");
     ga_str(&app, DK_LIST_X, GA_TITLE_H + 4,
-           "Filesystems (YAFS root + mounts)", 0x00606060);
+           "Filesystems (YAFS root + mounts)", UA_LABEL2);
 
     /* capacity header line */
     {
@@ -147,7 +147,7 @@ static void render(void)
             for (int k = 0; t[k]; k++) b[o++] = t[k];
             b[o++] = 'K';
             b[o] = 0;
-            ga_str(&app, DK_W - 140, GA_TITLE_H + 4, b, 0x00606060);
+            ga_str(&app, DK_W - 140, GA_TITLE_H + 4, b, UA_LABEL2);
         }
     }
 
