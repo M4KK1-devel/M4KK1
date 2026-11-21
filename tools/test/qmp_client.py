@@ -62,24 +62,34 @@ class QMP:
         ev = self.key_events(keys, True) + self.key_events(list(reversed(keys)), False)
         return self.cmd("input-send-event", {"events": ev})
 
+    # Characters that need Shift or a non-obvious qcode.  The old
+    # implementation only knew spc/ret/slash/minus/dot, so an underscore
+    # was silently dropped: `uikit_demo` arrived as `uikitdemo` and every
+    # probe that typed a filename with '_' tested the wrong path.
+    _SHIFTED = {
+        "_": "minus", "+": "equal", ":": "semicolon", '"': "apostrophe",
+        "~": "grave_accent", "!": "1", "@": "2", "#": "3", "$": "4",
+        "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+        "{": "bracket_left", "}": "bracket_right", "|": "backslash",
+        "<": "comma", ">": "dot", "?": "slash",
+    }
+    _PLAIN = {
+        " ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
+        ",": "comma", ";": "semicolon", "'": "apostrophe",
+        "[": "bracket_left", "]": "bracket_right", "\\": "backslash",
+        "=": "equal", "`": "grave_accent", "\t": "tab",
+    }
+
     def type_text(self, text):
         for ch in text:
-            key = None
-            if ch == " ":
-                key = "spc"
-            elif ch == "\n":
-                key = "ret"
-            elif ch == "/":
-                key = "slash"
-            elif ch == "-":
-                key = "minus"
-            elif ch == ".":
-                key = "dot"
-            elif ch.isupper():
-                key = ch.lower()
-            else:
-                key = ch
             shift = ch.isupper()
+            if ch in self._SHIFTED:
+                key = self._SHIFTED[ch]
+                shift = True
+            elif ch in self._PLAIN:
+                key = self._PLAIN[ch]
+            else:
+                key = ch.lower()
             down = [{"type": "key",
                      "data": {"key": {"type": "qcode", "data": key},
                               "down": True}}]

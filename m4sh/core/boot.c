@@ -88,6 +88,38 @@ void musr_boot_setup(void)
     out_puts(test_pw);
     out_puts("\n");
     c_rst();
+
+    /* Persist them for the first session.
+     *
+     * The boot log scrolls away and the graphical login screen offers
+     * no way to recall it (the console output is not visible from MDM,
+     * and a serial line may not exist on real hardware).  Without this
+     * file a first-time user who misses the banner can only recover by
+     * booting the recovery image and resetting the password.  The file
+     * is written once, at first boot, and the login screen tells the
+     * user where it is and that it should be removed after use. */
+    {
+        int cf = musr_sc_open("/export/cfg/firstboot.txt",
+                              O_CREAT | O_WRONLY);
+        if (cf >= 0) {
+            const char *hdr =
+                "M4KK1 first-boot credentials\n"
+                "Change these with 'passwd', then delete this file.\n"
+                "root: ";
+            for (const char *p = hdr; *p; p++)
+                musr_sc_write(cf, p, 1);
+            for (const char *p = root_pw; *p; p++)
+                musr_sc_write(cf, p, 1);
+            const char *mid = "\ntestuser: ";
+            for (const char *p = mid; *p; p++)
+                musr_sc_write(cf, p, 1);
+            for (const char *p = test_pw; *p; p++)
+                musr_sc_write(cf, p, 1);
+            musr_sc_write(cf, "\n", 1);
+            musr_sc_close(cf);
+            out_puts("boot: credentials also saved to /export/cfg/firstboot.txt\n");
+        }
+    }
 #endif
 
     fd = musr_sc_open("/export/cfg/passwd.db", O_CREAT | O_WRONLY);

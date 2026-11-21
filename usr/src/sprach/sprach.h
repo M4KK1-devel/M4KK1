@@ -36,6 +36,7 @@
 /* ── Screen geometry ── */
 
 #define SPRACH_WINDOW_COUNT 3
+#define SPRACH_MBMENU_COUNT 3   /* Window / Desktop / Help dropdowns */
 #define SPRACH_WIN_W        256
 #define SPRACH_WIN_H        192
 #define SPRACH_TITLE_H      18
@@ -106,6 +107,13 @@
 #define CTRL_CLOSE_X             8
 #define CTRL_MIN_X              22
 #define CTRL_MAX_X              36
+/* Clickable size vs painted size are deliberately different: the 10px
+ * dots look right at this scale but are too small to hit reliably with
+ * a real mouse (and impossible with the software pointer).  The hit
+ * box is grown symmetrically to 14px; the pitch is 14, so neighbouring
+ * buttons meet exactly and never overlap. */
+#define CTRL_HIT                14
+#define CTRL_HIT_PAD            ((CTRL_HIT - CTRL_SIZE) / 2)
 
 /* ── A window owned by Sprach ── */
 
@@ -226,6 +234,19 @@ struct sprach_ctx {
      * Drawn on its own surface (menu_slot) below the brand text. */
     int menu_open;
     int menu_slot;       /* Copland surface slot (-1 = uninit) */
+
+    /* Menubar dropdown menus (Window / Desktop / Help).
+     *
+     * These three titles used to be painted with no hit-test at all, so
+     * clicking them did nothing.  Each now owns a real dropdown on a
+     * shared surface: mbmenu_open is the index of the open menu
+     * (0 = closed, 1..SPRACH_MBMENU_COUNT), mbmenu_n its item count for
+     * the current hit-test, mbmenu_hover the hovered item (-1 = none). */
+    int mbmenu_open;
+    int mbmenu_slot;     /* Copland surface slot (-1 = uninit) */
+    int mbmenu_x;        /* dropdown left edge (screen space) */
+    int mbmenu_n;        /* item count while open */
+    int mbmenu_hover;    /* hovered item index while open */
 
     /* App-menu popup panel (About / Preferences): 1 = open.
      * Own surface (panel_slot) centered in the work area. */

@@ -15,14 +15,19 @@
 
 void sprach_mode_init(struct sprach_ctx *ctx)
 {
-    sprach_create_window(ctx, 0, 140, 90,  SPRACH_COL_TITLE_1, SPRACH_COL_BODY);
-    sprach_create_window(ctx, 1, 180, 130, SPRACH_COL_TITLE_2, SPRACH_COL_BODY);
-    sprach_create_window(ctx, 2, 220, 170, SPRACH_COL_TITLE_3, SPRACH_COL_BODY);
-    ctx->active = 2;
-    /* Fly the demo windows in from their Dock icons, staggered, so the
-     * desktop assembles itself instead of appearing all at once. */
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
-        sprach_anim_fly_in(ctx, i, (uint32_t)i * 10u);
+    /* No demo windows at boot.
+     *
+     * This used to create three decorative 256x192 windows at fixed
+     * offsets.  They were never backed by a process, so the dock
+     * advertised three running applications that did not exist, and
+     * Alt+Tab could raise one of them as an empty untitled rectangle
+     * with no content.  A daily-driver desktop must start empty: the
+     * dock is the entry point, and every window in it must belong to a
+     * real process.
+     *
+     * The slots stay available (SPRACH_WINDOW_COUNT) for windows that
+     * are created later by the normal launch path. */
+    ctx->active = -1;
 }
 
 /* Raise window idx to the top of the composite order.

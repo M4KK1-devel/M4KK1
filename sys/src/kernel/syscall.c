@@ -657,6 +657,38 @@ static u32 mkrn_syscall_open_impl(u32 uArg1, u32 uArg2,
     int iFlags = (int)uArg2;
 
     int iFd = mkrn_vfs_open(pPath, iFlags);
+#ifdef M4K_SELFTEST
+    if (iFd < 0) {
+        /* A failed open is the most confusing failure mode for a
+         * user-space launcher: the file is visibly present in `ls`, yet
+         * exec answers "cannot execute".  Log the exact byte sequence
+         * the kernel was handed, so a truncated or garbled path cannot
+         * hide behind a generic -1.  Test builds only — a daily-driver
+         * boot legitimately probes /etc/*.cfg files that do not exist
+         * yet, and each one would spam the log. */
+        mkrn_console_write("[DIAG] open FAIL '");
+        {
+            int k = 0;
+            while (pPath && pPath[k] && k < 96) {
+                char c = pPath[k];
+                if (c < 0x20 || c > 0x7E) {
+                    mkrn_console_write("<");
+                    mkrn_console_write_hex((u32)(unsigned char)c);
+                    mkrn_console_write(">");
+                } else {
+                    char s[2];
+                    s[0] = c;
+                    s[1] = '\0';
+                    mkrn_console_write(s);
+                }
+                k++;
+            }
+        }
+        mkrn_console_write("' flags=");
+        mkrn_console_write_hex((u32)iFlags);
+        mkrn_console_write("\n");
+    }
+#endif
     return (iFd >= 0) ? (u32)iFd : M4K_SC_ERROR;
 }
 

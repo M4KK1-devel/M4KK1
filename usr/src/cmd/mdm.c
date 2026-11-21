@@ -106,6 +106,17 @@ static void draw_login_form(void) {
         gui_draw_text(ERRMSG_X, ERRMSG_Y, "Login failed!",
                       GUI_COLOR_RED, GUI_COLOR_LIGHT);
 
+    /* First-boot hint.
+     *
+     * The initial password is generated at first boot and printed to
+     * the text console, which the graphical session cannot show and
+     * which scrolls away.  boot.c now also writes it to
+     * /export/cfg/firstboot.txt; point at it, otherwise a first-time
+     * user has no way to know an account was ever created. */
+    gui_draw_text(250, 405,
+                  "First boot: see /export/cfg/firstboot.txt",
+                  GUI_COLOR_BLACK, GUI_COLOR_LIGHT);
+
     /* Present to screen */
     gui_flip();
 }
@@ -202,9 +213,16 @@ static void handle_keyboard(void) {
         char ch = ev.ascii_char;
         
         if (ch == '\t') {
-            /* Tab: switch fields */
+            /* Tab: switch fields.
+             *
+             * The focus ring is part of the drawn form, so changing
+             * current_field alone left the screen untouched until the
+             * next character arrived -- measured as 0 changed pixels
+             * across a Tab press.  Repaint immediately. */
             current_field = (current_field == FIELD_USERNAME) ? 
                            FIELD_PASSWORD : FIELD_USERNAME;
+            login_failed = 0;
+            draw_login_form();
         } else if (ch == '\r' || ch == '\n') {
             /* Enter: try login */
             if (authenticate_user() == 0) {

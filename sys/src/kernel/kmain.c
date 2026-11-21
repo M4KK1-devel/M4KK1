@@ -95,6 +95,8 @@ extern unsigned char disk_init_elf[];
 extern unsigned int disk_init_elf_len;
 extern unsigned char pref_init_elf[];
 extern unsigned int pref_init_elf_len;
+extern unsigned char uikit_init_elf[];
+extern unsigned int uikit_init_elf_len;
 extern unsigned int calc_init_elf_len;
 extern unsigned char sprach_stack_init_elf[];
 extern unsigned int sprach_stack_init_elf_len;
@@ -677,6 +679,7 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
             { "/bin/cal",     cal_init_elf,     &cal_init_elf_len     },
             { "/bin/disk",    disk_init_elf,    &disk_init_elf_len    },
             { "/bin/pref",    pref_init_elf,    &pref_init_elf_len    },
+            { "/bin/uikit_demo", uikit_init_elf, &uikit_init_elf_len  },
         };
         for (unsigned i = 0;
              i < sizeof(suite) / sizeof(suite[0]); i++) {

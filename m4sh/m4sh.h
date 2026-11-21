@@ -8,6 +8,16 @@
 
 #pragma once
 
+/* Portable include guard alongside #pragma once.
+ *
+ * PCC (the self-hosting compiler that builds every userspace ELF) does
+ * not implement #pragma once, so any translation unit that reached this
+ * header through two different paths -- e.g. guiapp.h and libui.h --
+ * got every struct and static inline redeclared.  The guard is what
+ * actually protects those files. */
+#ifndef M4SH_H_GUARD
+#define M4SH_H_GUARD
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -1001,3 +1011,5 @@ void musr_cmd_trap(int ac, char **av);
 void musr_cmd_scrstress(int ac, char **av);
 void musr_trap_fire(const char *name);
 void musr_trap_on_exit(void);
+
+#endif /* M4SH_H_GUARD */

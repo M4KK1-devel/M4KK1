@@ -210,6 +210,103 @@ static int tokenize_quoted(char *s, char **av, int mx)
 /* last_exit_code moved to global scope for eval/trap (m4sh_main.c) */
 extern int last_exit_code;
 
+/* ── External program execution ────────────────────────────────────
+ *
+ * m4sh used to answer every non-builtin with "not found", even when the
+ * binary existed in /bin: exec_one() only ever consulted musr_cmd_table.
+ * That made the shell useless for launching anything graphical -- the
+ * desktop icons were the only entry point -- and it lied about the
+ * cause (the file was there, it just was not a builtin).
+ *
+ * Launching follows the same pattern the WM uses (sprach's launchpad):
+ * fork, then let the CHILD exec into the new image, so the shell
+ * survives.  Before forking we check the ELF magic: a directory or a
+ * text file must produce "cannot execute", not a broken process.
+ */
+static int m4sh_launch_elf(const char *path)
+{
+    unsigned char magic[4];
+    int fd;
+    int n;
+    int pid;
+
+    fd = musr_sc_open(path, O_RDONLY);
+    ser_puts("[m4sh] launch '");
+    ser_puts(path);
+    ser_puts("' fd=");
+    print_u32((uint32_t)fd);
+    if (fd < 0) {
+        ser_puts("\n");
+        return 0;
+    }
+    n = musr_sc_read(fd, magic, 4);
+    musr_sc_close(fd);
+
+    ser_puts(" n=");
+    print_u32((uint32_t)n);
+    ser_puts(" magic=");
+    print_u32(((uint32_t)magic[0] << 24) | ((uint32_t)magic[1] << 16) |
+              ((uint32_t)magic[2] << 8) | (uint32_t)magic[3]);
+    ser_puts("\n");
+
+    if (n != 4 || magic[0] != 0x7f || magic[1] != 'E' ||
+        magic[2] != 'L' || magic[3] != 'F')
+        return 0;
+
+    pid = musr_sc_fork();
+    ser_puts("[m4sh] fork pid=");
+    print_u32((uint32_t)pid);
+    ser_puts("\n");
+    if (pid == 0) {
+        m4k_spawn(path, 0);
+        m4k_exit(127);      /* reached only when exec itself failed */
+    }
+    if (pid < 0)
+        return 0;
+
+    out_puts("[");
+    print_u32((uint32_t)pid);
+    out_puts("] ");
+    return 1;
+}
+
+static int m4sh_run_external(const char *name)
+{
+    static const char *pref[2] = { "/bin/", "/usr/bin/" };
+    char path[128];
+    int k;
+
+    if (!name || !name[0])
+        return 0;
+
+    /* Absolute or relative path: use it verbatim. */
+    if (name[0] == '/') {
+        int i = 0;
+        while (name[i] && i < (int)sizeof(path) - 1) {
+            path[i] = name[i];
+            i++;
+        }
+        path[i] = '\0';
+        return m4sh_launch_elf(path);
+    }
+
+    /* Bare name: search the two executable directories. */
+    for (k = 0; k < 2; k++) {
+        int m = 0;
+        const char *p;
+
+        for (p = pref[k]; *p && m < (int)sizeof(path) - 1; p++)
+            path[m++] = *p;
+        for (int i = 0; name[i] && m < (int)sizeof(path) - 1; i++)
+            path[m++] = name[i];
+        path[m] = '\0';
+
+        if (m4sh_launch_elf(path))
+            return 1;
+    }
+    return 0;
+}
+
 static void exec_one(const char *line)
 {
     char expanded[512];
@@ -229,12 +326,17 @@ static void exec_one(const char *line)
         }
     
     if (cmd_idx < 0) {
+        /* Not a builtin: try the filesystem before giving up. */
+        if (m4sh_run_external(argv[0])) {
+            last_exit_code = 0;
+            return;
+        }
         c_red();
         out_puts("m4sh: ");
         out_puts(argv[0]);
-        out_puts(": not found\n");
+        out_puts(": cannot execute\n");
         c_rst();
-        last_exit_code = 127;
+        last_exit_code = 126;
         return;
     }
     

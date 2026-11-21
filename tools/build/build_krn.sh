@@ -269,7 +269,7 @@ M4SH_CFLAGS="$M4SH_CFLAGS -I$PWD/sys/src/include -I$PWD/include -I$PWD/sys/src/a
 # PCC 编译产物需要编译器运行时（__divdi3 等），等价于 gcc 隐式链接的 libgcc
 PCC_RUNTIME="$PWD/usr/src/lib/m4k_libc/libpcc.a"
 OBJS=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
     o="${f%.c}.o"
     $UCC $M4SH_CFLAGS -c "$f" -o "$o"
     OBJS="$OBJS $o"
@@ -282,7 +282,7 @@ echo "=== Building M4SHG (graphical-terminal shell) ==="
 # and skips the serial login gate.  Linked at 0x1000000 so the exec'd
 # image never overlaps any live process (see m4sh/m4shg.ld).
 OBJS_G=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
     o="${f%.c}.g.o"
     $UCC $M4SH_CFLAGS -DM4SH_GRAPHICAL -c "$f" -o "$o"
     OBJS_G="$OBJS_G $o"
@@ -297,7 +297,7 @@ echo "=== Building M4SHT (serial test shell, full-test builds) ==="
 # (observed: EIP in set_env mid-instruction -> GPF).  This variant is
 # spawned by MDM under M4K_TEST_AUTOLOGIN for headless shell tests.
 OBJS_T=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
     o="${f%.c}.t.o"
     $UCC $M4SH_CFLAGS -DM4SH_NO_LOGIN_GATE -c "$f" -o "$o"
     OBJS_T="$OBJS_T $o"
@@ -338,9 +338,13 @@ fi
 
 if [ "$NEED_GRAPHICS" = 1 ]; then
 $UCC $M4SH_CFLAGS -c usr/src/lib/libgui.c -o usr/src/lib/libgui.o
+# Shared UI kit (M4K UI Kit): theme + primitives + widgets.  Linked into
+# every client that draws its own chrome, so one set of tokens/controls
+# is used everywhere instead of one style per application.
+$UCC $M4SH_CFLAGS -c usr/src/lib/libui.c -o usr/src/lib/libui.o
 $UCC $M4SH_CFLAGS -c usr/src/cmd/mdm.c -o usr/src/cmd/mdm.o
 $UCC $M4SH_CFLAGS -c m4sh/lib/pwd.c -o m4sh/lib/pwd_mdm.o
-$LD -m elf_i386 -T m4sh/m4sh.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/mdm.elf usr/src/cmd/mdm.o usr/src/lib/libgui.o m4sh/lib/pwd_mdm.o $PCC_RUNTIME
+$LD -m elf_i386 -T m4sh/m4sh.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/mdm.elf usr/src/cmd/mdm.o usr/src/lib/libgui.o usr/src/lib/libui.o m4sh/lib/pwd_mdm.o $PCC_RUNTIME
 echo "   MDM ELF: usr/src/cmd/mdm.elf ($(stat -c%s usr/src/cmd/mdm.elf) bytes)"
 
 echo "=== Building MDM Mini (Test) ELF ==="
@@ -434,6 +438,23 @@ echo "   DISK ELF: usr/src/cmd/disk_gui.elf ($(stat -c%s usr/src/cmd/disk_gui.el
 $UCC $M4SH_CFLAGS -c usr/src/cmd/pref_gui.c -o usr/src/cmd/pref_gui.o
 $LD -m elf_i386 -T usr/src/cmd/pref_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/pref_gui.elf usr/src/cmd/pref_gui.o $PCC_RUNTIME
 echo "   PREF ELF: usr/src/cmd/pref_gui.elf ($(stat -c%s usr/src/cmd/pref_gui.elf) bytes)"
+
+# UI Kit gallery: renders every libui widget in every state.  Doubles as
+# the visual regression fixture (one screenshot covers all controls).
+$UCC $M4SH_CFLAGS -c usr/src/cmd/uikit_demo.c -o usr/src/cmd/uikit_demo.o
+$LD -m elf_i386 -T usr/src/cmd/uikit_demo.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/uikit_demo.elf usr/src/cmd/uikit_demo.o usr/src/lib/libui.o $PCC_RUNTIME
+echo "   UIKIT ELF: usr/src/cmd/uikit_demo.elf ($(stat -c%s usr/src/cmd/uikit_demo.elf) bytes)"
+
+# Entry-point sanity: every fixed-address GUI app links with ENTRY(_start)
+# and carries no C runtime, so an app that defines only `main` silently
+# gets whatever symbol lands at the image base (uikit-demo got memcpy and
+# hard-crashed the CPU on its first instruction).  Warn loudly instead of
+# shipping an unbootable image.
+for e in usr/src/cmd/*.elf; do
+    if ! nm -a "$e" 2>/dev/null | grep -q ' [Tt] _start$'; then
+        echo "   WARNING: $(basename "$e") defines no _start — entry will be wrong" >&2
+    fi
+done
 
 
 
@@ -644,6 +665,11 @@ sed 's/usr_src_cmd_pref_gui_elf/pref_init_elf/g; s/usr_src_cmd_pref_gui_elf_len/
 rm -f init/pref_elf_.c
 echo "   Generated init/pref_elf.c"
 
+xxd -i usr/src/cmd/uikit_demo.elf > init/uikit_elf_.c
+sed 's/usr_src_cmd_uikit_demo_elf/uikit_init_elf/g; s/usr_src_cmd_uikit_demo_elf_len/uikit_init_elf_len/g' init/uikit_elf_.c > init/uikit_elf.c
+rm -f init/uikit_elf_.c
+echo "   Generated init/uikit_elf.c"
+
 
 
 for m in stack; do
@@ -712,6 +738,7 @@ cp -f usr/src/cmd/mpl4yer.elf ./usr/bin/mpl4yer
 cp -f usr/src/cmd/cal_gui.elf ./usr/bin/cal
 cp -f usr/src/cmd/disk_gui.elf ./usr/bin/disk
 cp -f usr/src/cmd/pref_gui.elf ./usr/bin/pref
+cp -f usr/src/cmd/uikit_demo.elf ./usr/bin/uikit_demo
 cp -f usr/src/tools/pcc/pcc.elf ./usr/bin/pcc
 cp -f usr/src/tools/pcc/pcc.elf ./usr/bin/cc
 cp -f usr/src/cmd/heaptest.elf ./usr/bin/heaptest
@@ -768,6 +795,7 @@ $KCC $CFLAGS -c init/pref_elf.c -o $OBJDIR/pref_elf.o
 $KCC $CFLAGS -c init/sprach_stack_elf.c -o $OBJDIR/sprach_stack_elf.o
 $KCC $CFLAGS -c init/pcc_elf.c -o $OBJDIR/pcc_elf.o
 $KCC $CFLAGS -c init/heaptest_elf.c -o $OBJDIR/heaptest_elf.o
+$KCC $CFLAGS -c init/uikit_elf.c -o $OBJDIR/uikit_elf.o
 fi
 $KCC $CFLAGS -c init/man_pages.c -o $OBJDIR/man_pages.o
 if [ "$NEED_RECOVERY" = 1 ]; then
@@ -863,6 +891,7 @@ if [ "$NEED_GRAPHICS" = 1 ]; then
     $OBJDIR/fm_elf.o \
     $OBJDIR/sprach_stack_elf.o \
     $OBJDIR/pcc_elf.o \
+    $OBJDIR/uikit_elf.o \
     $OBJDIR/heaptest_elf.o"
 fi
 if [ "$NEED_USER" = 1 ]; then

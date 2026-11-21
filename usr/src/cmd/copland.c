@@ -228,7 +228,15 @@ static void copland_handle_commands(struct copland_shm *shm)
                 s->w = c.args[2];
                 s->h = c.args[3];
                 s->color = (uint32_t)c.args[4];
-                s->flags = (uint32_t)c.args[5] | COPLAND_SURF_VISIBLE;
+                /* Honor the caller's flags verbatim.  This used to OR in
+                 * COPLAND_SURF_VISIBLE unconditionally, which silently
+                 * turned every "create hidden" request into a visible
+                 * one: sprach's clock popover is created with flags=0 and
+                 * painted only when opened, so it showed up as a
+                 * permanent 168x66 black rectangle on the desktop.
+                 * Every client that wants a visible surface already
+                 * passes COPLAND_SURF_VISIBLE explicitly. */
+                s->flags = (uint32_t)c.args[5];
                 s->buffer_ptr = 0;
                 shm->surface_count++;
                 ser_puts("[COPLAND] created surface id=");

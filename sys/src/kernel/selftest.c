@@ -91,6 +91,38 @@ void m4k_selftest_run(void)
         }
     }
 
+    /* Dirent/name consistency: readdir takes an entry's NAME from the
+     * inode block, but open() resolves it from hash(name) in the
+     * DIR_ENTRY key.  The two can silently disagree — the entry still
+     * shows up in `ls`, yet every exec of that path fails.  Walk /bin
+     * and require that each listed name resolves back to the same inode
+     * under the same parent. */
+    {
+        static struct mkrn_vfs_dirent de[40];
+        extern uint64_t root_yafs_tree;
+        uint64_t rt = root_yafs_tree;
+        uint64_t bin = mkrn_yafs_lookup_path(rt, "/bin");
+        int n = (bin == 0) ? -1 : mkrn_yafs_readdir(rt, bin, de, 40);
+
+        if (n <= 0) {
+            st_bad("dirent-dir", "cannot enumerate /bin");
+        } else {
+            int bad = 0;
+            for (int i = 0; i < n; i++) {
+                uint64_t got = 0;
+                int r = mkrn_yafs_lookup_name(rt, bin, de[i].name, &got);
+                if (r != 0 || got != de[i].inode) {
+                    if (bad++ == 0) {
+                        st_bad("dirent-name", de[i].name);
+                    }
+                }
+            }
+            if (bad == 0) {
+                st_ok("dirent-name");
+            }
+        }
+    }
+
     mkrn_process_t *p = mkrn_process_get_current();
     if (!p) {
         st_bad("current-process", "no current PCB");

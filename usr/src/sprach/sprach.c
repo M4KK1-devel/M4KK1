@@ -1242,6 +1242,136 @@ int sprach_taskbar_dirty(struct sprach_ctx *ctx)
 
 /* ── Top Menubar (Mac OS style) ── */
 
+/* ── Menubar dropdowns ────────────────────────────────────────────
+ *
+ * "File Edit View Window Help" used to be painted text with no
+ * hit-test whatsoever: five words that looked interactive and did
+ * nothing.  Three of them are gone (there is no document model to put
+ * behind File/Edit/View yet) and the remaining three are real menus
+ * over state this WM actually owns: window actions, virtual desktops,
+ * and help/about.
+ *
+ * All three share one surface.  Opening a different menu moves and
+ * resizes it instead of allocating a second slot -- COPLAND_MAX_SURFACES
+ * is small and the clock popup, launchpad, context menu, app panel and
+ * app menu already compete for slots. */
+#define MBMENU_W         184
+#define MBMENU_ITEM_H     22
+#define MBMENU_PAD         4
+#define MBMENU_MAX_ITEMS   6
+static uint32_t mbmenu_buf[MBMENU_W *
+                           (MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS)];
+
+static const char *mb_titles[SPRACH_MBMENU_COUNT] = {
+    "Window", "Desktop", "Help"
+};
+
+static const char *mb_win_items[3] = {
+    "Minimize", "Zoom", "Close"
+};
+
+static const char *mb_desk_items[SPRACH_DESKTOPS + 1] = {
+    "Desktop 1", "Desktop 2", "Desktop 3", "Desktop 4", "Show Desktop"
+};
+
+static const char *mb_help_items[2] = {
+    "Shortcuts", "About This PC"
+};
+
+static int sprach_mb_count(int idx)
+{
+    if (idx == 1)
+        return 3;
+    if (idx == 2)
+        return SPRACH_DESKTOPS + 1;
+    if (idx == 3)
+        return 2;
+    return 0;
+}
+
+static const char *sprach_mb_item(int idx, int mi)
+{
+    if (idx == 1)
+        return (mi >= 0 && mi < 3) ? mb_win_items[mi] : 0;
+    if (idx == 2)
+        return (mi >= 0 && mi < SPRACH_DESKTOPS + 1) ? mb_desk_items[mi] : 0;
+    if (idx == 3)
+        return (mi >= 0 && mi < 2) ? mb_help_items[mi] : 0;
+    return 0;
+}
+
+/* Title x, computed with the same arithmetic as the paint loop so the
+ * hit box and the glyphs can never drift apart. */
+static int sprach_mb_title_x(int idx)
+{
+    int mx = 24 + 5 * 7 + 12;
+    int i;
+
+    for (i = 0; i < idx; i++) {
+        int w = 0;
+        while (mb_titles[i][w])
+            w++;
+        mx += w * 6 + 14;
+    }
+    return mx;
+}
+
+static int sprach_mb_title_w(int idx)
+{
+    int w = 0;
+
+    while (mb_titles[idx][w])
+        w++;
+    return w * 6;
+}
+
+static void sprach_mbmenu_close(struct sprach_ctx *ctx);
+static void sprach_mbmenu_open_at(struct sprach_ctx *ctx, int idx);
+
+/* Paint the open dropdown into mbmenu_buf and publish it. */
+static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
+{
+    int n = ctx->mbmenu_n;
+    int h;
+    int i;
+
+    if (ctx->mbmenu_slot < 0 || ctx->mbmenu_open < 1)
+        return;
+
+    h = MBMENU_PAD * 2 + n * MBMENU_ITEM_H;
+    sp_fill(mbmenu_buf, MBMENU_W * (MBMENU_PAD * 2 +
+             MBMENU_ITEM_H * MBMENU_MAX_ITEMS), 0x00F4F4F4);
+    sp_rect(mbmenu_buf, MBMENU_W,
+            MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
+            0, 0, MBMENU_W, h, 0x00B0B0B0);
+
+    for (i = 0; i < n; i++) {
+        int iy = MBMENU_PAD + i * MBMENU_ITEM_H;
+        int sel = (i == ctx->mbmenu_hover);
+
+        if (sel)
+            sp_rect(mbmenu_buf, MBMENU_W,
+                    MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
+                    3, iy, MBMENU_W - 6, MBMENU_ITEM_H - 2,
+                    0x000A84FF);
+        sp_draw_str(mbmenu_buf, MBMENU_W,
+                    MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
+                    12, iy + 7, sprach_mb_item(ctx->mbmenu_open, i),
+                    sel ? 0x00FFFFFF : 0x00202020);
+    }
+
+    {
+        struct copland_surface *s = &ctx->shm->surfaces[ctx->mbmenu_slot];
+        s->x = ctx->mbmenu_x;
+        s->y = MENUBAR_H;
+        s->w = MBMENU_W;
+        s->h = h;
+        s->flags |= COPLAND_SURF_VISIBLE;
+        sprach_raise_surface(ctx, ctx->mbmenu_slot);
+    }
+    ctx->shm->dirty = 1;
+}
+
 int sprach_create_menubar(struct sprach_ctx *ctx)
 {
     ctx->menubar_slot = -1;
@@ -1293,20 +1423,19 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
     sp_draw_str_bold(menubar_buf, SCREEN_W, MENUBAR_H, 24, ty,
                      "M4KK1", MAC_BAR_TEXT);
 
-    {
-        static const char *mtitle[5] = {
-            "File", "Edit", "View", "Window", "Help"
-        };
-        int mx = 24 + 5 * 7 + 12;
-        for (i = 0; i < 5; i++) {
-            const char *p = mtitle[i];
-            int w = 0;
-            while (p[w])
-                w++;
-            sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, mx, ty, p,
-                        MAC_BAR_TEXT);
-            mx += w * 6 + 14;
-        }
+    /* Three real menus (Window / Desktop / Help).  The open one gets a
+     * filled plate, so the menubar itself shows which dropdown is
+     * down -- the only affordance a 24px bar can offer. */
+    for (i = 0; i < SPRACH_MBMENU_COUNT; i++) {
+        int mx = sprach_mb_title_x(i);
+        int open = (ctx->mbmenu_open == i + 1);
+
+        if (open)
+            mac_fill_round(menubar_buf, SCREEN_W, MENUBAR_H,
+                           mx - 6, 3, sprach_mb_title_w(i) + 12,
+                           MENUBAR_H - 8, 5, MAC_ACCENT);
+        sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, mx, ty, mb_titles[i],
+                    open ? 0x00FFFFFF : MAC_BAR_TEXT);
     }
 
     {
@@ -1826,6 +1955,7 @@ static const char *app_menu_items[APP_MENU_ITEMS] = {
 #define APP_PANEL_H  180
 #define APP_PANEL_ABOUT 0
 #define APP_PANEL_PREFS 1
+#define APP_PANEL_SHORTCUTS 2
 static uint32_t app_panel_buf[APP_PANEL_W * APP_PANEL_H];
 
 int sprach_create_app_menu(struct sprach_ctx *ctx)
@@ -1873,7 +2003,29 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
             }
         }
     }
-    if (ctx->menu_slot < 0 || ctx->panel_slot < 0)
+    /* Menubar dropdown surface: hidden until a menu opens. */
+    if (ctx->mbmenu_slot < 0) {
+        for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+            if (!ctx->shm->surfaces[i].in_use) {
+                struct copland_surface *s =
+                    &ctx->shm->surfaces[i];
+                s->x = 0;
+                s->y = MENUBAR_H;
+                s->w = MBMENU_W;
+                s->h = MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS;
+                s->color = 0x00F4F4F4;
+                s->flags = 0 /* hidden until opened */;
+                s->dmg_w = 0;
+                s->buffer_ptr =
+                    (uint32_t)(uintptr_t)mbmenu_buf;
+                s->in_use = 1;
+                ctx->mbmenu_slot = i;
+                break;
+            }
+        }
+    }
+    if (ctx->menu_slot < 0 || ctx->panel_slot < 0 ||
+        ctx->mbmenu_slot < 0)
         return -1;
     return 0;
 }
@@ -1954,6 +2106,33 @@ static void sprach_draw_app_panel(struct sprach_ctx *ctx)
                     "M4KK1 4P1 Desktop", SPRACH_COL_MENUBAR_DIM);
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 104,
                     "Sprach WM / Copland", SPRACH_COL_MENUBAR_DIM);
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 164,
+                    "click outside to close", SPRACH_COL_MENUBAR_DIM);
+    } else if (ctx->panel_mode == APP_PANEL_SHORTCUTS) {
+        /* Help > Shortcuts: the WM owns the chord table, so it is the
+         * only component that can document it truthfully.  Before this
+         * the shortcuts existed only in the serial log. */
+        static const char *sc_keys[7] = {
+            "Alt+Tab", "Super+D", "Super+E", "Ctrl+Alt+T",
+            "Alt+Shift+1-4", "Esc", "Double-click"
+        };
+        static const char *sc_desc[7] = {
+            "switch window", "show desktop", "file manager",
+            "new terminal", "switch desktop", "close menu",
+            "titlebar = zoom"
+        };
+        int r;
+
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 8,
+                    "Keyboard Shortcuts", SPRACH_COL_MENUBAR_FG);
+        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 8, 24,
+                APP_PANEL_W - 16, 1, SPRACH_COL_BORDER);
+        for (r = 0; r < 7; r++) {
+            sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10,
+                        32 + r * 16, sc_keys[r], SPRACH_COL_MENUBAR_FG);
+            sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 118,
+                        32 + r * 16, sc_desc[r], SPRACH_COL_MENUBAR_DIM);
+        }
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 164,
                     "click outside to close", SPRACH_COL_MENUBAR_DIM);
     } else {
@@ -4330,6 +4509,8 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
                              : ctx->panel_slot;
         ctx->wmenu_slot = (ctx->wmenu_slot == top) ? slot
                              : ctx->wmenu_slot;
+        ctx->mbmenu_slot = (ctx->mbmenu_slot == top) ? slot
+                              : ctx->mbmenu_slot;
         if (slot < 32)
             focus_seen_mask |= (1u << slot);   /* client relocated */
     }
@@ -4345,6 +4526,11 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
     ctx->lp_slot = (ctx->lp_slot == slot) ? f : ctx->lp_slot;
     ctx->panel_slot = (ctx->panel_slot == slot) ? f : ctx->panel_slot;
     ctx->wmenu_slot = (ctx->wmenu_slot == slot) ? f : ctx->wmenu_slot;
+    /* The menubar dropdown is a chrome surface too.  Without this the
+     * first raise moved its pixels to a new slot while mbmenu_slot kept
+     * pointing at the old one, so closing the menu cleared the flags of
+     * an unrelated surface and the dropdown stayed on screen. */
+    ctx->mbmenu_slot = (ctx->mbmenu_slot == slot) ? f : ctx->mbmenu_slot;
     if (f < 32)
         focus_seen_mask |= (1u << f);
 }
@@ -4888,6 +5074,7 @@ int sprach_slot_is_ours(struct sprach_ctx *ctx, int i)
         i == desk_slot || i == ctx->clock_slot ||
         i == ctx->menu_slot || i == ctx->lp_slot ||
         i == ctx->panel_slot || i == ctx->wmenu_slot ||
+        i == ctx->mbmenu_slot ||
         i == ctx->term_slot)
         return 1;
     for (int j = 0; j < SPRACH_WINDOW_COUNT; j++)
@@ -5166,6 +5353,96 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
     }
 }
 
+/* ── Menubar dropdown: open / close / activate ─────────────────────
+ *
+ * The dropdown is a single shared surface that moves to the clicked
+ * title.  Item actions deliberately reuse the same helpers the mouse
+ * paths use (sprach_win_minimize, sprach_win_toggle_max,
+ * sprach_switch_desktop, ...), so a menu item and the equivalent
+ * gesture can never diverge in behaviour. */
+static void sprach_mbmenu_close(struct sprach_ctx *ctx)
+{
+    if (ctx->mbmenu_open == 0)
+        return;
+    ctx->mbmenu_open = 0;
+    ctx->mbmenu_hover = -1;
+    if (ctx->mbmenu_slot >= 0)
+        ctx->shm->surfaces[ctx->mbmenu_slot].flags &=
+            ~COPLAND_SURF_VISIBLE;
+    sprach_draw_menubar(ctx);
+    ctx->shm->dirty = 1;
+}
+
+static void sprach_mbmenu_open_at(struct sprach_ctx *ctx, int idx)
+{
+    if (idx < 1 || idx > SPRACH_MBMENU_COUNT)
+        return;
+    if (ctx->mbmenu_open == idx) {
+        sprach_mbmenu_close(ctx);
+        return;
+    }
+    ctx->mbmenu_open = idx;
+    ctx->mbmenu_n = sprach_mb_count(idx);
+    ctx->mbmenu_x = sprach_mb_title_x(idx - 1) - 6;
+    ctx->mbmenu_hover = -1;
+    if (ctx->mbmenu_x + MBMENU_W > SCREEN_W)
+        ctx->mbmenu_x = SCREEN_W - MBMENU_W;
+    if (ctx->mbmenu_x < 0)
+        ctx->mbmenu_x = 0;
+
+    ctx->shm->surfaces[ctx->mbmenu_slot].x = ctx->mbmenu_x;
+    ctx->shm->surfaces[ctx->mbmenu_slot].y = MENUBAR_H;
+    sprach_draw_mbmenu(ctx);
+    sprach_draw_menubar(ctx);
+    ser_puts("[SPRACH] menubar menu open: ");
+    ser_puts(mb_titles[idx - 1]);
+    ser_puts("\n");
+}
+
+static void sprach_mbmenu_activate(struct sprach_ctx *ctx, int mi)
+{
+    int which = ctx->mbmenu_open;
+    int idx = (ctx->active >= 0) ? ctx->active : -1;
+
+    sprach_mbmenu_close(ctx);
+
+    if (which == 1) {                    /* Window */
+        if (idx >= 0) {
+            if (mi == 0)
+                sprach_win_minimize(ctx, idx);
+            else if (mi == 1)
+                sprach_win_toggle_max(ctx, idx);
+            else if (mi == 2)
+                sprach_win_close(ctx, idx);
+        } else if (ctx->term_slot >= 0) {
+            if (mi == 0)
+                sprach_term_minimize(ctx);
+            else if (mi == 1)
+                sprach_term_toggle_max(ctx);
+            else if (mi == 2)
+                sprach_term_close(ctx);
+        }
+        ser_puts("[SPRACH] Window menu item ");
+        print_u32((uint32_t)mi);
+        ser_puts("\n");
+        return;
+    }
+    if (which == 2) {                    /* Desktop */
+        if (mi >= 0 && mi < SPRACH_DESKTOPS)
+            sprach_switch_desktop(ctx, mi);
+        else if (mi == SPRACH_DESKTOPS)
+            sprach_show_desktop(ctx);
+        return;
+    }
+    if (which == 3) {                    /* Help */
+        if (mi == 0)
+            sprach_app_panel_toggle(ctx, 1, APP_PANEL_SHORTCUTS);
+        else if (mi == 1)
+            sprach_app_panel_toggle(ctx, 1, APP_PANEL_ABOUT);
+        return;
+    }
+}
+
 /* Super+E: launch /bin/fm (or focus it via Alt+Tab-style raise if
  * its mailbox is already registered). */
 static void sprach_launch_fm(struct sprach_ctx *ctx)
@@ -5233,6 +5510,7 @@ static const struct sprach_ga_ref ga_apps[] = {
                                            * kept out of ctx->wins[] so the
                                            * generic width dispatch above
                                            * reaches this entry) */
+    { 428, 0x006E0000u, 0x554B4954u },   /* uikit-demo "UKIT" */
 };
 
 static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
@@ -5281,6 +5559,20 @@ static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
     }
     return 0;
 }
+/* Window-control hit test with a hit box larger than the painted dot.
+ *
+ * The three traffic lights are painted at CTRL_SIZE (10px) but the
+ * click target is CTRL_HIT (14px), centred on the same point.  Before
+ * this, the 10x10 target was the single hardest thing to click in the
+ * whole UI: the software pointer had to land inside a 100px square.
+ * Buttons are 14px apart, so the grown boxes tile exactly. */
+static int sprach_ctrl_hit(int lx, int ly, int bx)
+{
+    return lx >= bx - CTRL_HIT_PAD && lx < bx + CTRL_SIZE + CTRL_HIT_PAD &&
+           ly >= CTRL_Y - CTRL_HIT_PAD &&
+           ly < CTRL_Y + CTRL_SIZE + CTRL_HIT_PAD;
+}
+
 void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
                                   int sw, int sh, int lx, int ly)
 {
@@ -5288,22 +5580,19 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
         return;
 
     /* Close: tear down the surface and kill the terminal process */
-    if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-        lx >= CTRL_CLOSE_X && lx < CTRL_CLOSE_X + CTRL_SIZE) {
+    if (sprach_ctrl_hit(lx, ly, CTRL_CLOSE_X)) {
         sprach_term_close(ctx);
         return;
     }
 
     /* Minimize: hide the surface, keep the taskbar button */
-    if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-        lx >= CTRL_MIN_X && lx < CTRL_MIN_X + CTRL_SIZE) {
+    if (sprach_ctrl_hit(lx, ly, CTRL_MIN_X)) {
         sprach_term_minimize(ctx);
         return;
     }
 
     /* Maximize / restore: span the whole work area */
-    if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-        lx >= CTRL_MAX_X && lx < CTRL_MAX_X + CTRL_SIZE) {
+    if (sprach_ctrl_hit(lx, ly, CTRL_MAX_X)) {
         sprach_term_toggle_max(ctx);
         return;
     }
@@ -5331,6 +5620,20 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
 static void sprach_handle_click(struct sprach_ctx *ctx)
 {
     int hit = 0;
+
+    /* Click-outside-to-dismiss for the menubar dropdown.  Doing this
+     * first keeps every other hit-test unaffected: a click inside the
+     * dropdown falls through to the item handler below, anything else
+     * closes the menu and then behaves normally. */
+    if (ctx->mbmenu_open && ctx->mbmenu_slot >= 0) {
+        int inside = ctx->mouse_x >= ctx->mbmenu_x &&
+                     ctx->mouse_x < ctx->mbmenu_x + MBMENU_W &&
+                     ctx->mouse_y >= MENUBAR_H &&
+                     ctx->mouse_y < MENUBAR_H + MBMENU_PAD * 2 +
+                                     ctx->mbmenu_n * MBMENU_ITEM_H;
+        if (!inside)
+            sprach_mbmenu_close(ctx);
+    }
 
             /* ── Menubar hit-test: clock area toggles the clock popup ── */
             if (ctx->mouse_y < MENUBAR_H) {
@@ -5410,6 +5713,34 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     sprach_app_menu_toggle(ctx, !ctx->menu_open);
                     hit = 1;
                 }
+
+                /* Window / Desktop / Help titles. */
+                if (!hit) {
+                    int m;
+                    for (m = 0; m < SPRACH_MBMENU_COUNT; m++) {
+                        int tx = sprach_mb_title_x(m);
+                        if (ctx->mouse_x >= tx - 6 &&
+                            ctx->mouse_x < tx + sprach_mb_title_w(m) + 6) {
+                            sprach_mbmenu_open_at(ctx, m + 1);
+                            hit = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            /* Menubar dropdown items (below the bar). */
+            if (!hit && ctx->mbmenu_open && ctx->mbmenu_slot >= 0 &&
+                ctx->mouse_x >= ctx->mbmenu_x &&
+                ctx->mouse_x < ctx->mbmenu_x + MBMENU_W &&
+                ctx->mouse_y >= MENUBAR_H &&
+                ctx->mouse_y < MENUBAR_H + MBMENU_PAD * 2 +
+                                ctx->mbmenu_n * MBMENU_ITEM_H) {
+                int mi = (ctx->mouse_y - MENUBAR_H - MBMENU_PAD) /
+                         MBMENU_ITEM_H;
+                if (mi >= 0 && mi < ctx->mbmenu_n)
+                    sprach_mbmenu_activate(ctx, mi);
+                hit = 1;
             }
 
             /* Clock popup BODY hit-test (below the menubar — outside
@@ -5657,22 +5988,19 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         int ly = ctx->mouse_y - w->y;
 
                         /* Close */
-                        if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-                            lx >= CTRL_CLOSE_X && lx < CTRL_CLOSE_X + CTRL_SIZE) {
+                        if (sprach_ctrl_hit(lx, ly, CTRL_CLOSE_X)) {
                             sprach_win_close(ctx, i);
                             hit = 1;
                             break;
                         }
                         /* Minimize */
-                        if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-                            lx >= CTRL_MIN_X && lx < CTRL_MIN_X + CTRL_SIZE) {
+                        if (sprach_ctrl_hit(lx, ly, CTRL_MIN_X)) {
                             sprach_win_minimize(ctx, i);
                             hit = 1;
                             break;
                         }
                         /* Maximize / Restore */
-                        if (ly >= CTRL_Y && ly < CTRL_Y + CTRL_SIZE &&
-                            lx >= CTRL_MAX_X && lx < CTRL_MAX_X + CTRL_SIZE) {
+                        if (sprach_ctrl_hit(lx, ly, CTRL_MAX_X)) {
                             sprach_win_toggle_max(ctx, i);
                             hit = 1;
                             break;
@@ -5915,6 +6243,11 @@ void _start(void)
     ctx.vol_level = 70;
     ctx.menu_open = 0;
     ctx.menu_slot = -1;
+    ctx.mbmenu_open = 0;
+    ctx.mbmenu_slot = -1;
+    ctx.mbmenu_x = 0;
+    ctx.mbmenu_n = 0;
+    ctx.mbmenu_hover = -1;
     ctx.panel_open = 0;
     ctx.panel_slot = -1;
     ctx.panel_mode = 0;
@@ -5925,6 +6258,18 @@ void _start(void)
     ctx.sd_hid_mask = 0;
     ctx.sd_surf_mask = 0;
     ctx.fm_pid = -1;
+    /* The window slots start closed.  sprach_create_window() is the
+     * only writer of wins[i].slot, and the stacking mode no longer
+     * creates demo windows at boot, so without this the dock painted
+     * whatever happened to be on the stack as "three running windows"
+     * and Alt+Tab could focus a slot that owned no surface. */
+    for (int wi = 0; wi < SPRACH_WINDOW_COUNT; wi++) {
+        ctx.wins[wi].slot = -1;
+        ctx.wins[wi].hidden = 0;
+        ctx.wins[wi].desktop = 0;
+        ctx.wins[wi].maximized = 0;
+        ctx.wins[wi].title_str = 0;
+    }
     ctx.dock_hover = -1;
     ctx.dock_hover_painted = -2;
     ctx.rmenu_mode = 0;
@@ -6005,9 +6350,15 @@ void _start(void)
         ser_puts("[SPRACH] warning: launchpad creation failed\n");
 
     /* Initial full draw + composite */
-    ser_puts("[SPRACH] painting initial scene (");
-    print_u32(SPRACH_WINDOW_COUNT);
-    ser_puts(" windows)\n");
+    {
+        int live = 0;
+        for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
+            if (ctx.wins[i].slot >= 0 && !ctx.wins[i].hidden)
+                live++;
+        ser_puts("[SPRACH] painting initial scene (");
+        print_u32((uint32_t)live);
+        ser_puts(" windows)\n");
+    }
     for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
         if (ctx.wins[i].slot >= 0 && !ctx.wins[i].hidden)
             sprach_paint_window(&ctx, &ctx.wins[i]);
@@ -6307,6 +6658,8 @@ void _start(void)
             if (ev.ascii_char == 0x1B) {
                 if (ctx.lp_open)
                     sprach_launchpad_toggle(&ctx, 0);
+                else if (ctx.mbmenu_open)
+                    sprach_mbmenu_close(&ctx);
                 else if (ctx.menu_open)
                     sprach_app_menu_toggle(&ctx, 0);
                 else if (ctx.rmenu_mode == 4) {
