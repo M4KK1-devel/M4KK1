@@ -100,8 +100,8 @@ void _start(void)
 
     int need_render = 1;
     for (;;) {
-        if (!(shm->surfaces[slot].flags & COPLAND_SURF_VISIBLE))
-            m4k_exit(0);
+        if (!copland_client_alive(shm, &slot, (uint32_t)(uintptr_t)al_buf))
+            m4k_exit(0);   /* WM closed us */
 
         while (al_mb->read_idx != al_mb->write_idx) {
             unsigned char ch = al_mb->buf[al_mb->read_idx];

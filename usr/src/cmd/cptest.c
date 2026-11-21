@@ -90,7 +90,24 @@ static int wait_event(uint32_t obj, uint32_t op, int spins)
 void _start(void)
 {
     uint32_t eo, ep, ea;
-    uint32_t id_registry, id_comp, id_shm, id_pool, id_buf, id_surf;
+    uint32_t id_registry, id_comp, id_shm, id_pool, id_buf;
+    /* 0 until the surface exists: every failure path below has to be
+     * able to release it, including the ones that run before it is
+     * created. */
+    uint32_t id_surf = 0;
+
+/* Give the surface back before exiting.  A failed handshake used to
+ * call m4k_exit() with the 128x128 surface still attached, and the
+ * compositor kept drawing it as an opaque black square over the menu
+ * bar for the rest of the session. */
+#define CP_RELEASE() do { \
+    if (id_surf) { \
+        req_begin(id_surf, CP_SURFACE_DESTROY); \
+        send_req(id_surf, CP_SURFACE_DESTROY); \
+        m4k_yield(); \
+        id_surf = 0; \
+    } \
+} while (0)
     uint32_t id_cb;
     int i;
     struct m4k_framebuffer_info fb;
@@ -116,6 +133,7 @@ void _start(void)
         ser_puts("[CPTEST] FAIL: conn table full/missing\n");
         if (fb_pixels)
             fb_pixels[(BEACON_Y0 + 1) * fb.width + BEACON_X] = 0xFFFF0000u;
+        CP_RELEASE();
         m4k_exit(1);
     }
     if (fb_pixels)
@@ -129,6 +147,7 @@ void _start(void)
     send_req(CP_ID_DISPLAY, CP_DISPLAY_GET_REGISTRY);
     if (!wait_event(id_registry, CP_REGISTRY_GLOBAL, 4000)) {
         ser_puts("[CPTEST] FAIL: no registry.global\n");
+        CP_RELEASE();
         m4k_exit(1);
     }
     ser_puts("[CPTEST] PASS: registry.global received\n");
@@ -151,6 +170,7 @@ void _start(void)
     send_req(2, CP_REGISTRY_BIND);
     if (!wait_event(id_shm, CP_SHM_FORMAT, 4000)) {
         ser_puts("[CPTEST] FAIL: no shm.format\n");
+        CP_RELEASE();
         m4k_exit(1);
     }
     ser_puts("[CPTEST] PASS: shm bound + format event\n");
@@ -199,6 +219,7 @@ void _start(void)
     send_req(id_surf, CP_SURFACE_COMMIT);
     if (!wait_event(id_surf, CP_SURFACE_ENTER, 8000)) {
         ser_puts("[CPTEST] FAIL: no surface.enter\n");
+        CP_RELEASE();
         m4k_exit(1);
     }
     ser_puts("[CPTEST] PASS: surface mapped (enter event)\n");
@@ -208,6 +229,7 @@ void _start(void)
     /* 5. frame callback round */
     if (!wait_event(id_cb, CP_CALLBACK_DONE, 8000)) {
         ser_puts("[CPTEST] FAIL: no frame callback\n");
+        CP_RELEASE();
         m4k_exit(1);
     }
     ser_puts("[CPTEST] PASS: frame callback done\n");
@@ -230,6 +252,7 @@ void _start(void)
     send_req(id_surf, CP_SURFACE_COMMIT);
     if (!wait_event(id_cb, CP_CALLBACK_DONE, 8000)) {
         ser_puts("[CPTEST] FAIL: no 2nd frame callback\n");
+        CP_RELEASE();
         m4k_exit(1);
     }
     ser_puts("[CPTEST] ALL PASS - protocol stack verified\n");
@@ -244,7 +267,7 @@ void _start(void)
 {
     int guard = 0;
     int rounds = 0;
-    for (; rounds < 40 * 20; rounds++) {
+    for (; rounds < 2 * 20; rounds++) {
         if (fb_pixels) {
             fb_pixels[(BEACON_Y0 + 0) * fb.width + BEACON_X] =
                 0xFF00FF00u;
@@ -273,10 +296,7 @@ void _start(void)
         }
         m4k_yield();
     }
-    /* tear down: destroy the surface so later apps own the top */
-    req_begin(id_surf, CP_SURFACE_DESTROY);
-    send_req(id_surf, CP_SURFACE_DESTROY);
-    m4k_yield();
+    CP_RELEASE();
     m4k_exit(0);
 }
 }

@@ -160,10 +160,22 @@ static uint32_t rtc[8];
 
 static void rtc_read(void)
 {
-    if (musr_sc_rtcread(rtc) != 1) {
-        rtc[0] = rtc[1] = rtc[2] = 0;
-        rtc[3] = 4; rtc[4] = 9; rtc[5] = 2026;
+    uint32_t raw[8];
+    /* RTCREAD fills {year, month, day, hour, minute, second} and
+     * returns 0 on success.  The old test (!= 1) treated SUCCESS as
+     * failure and clobbered the fields with a hard-coded date, so
+     * the Time pane always showed 4/9/2026.  Keep this file's own
+     * {sec,min,hour,day,month,year} layout for the editors below. */
+    if (musr_sc_rtcread(raw) != 0) {
+        raw[0] = 2026; raw[1] = 9; raw[2] = 4;
+        raw[3] = raw[4] = raw[5] = 0;
     }
+    rtc[0] = raw[5];   /* second */
+    rtc[1] = raw[4];   /* minute */
+    rtc[2] = raw[3];   /* hour   */
+    rtc[3] = raw[2];   /* day    */
+    rtc[4] = raw[1];   /* month  */
+    rtc[5] = raw[0];   /* year   */
 }
 
 /* ── render ── */
@@ -217,9 +229,16 @@ static void render(void)
                      + db * yy / sh) & 0xFF);
                 ga_rect(&app, sx, sy + yy, sw, 1, c);
             }
-            if (i == wp_theme)
-                ga_rect(&app, sx - 2, sy - 2, sw + 4, sh + 4,
-                        0x00FFFFFF);
+            /* Selected theme marker: an accent ring drawn AROUND the
+             * swatch.  The old marker was a white filled rect behind
+             * the swatch, which is invisible on the white theme and
+             * was overpainted by the gradient on the others. */
+            if (i == wp_theme) {
+                ga_rect(&app, sx - 3, sy - 3, sw + 6, 3, 0x003060C0);
+                ga_rect(&app, sx - 3, sy + sh, sw + 6, 3, 0x003060C0);
+                ga_rect(&app, sx - 3, sy - 3, 3, sh + 6, 0x003060C0);
+                ga_rect(&app, sx + sw, sy - 3, 3, sh + 6, 0x003060C0);
+            }
             char n[2] = { (char)('0' + i), 0 };
             ga_str(&app, sx + sw / 2 - 3, sy + sh + 4, n,
                    0x00202020);

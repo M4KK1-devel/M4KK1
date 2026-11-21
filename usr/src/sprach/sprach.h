@@ -153,6 +153,39 @@ struct sprach_anim {
     int      to_x, to_y;
 };
 
+/* ── Client window registry ──
+ *
+ * The WM used to model only its own `wins[]` array, and those three
+ * demo windows were deleted (a daily driver must start empty).  Every
+ * real window is a foreign Copland surface owned by another process,
+ * so the desktop shell could not enumerate, switch to, minimise or
+ * restore any of them: Alt+Tab cycled an empty list and the dock only
+ * ever showed the terminal.
+ *
+ * The registry below is reconciled against the compositor every frame.
+ * It gives every foreign surface the four things a window needs --
+ * identity (which app), a virtual desktop, a minimised flag and
+ * pre-maximise geometry -- without requiring client cooperation.
+ * Identity comes from the surface width via `sp_catalog[]` until the
+ * v2 protocol handshake lands; the rest of the WM no longer depends
+ * on the width table at all.
+ */
+#define SPRACH_CLIENT_MAX 16
+
+struct sprach_client {
+    int slot;           /* compositor slot, -1 = free entry */
+    uint32_t buf;       /* client pixel buffer — stable identity.
+                         * Slots are NOT: raise-to-front migrates a
+                         * surface to a new slot, so c->slot can point
+                         * at somebody else's window a frame later. */
+    int desktop;        /* virtual desktop index */
+    int hidden;         /* minimised by the WM (surface dropped) */
+    int maximized;      /* stretched over the work area */
+    int nx, ny, nw, nh; /* geometry to restore on un-maximise */
+    const char *title;  /* dock/tooltip/Alt+Tab label */
+    int app;            /* sp_catalog[] index, -1 = unknown app */
+};
+
 struct sprach_ctx {
     struct copland_shm *shm;
     struct sprach_window wins[SPRACH_WINDOW_COUNT];
@@ -311,6 +344,13 @@ struct sprach_ctx {
     int term_drag;
     int term_drag_dx, term_drag_dy;
 
+    /* Client-surface drag: the terminal has its own pair of fields
+     * above (it predates the registry), every other foreign window
+     * drags through these.  client_drag_slot is a compositor slot and
+     * moves with the surface when sprach_raise_surface() relocates it. */
+    int client_drag_slot;
+    int client_drag_dx, client_drag_dy;
+
     /* Motion interpolation (window show/hide glide).  A small pool so
      * a second minimize/restore does not cancel the first and
      * teleport it; each entry glides one surface.  `win` is a window
@@ -323,12 +363,66 @@ struct sprach_ctx {
      * at the Dock, so this is the only record of the real position. */
     int term_home_x, term_home_y;
     int term_home_valid;
+
+    /* ── Client window registry (see struct sprach_client) ──
+     * Reconciled against the compositor once per frame by
+     * sprach_clients_sync().  clients_n is a high-water counter used
+     * only to size the state hash, not an index. */
+    struct sprach_client clients[SPRACH_CLIENT_MAX];
+    uint32_t clients_state;   /* hash of (slot,hidden,desktop) for repaint */
+
+    /* Alt+Tab overlay: 1 while the switcher plate is on screen.
+     * alt_sel is the highlighted entry of the current cycle, alt_n the
+     * entry count captured when the chord fired (the list is frozen so
+     * the highlight cannot jump under the user's eyes). */
+    int alt_open;
+    int alt_sel;
+    int alt_n;
+    int alt_slot[SPRACH_CLIENT_MAX + 1];   /* -1 = the terminal */
+    uint32_t alt_tick;        /* tick of the last chord press */
+    uint32_t alt_commit_tick; /* deferred focus commit (key release) */
+    int sw_slot;              /* Alt+Tab switcher surface (-1 = uninit) */
 };
+
+/* ── Application catalog ──
+ *
+ * One table drives three things that used to be maintained separately
+ * and drift apart:
+ *   1. keyboard routing — the width identifies the app's surface and
+ *      addr/magic locate its key mailbox;
+ *   2. dock launchers — name/path/icon paint and spawn the entry;
+ *   3. window titles — a foreign surface is labelled by its entry.
+ *
+ * `w` is the surface width the app requests at creation.  Widths must
+ * be unique across the table (sprach keys discovery off them); the
+ * build-time check in sprach_ga_check() asserts it at boot.
+ * `docked` marks the entries that get a permanent dock icon. */
+struct sprach_appdef {
+    const char *name;
+    const char *path;
+    int         w;
+    uint32_t    addr;    /* key mailbox address, 0 = none (no keys) */
+    uint32_t    magic;   /* mailbox magic; 0 = do not check */
+    int         icon;    /* SP_ICON_* */
+    int         docked;  /* 1 = pinned launcher in the dock */
+};
+
+#define SP_ICON_TERM   1
+#define SP_ICON_FOLDER 2
+#define SP_ICON_DOC    3
+#define SP_ICON_GEAR   4
+#define SP_ICON_CHART  5
+#define SP_ICON_CALC   6
+#define SP_ICON_CLOCK  7
+#define SP_ICON_LIST   8
+#define SP_ICON_INFO   9
+
+extern const struct sprach_appdef sp_catalog[];
+extern const int sp_catalog_n;
 
 /* Core services (sprach.c) */
 int sprach_create_window(struct sprach_ctx *ctx, int idx, int x, int y,
-                         uint32_t title, uint32_t body);
-void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w);
+                         uint32_t title, uint32_t body);void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w);
 void sprach_commit_layout(struct sprach_ctx *ctx);
 int sprach_create_taskbar(struct sprach_ctx *ctx);
 void sprach_draw_taskbar(struct sprach_ctx *ctx);
@@ -357,6 +451,18 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
 int sprach_taskbar_dirty(struct sprach_ctx *ctx);
 int sprach_dock_hit(struct sprach_ctx *ctx, int mx, int my);
 int sprach_dock_tip(struct sprach_ctx *ctx);
+
+/* Client window registry + Alt+Tab switcher + dock launchers */
+void sprach_clients_sync(struct sprach_ctx *ctx);
+struct sprach_client *sprach_client_by_slot(struct sprach_ctx *ctx, int slot);
+void sprach_client_minimize(struct sprach_ctx *ctx, struct sprach_client *c);
+void sprach_client_restore(struct sprach_ctx *ctx, struct sprach_client *c);
+void sprach_client_close(struct sprach_ctx *ctx, struct sprach_client *c);
+void sprach_alt_tab(struct sprach_ctx *ctx, int backward);
+void sprach_alt_tick(struct sprach_ctx *ctx);   /* hides an expired plate */
+void sprach_alt_close(struct sprach_ctx *ctx);
+int  sprach_create_switcher(struct sprach_ctx *ctx);
+void sprach_launch_app(struct sprach_ctx *ctx, int cat_idx);
 
 /* Mode interface (one mode file per binary) */
 void sprach_mode_init(struct sprach_ctx *ctx);

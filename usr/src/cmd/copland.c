@@ -449,7 +449,16 @@ static void copland_reap_dead_clients(void)
         int alive = 0;
         for (int k = 0; k < n; k++) {
             if (pi[k].pid == cl->conn_pid) {
-                alive = 1;
+                /* state 3 = M4K_ZOMBIE (the mapping lives in
+                 * process.c: state_tags -> 0..3).  A zombie has
+                 * already exited; it only still sits in the table
+                 * because its parent never called waitpid().  Counting
+                 * it as alive meant dead clients were never reaped, so
+                 * their surfaces stayed composited forever — that is
+                 * where the 128x128 black square the protocol smoke
+                 * client leaves at the screen origin came from. */
+                if (pi[k].state != 3)
+                    alive = 1;
                 break;
             }
         }
@@ -647,6 +656,8 @@ void _start(void)
 
     /* Bring up the Sprach window manager */
     uint32_t last_beat = 0;
+    /* see the warm-up comment in the server loop below */
+    uint32_t warm_t0 = musr_sc_uptime();
     int wm_pid = copland_spawn_wm(shm);
     /* Pin the layout privilege to the WM process BEFORE any client
      * (including our own smoke client below) can claim it by racing
@@ -655,8 +666,17 @@ void _start(void)
 
     /* Phase 2 verification: also start the protocol smoke client.
      * It connects through the new connection table, runs the full
-     * handshake, and parks with its surface on screen. */
+     * handshake, and parks with its surface on screen.
+     *
+     * Verification builds only.  The client parks a 128x128 surface at
+     * the screen origin ON PURPOSE (it is the top-most id, which is
+     * what the handshake asserts), so on a production boot it would
+     * just sit an opaque black square over the menu bar.  It also
+     * exits without destroying the surface when the handshake fails,
+     * which is only tolerable while reaping is being tested. */
+#ifdef M4K_SELFTEST
     copland_spawn_cptest();
+#endif
 
     /* Server loop: consume IPC commands and recompose the screen
      * only when the dirty flag is set.  Cursor updates are handled
@@ -723,6 +743,25 @@ void _start(void)
                 ser_puts(cp_comp.frame_dirty ? "1" : "0");
                 ser_puts("\n");
             }
+        }
+
+        /* Cold-start consistency: composite unconditionally for the
+         * first five seconds of SERVER loop time.  Sprach comes up
+         * asynchronously and paints the menu bar, dock and desktop
+         * layer into their buffers after creating the surfaces; if the
+         * server consumes `dirty` in between, the first frame shows
+         * bare wallpaper (or the kernel's boot-time framebuffer demo)
+         * and nothing ever re-damages those surfaces, so the desktop
+         * stays half-drawn until the user clicks something.
+         *
+         * The window is measured from here, not from boot: by the time
+         * this loop starts the kernel, MDM and Copland have already
+         * burned several seconds, so a `musr_sc_uptime() < N` test
+         * never fires.  A frame counter is no good either — the loop
+         * runs as fast as it can while commands are pending, so 600
+         * iterations can pass in a few tens of milliseconds. */
+        if (musr_sc_uptime() - warm_t0 < 12000) {
+            shm->dirty = 1;
         }
 
         if (shm->dirty || had_commands) {

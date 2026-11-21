@@ -158,6 +158,7 @@ static void sprach_handle_click(struct sprach_ctx *ctx);
 static void sprach_terminal_key(struct sprach_ctx *ctx, unsigned char ch);
 static void sprach_focus_foreign(struct sprach_ctx *ctx, int slot);
 static void sprach_focus_fallback(struct sprach_ctx *ctx);
+static void sprach_launch_fm(struct sprach_ctx *ctx);
 static uint32_t focus_seen_mask;   /* new-client one-shot (poll_new_clients) */
 static int focus_fg_slot = -1;     /* last foreign client we focused (-1 none) */
 
@@ -609,6 +610,124 @@ static void sp_icon_bluetooth(uint32_t *buf, int bw, int bh, int x, int y,
     }
 }
 
+/* Surface width the file manager claims.  Declared up here because the
+ * client registry (which runs before the FM mailbox section) needs it;
+ * fm.c's own FM_W must stay in sync. */
+#define FM_SURF_W           560
+
+/* ── Application catalog ──
+ *
+ * See struct sprach_appdef in sprach.h.  Widths are the surface width
+ * each client requests on creation and MUST stay unique: that is how
+ * a newly appeared surface is identified.  When a client is resized
+ * (maximised) the width stops matching, which is why the app id is
+ * bound to the slot once, at discovery, and kept until the slot dies
+ * (ga_slot_app[] below).
+ *
+ * Terminal is listed with w=TERM_WIN_W but addr=0: it has its own
+ * mailbox protocol (term_mailbox) and its own chrome path, so the WM
+ * only uses its entry for the dock/title. */
+const struct sprach_appdef sp_catalog[] = {
+    /* name          path                width  addr        magic        icon          docked */
+    { "Terminal",   "/bin/terminal",      680, 0,          0,           SP_ICON_TERM,   1 },
+    { "Files",      "/bin/fm",            560, 0,          0,           SP_ICON_FOLDER, 1 },
+    { "Editor",     "/bin/altr",          640, 0x00620000u, 0x414C5431u, SP_ICON_DOC,    1 },
+    { "Settings",   "/bin/pref",          384, 0x006D0000u, 0x50524631u, SP_ICON_GEAR,   1 },
+    { "Monitor",    "/bin/sysmon",        460, 0x00690000u, 0x53594D31u, SP_ICON_CHART,  1 },
+    { "Calculator", "/bin/calcg",         260, 0x00630000u, 0x43414C31u, SP_ICON_CALC,   1 },
+    { "Logs",       "/bin/logview",       420, 0x00650000u, 0x4C475631u, SP_ICON_LIST,   1 },
+    { "Clock",      "/bin/clock",         268, 0x00640000u, 0x434C4B31u, SP_ICON_CLOCK,  0 },
+    { "System Info","/bin/info",          380, 0x00660000u, 0x494E4631u, SP_ICON_INFO,   0 },
+    { "Calendar",   "/bin/cal",           360, 0x006B0000u, 0x434C3200u, SP_ICON_CALC,   0 },
+    { "Disk",       "/bin/disk",          424, 0x006C0000u, 0x44534B31u, SP_ICON_CHART,  0 },
+    { "Player",     "/bin/mpl4yer",       382, 0x006A0000u, 0x4D503100u, SP_ICON_LIST,   0 },
+    { "Backup",     "/bin/backup",        400, 0x00680000u, 0x424B5031u, SP_ICON_DOC,    0 },
+    { "Mission",    "/bin/automission",   340, 0x00670000u, 0x414D5331u, SP_ICON_DOC,    0 },
+    { "UI Kit",     "/bin/uikit_demo",    428, 0x006E0000u, 0x554B4954u, SP_ICON_DOC,    0 },
+};
+const int sp_catalog_n =
+    (int)(sizeof(sp_catalog) / sizeof(sp_catalog[0]));
+
+/* Sticky slot → catalog binding.
+ *
+ * Dispatch used to re-match on the surface WIDTH every keystroke, so a
+ * window that was maximised (or otherwise resized) stopped receiving
+ * keyboard input entirely, and the failure was silent.  Bind once at
+ * discovery, keep until the slot is freed. */
+static int16_t ga_slot_app[COPLAND_MAX_SURFACES];
+static int ga_bind_ready;
+
+static void sprach_ga_bind_reset(void)
+{
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
+        ga_slot_app[i] = -1;
+    ga_bind_ready = 1;
+}
+
+static void sprach_ga_bind_slot(int slot, int w)
+{
+    if (!ga_bind_ready)
+        sprach_ga_bind_reset();
+    if (slot < 0 || slot >= COPLAND_MAX_SURFACES)
+        return;
+    if (ga_slot_app[slot] >= 0)
+        return;
+    for (int i = 0; i < sp_catalog_n; i++)
+        if (sp_catalog[i].w == w) {
+            ga_slot_app[slot] = (int16_t)i;
+            return;
+        }
+}
+
+/* Width lookup used only before the registry has seen a surface
+ * (first keypress racing the adoption pass). */
+static int sprach_app_for_width(int w)
+{
+    for (int i = 0; i < sp_catalog_n; i++)
+        if (sp_catalog[i].w == w)
+            return i;
+    return -1;
+}
+
+/* Boot-time sanity: duplicate widths would make discovery
+ * ambiguous.  Prints the offenders instead of failing the boot. */
+static void sprach_app_catalog_check(void)
+{
+    for (int i = 0; i < sp_catalog_n; i++)
+        for (int j = i + 1; j < sp_catalog_n; j++)
+            if (sp_catalog[i].w == sp_catalog[j].w) {
+                ser_puts("[SPRACH] WARN duplicate app width ");
+                print_u32((uint32_t)sp_catalog[i].w);
+                ser_puts(" (");
+                ser_puts(sp_catalog[i].name);
+                ser_puts("/");
+                ser_puts(sp_catalog[j].name);
+                ser_puts(")\n");
+            }
+}
+
+/* ── Pointer delivery to guiapp clients ──
+ *
+ * One shared cell (see ga_mouse() in guiapp.h): the focused client
+ * polls it and sees the newest press/release.  Window-local
+ * coordinates, so a client never needs to know where it sits. */
+#define GA_MOUSE_ADDR 0x006F0000u
+struct sprach_ga_mouse {
+    uint32_t seq;
+    int32_t  x, y;
+    uint32_t buttons;
+};
+
+static void sprach_ga_mouse_post(int lx, int ly, uint32_t buttons)
+{
+    volatile struct sprach_ga_mouse *m =
+        (volatile struct sprach_ga_mouse *)GA_MOUSE_ADDR;
+    m->x = lx;
+    m->y = ly;
+    m->buttons = buttons;
+    m->seq++;
+}
+
 static int sprach_wait_slot(struct sprach_ctx *ctx, int before)
 {
     int guard = 0;
@@ -942,7 +1061,8 @@ int sprach_create_taskbar(struct sprach_ctx *ctx)
     if (copland_cmd_push(ctx->shm, COPLAND_CMD_CREATE_SURFACE,
                          0, SCREEN_H - TASKBAR_H, SCREEN_W, TASKBAR_H,
                          (int32_t)SPRACH_COL_TASKBAR_BG,
-                         COPLAND_SURF_VISIBLE) != 0)
+                         COPLAND_SURF_VISIBLE |
+                         COPLAND_SURF_CHROME) != 0)
         return -1;
 
     if (sprach_wait_slot(ctx, before) != 0)
@@ -960,19 +1080,187 @@ int sprach_create_taskbar(struct sprach_ctx *ctx)
 }
 
 
+/* ── Dock (bottom strip) ──────────────────────────────────────────
+ *
+ * Entry model, in order:
+ *   [0]              Launchpad overlay
+ *   [1 .. P]         pinned launchers (sp_catalog[] entries whose
+ *                    `docked` flag is set), always present
+ *   [P+1 ..]         running client windows that are not already
+ *                    represented by a pinned icon
+ *
+ * Pinned icons never move: whether an app is running only changes the
+ * indicator dot under it.  The previous dock shifted every icon right
+ * as windows appeared, so a control was never in the same place twice
+ * and muscle memory could not form.  Running state comes from the
+ * client registry, not from the modal `wins[]` array (empty since the
+ * demo windows were removed from boot). */
+#define DOCK_MAX_ENTRIES (2 + SPRACH_CLIENT_MAX)
+
+enum { DOCK_LP = 0, DOCK_PIN = 1, DOCK_WIN = 2 };
+
+struct dock_entry {
+    int kind;
+    int cat;      /* DOCK_PIN: catalog index   */
+    int client;   /* DOCK_WIN: clients[] index */
+};
+
+static int sprach_dock_entries(struct sprach_ctx *ctx,
+                               struct dock_entry *out, int max)
+{
+    int n = 0;
+
+    out[n].kind = DOCK_LP;
+    out[n].cat = -1;
+    out[n].client = -1;
+    n++;
+
+    for (int i = 0; i < sp_catalog_n && n < max; i++) {
+        if (!sp_catalog[i].docked)
+            continue;
+        out[n].kind = DOCK_PIN;
+        out[n].cat = i;
+        out[n].client = -1;
+        n++;
+    }
+
+    for (int i = 0; i < SPRACH_CLIENT_MAX && n < max; i++) {
+        struct sprach_client *c = &ctx->clients[i];
+        if (c->slot < 0)
+            continue;
+        /* a pinned app is represented by its pinned icon */
+        if (c->app >= 0 && c->app < sp_catalog_n &&
+            sp_catalog[c->app].docked)
+            continue;
+        out[n].kind = DOCK_WIN;
+        out[n].cat = -1;
+        out[n].client = i;
+        n++;
+    }
+    return n;
+}
+
+static int sprach_dock_x(int idx)
+{
+    return DOCK_PAD + idx * DOCK_ICON_PITCH;
+}
+
+/* Is this catalog app running right now? */
+static int sprach_app_running(struct sprach_ctx *ctx, int cat)
+{
+    if (cat < 0 || cat >= sp_catalog_n)
+        return 0;
+    if (sp_catalog[cat].w == TERM_WIN_W)
+        return ctx->term_slot >= 0;
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++)
+        if (ctx->clients[i].slot >= 0 && ctx->clients[i].app == cat)
+            return 1;
+    return 0;
+}
+
+/* ── Pixel app icons (fallback when no PNG asset matches) ──
+ * One meaning per icon is the rule the U4 guidelines set: folder =
+ * files, page = document, gear = settings, bars = monitor, grid =
+ * calculator, lines = list. */
+
+static void sp_icon_folder(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    uint32_t body = 0x00E8C370, edge = 0x00946A20;
+
+    sp_rect(buf, bw, bh, x + 1, y + 6, DOCK_ICON_SIZE - 2, 1, edge);
+    sp_rect(buf, bw, bh, x + 1, y + 6, 1, DOCK_ICON_SIZE - 8, edge);
+    sp_rect(buf, bw, bh, x + 2, y + 7, DOCK_ICON_SIZE - 4,
+            DOCK_ICON_SIZE - 10, body);
+    sp_rect(buf, bw, bh, x + 1, y + 3, 12, 5, edge);
+    sp_rect(buf, bw, bh, x + 2, y + 4, 10, 3, body);
+}
+
+static void sp_icon_doc(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    sp_rect(buf, bw, bh, x + 6, y + 2, 20, 28, 0x00FFFFFF);
+    sp_rect(buf, bw, bh, x + 6, y + 2, 20, 1, 0x00808890);
+    sp_rect(buf, bw, bh, x + 25, y + 2, 1, 28, 0x00808890);
+    sp_rect(buf, bw, bh, x + 6, y + 29, 20, 1, 0x00808890);
+    sp_rect(buf, bw, bh, x + 6, y + 2, 1, 28, 0x00808890);
+    for (int i = 0; i < 5; i++)
+        sp_rect(buf, bw, bh, x + 10, y + 8 + i * 4, 12, 1, 0x009AA2AC);
+}
+
+static void sp_icon_gear(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    uint32_t c = 0x00586068;
+
+    sp_rect(buf, bw, bh, x + 13, y + 3, 6, 26, c);
+    sp_rect(buf, bw, bh, x + 3, y + 13, 26, 6, c);
+    sp_rect(buf, bw, bh, x + 8, y + 8, 16, 16, c);
+}
+
+static void sp_icon_bars(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    sp_rect(buf, bw, bh, x + 5, y + 18, 4, 10, 0x0030A060);
+    sp_rect(buf, bw, bh, x + 12, y + 12, 4, 16, 0x0030A060);
+    sp_rect(buf, bw, bh, x + 19, y + 6, 4, 22, 0x0030A060);
+    sp_rect(buf, bw, bh, x + 4, y + 29, 24, 1, 0x00586068);
+}
+
+static void sp_icon_calc(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    sp_rect(buf, bw, bh, x + 5, y + 3, 22, 26, 0x00384048);
+    sp_rect(buf, bw, bh, x + 7, y + 5, 18, 6, 0x00B8C4A0);
+    for (int r = 0; r < 3; r++)
+        for (int cix = 0; cix < 3; cix++)
+            sp_rect(buf, bw, bh, x + 7 + cix * 6, y + 13 + r * 5,
+                    5, 4, 0x00C8D0D8);
+}
+
+static void sp_icon_list(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    for (int i = 0; i < 4; i++) {
+        sp_rect(buf, bw, bh, x + 6, y + 7 + i * 6, 3, 3, 0x00347BC2);
+        sp_rect(buf, bw, bh, x + 11, y + 8 + i * 6, 15, 1, 0x00586068);
+    }
+}
+
+static void sp_icon_info(uint32_t *buf, int bw, int bh, int x, int y)
+{
+    sp_rect(buf, bw, bh, x + 12, y + 4, 8, 8, 0x00347BC2);
+    sp_rect(buf, bw, bh, x + 11, y + 5, 2, 2, 0x00FFFFFF);
+    sp_rect(buf, bw, bh, x + 14, y + 14, 4, 14, 0x00347BC2);
+    sp_rect(buf, bw, bh, x + 11, y + 27, 10, 2, 0x00347BC2);
+}
+
+static void sp_icon_kind(uint32_t *buf, int bw, int bh, int x, int y,
+                         int kind, const char *asset)
+{
+    if (asset && icons_data_find(asset)) {
+        sp_icon_blit32(buf, bw, bh, x, y, asset);
+        return;
+    }
+    switch (kind) {
+    case SP_ICON_TERM:   sp_icon_terminal(buf, bw, bh, x, y, 0x00306030); return;
+    case SP_ICON_FOLDER: sp_icon_folder(buf, bw, bh, x, y); return;
+    case SP_ICON_DOC:    sp_icon_doc(buf, bw, bh, x, y); return;
+    case SP_ICON_GEAR:   sp_icon_gear(buf, bw, bh, x, y); return;
+    case SP_ICON_CHART:  sp_icon_bars(buf, bw, bh, x, y); return;
+    case SP_ICON_CALC:   sp_icon_calc(buf, bw, bh, x, y); return;
+    case SP_ICON_CLOCK:  sp_icon_clock(buf, bw, bh, x, y, 0x00406080); return;
+    case SP_ICON_LIST:   sp_icon_list(buf, bw, bh, x, y); return;
+    case SP_ICON_INFO:   sp_icon_info(buf, bw, bh, x, y); return;
+    default:             sp_icon_window(buf, bw, bh, x, y, 0x00506070); return;
+    }
+}
+
 void sprach_draw_taskbar(struct sprach_ctx *ctx)
 {
+    struct dock_entry e[DOCK_MAX_ENTRIES];
+    int n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
     int icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
-    int bx = DOCK_PAD;
-    int i;
     int hover_x = -1;
 
     /* -- Dock plate -------------------------------------------------
-     * macOS dock styling: a light panel with a subtle vertical
-     * gradient, a bright hairline along the top edge and a dimmer one
-     * directly under it.  Copland has no per-pixel alpha, so the plate
-     * is opaque; a genuinely floating dock would need the wallpaper to
-     * show through the corners, which the compositor cannot do. */
+     * macOS dock styling: light panel, subtle vertical gradient, a
+     * bright hairline on the top edge and a dimmer one under it.
+     * Copland has no per-pixel alpha, so the plate is opaque. */
     mac_grad_v(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W, TASKBAR_H,
                0, MAC_DOCK_BG, MAC_DOCK_BG2);
     mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 0, SCREEN_W,
@@ -980,39 +1268,11 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
     mac_hline(taskbar_buf, SCREEN_W, TASKBAR_H, 0, 1, SCREEN_W,
               MAC_DOCK_EDGE);
 
-    /* Resolve the hovered entry to an x position once.  The icon loops
-     * below compare against it so the hovered icon can be lifted. */
-    if (ctx->dock_hover >= 0) {
-        int hidx = 0;
-        int hbx;
+    if (ctx->dock_hover >= 0 && ctx->dock_hover < n)
+        hover_x = sprach_dock_x(ctx->dock_hover);
 
-        if (hidx == ctx->dock_hover)
-            hover_x = DOCK_PAD;
-        hidx++;
-        hbx = DOCK_PAD + DOCK_ICON_PITCH;
-        for (i = 0; i < SPRACH_WINDOW_COUNT && hover_x < 0; i++) {
-            if (ctx->wins[i].slot < 0)
-                continue;
-            if (hidx == ctx->dock_hover) {
-                hover_x = hbx;
-                break;
-            }
-            hidx++;
-            hbx += DOCK_ICON_PITCH;
-        }
-        if (hover_x < 0 && ctx->term_slot >= 0) {
-            if (hidx == ctx->dock_hover)
-                hover_x = hbx;
-            hidx++;
-            hbx += DOCK_ICON_PITCH;
-        }
-        if (hover_x < 0 && hidx == ctx->dock_hover)
-            hover_x = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-    }
-
-    /* The hovered icon sits on a translucent rounded tile and is lifted
-     * a few pixels: the closest a compositor without a scaler can get
-     * to the macOS magnification effect. */
+    /* Hovered icon sits on a rounded tile and lifts a few pixels --
+     * the closest a scaler-less compositor gets to magnification. */
     if (hover_x >= 0) {
         mac_fill_round_a(taskbar_buf, SCREEN_W, TASKBAR_H,
                          hover_x - 4, icon_y - 6,
@@ -1024,174 +1284,128 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
                          10, MAC_ACCENT_DIM);
     }
 
-    /* Far-left: the Launchpad grid icon (nine-square).  Opens the app
-     * launcher overlay; PNG grid icon when available, pixel-drawn
-     * fallback otherwise. */
-    {
+    for (int i = 0; i < n; i++) {
+        int bx = sprach_dock_x(i);
         int iy = (bx == hover_x) ? icon_y - 4 : icon_y;
+        int running = 0;
+        int focused = 0;
 
-        if (icons_data_find("launchpad")) {
-            sp_icon_blit32(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                           "launchpad");
+        if (e[i].kind == DOCK_LP) {
+            if (icons_data_find("launchpad")) {
+                sp_icon_blit32(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                               "launchpad");
+            } else {
+                sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                        DOCK_ICON_SIZE, DOCK_ICON_SIZE, 0x00506070);
+                sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx + 1, iy + 1,
+                        DOCK_ICON_SIZE - 2, DOCK_ICON_SIZE - 2, 0x0080A0B0);
+                for (int gy = 0; gy < 3; gy++)
+                    for (int gx = 0; gx < 3; gx++)
+                        sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H,
+                                bx + 6 + gx * 8, iy + 6 + gy * 8, 5, 5,
+                                ctx->lp_open ? 0x00FFFFFF : 0x00203040);
+            }
+        } else if (e[i].kind == DOCK_PIN) {
+            int cat = e[i].cat;
+            running = sprach_app_running(ctx, cat);
+            if (sp_catalog[cat].w == TERM_WIN_W) {
+                focused = (ctx->term_slot >= 0 && ctx->term_hidden == 0 &&
+                           focus_fg_slot < 0);
+            } else {
+                for (int k = 0; k < SPRACH_CLIENT_MAX; k++)
+                    if (ctx->clients[k].slot >= 0 &&
+                        ctx->clients[k].app == cat &&
+                        ctx->clients[k].slot == focus_fg_slot)
+                        focused = 1;
+            }
+            sp_icon_kind(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                         sp_catalog[cat].icon, sp_catalog[cat].path + 5);
         } else {
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                    DOCK_ICON_SIZE, DOCK_ICON_SIZE, 0x00506070);
-            sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx + 1, iy + 1,
-                    DOCK_ICON_SIZE - 2, DOCK_ICON_SIZE - 2, 0x0080A0B0);
-            for (int gy = 0; gy < 3; gy++)
-                for (int gx = 0; gx < 3; gx++) {
-                    int c = bx + 6 + gx * 8;
-                    int r = iy + 6 + gy * 8;
-                    sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, c, r, 5, 5,
-                            ctx->lp_open ? 0x00FFFFFF : 0x00203040);
-                }
+            struct sprach_client *c = &ctx->clients[e[i].client];
+            int kind = SP_ICON_DOC;
+            const char *asset = 0;
+
+            running = 1;
+            focused = (c->slot == focus_fg_slot && !c->hidden);
+            if (c->app >= 0 && c->app < sp_catalog_n) {
+                kind = sp_catalog[c->app].icon;
+                asset = sp_catalog[c->app].path + 5;
+            }
+            sp_icon_kind(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                         kind, asset);
         }
-        bx += DOCK_ICON_PITCH;
-    }
 
-    /* One icon per live window, left to right.  macOS marks a running
-     * application with a small dot under its icon rather than a bar. */
-    for (i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-        int active;
-        int iy;
-
-        if (ctx->wins[i].slot < 0)
-            continue;   /* closed: dock icon removed automatically */
-
-        active = (i == ctx->active && ctx->term_slot < 0);
-        iy = (bx == hover_x) ? icon_y - 4 : icon_y;
-        sp_icon_window(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                       ctx->wins[i].title);
-        mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
-                       bx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
-                       active ? MAC_ACCENT : 0x00808088);
-        bx += DOCK_ICON_PITCH;
-    }
-
-    if (ctx->term_slot >= 0) {
-        int active = (ctx->active < 0);
-        int iy = (bx == hover_x) ? icon_y - 4 : icon_y;
-
-        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                         0x006060A0);
-        mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
-                       bx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
-                       active ? MAC_ACCENT : 0x00808088);
-        bx += DOCK_ICON_PITCH;
-    }
-
-    /* Far right: the fixed terminal launcher icon.  Launches
-     * /bin/terminal when none runs; otherwise focuses/restores it. */
-    {
-        int lx = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-        int iy = (lx == hover_x) ? icon_y - 4 : icon_y;
-
-        sp_icon_terminal(taskbar_buf, SCREEN_W, TASKBAR_H, lx, iy, 0x00306030);
-        if (ctx->term_slot >= 0 && ctx->active < 0)
+        /* Running indicator: an accent dot under the icon.  The
+         * focused window's dot is wider, so "open" and "front-most"
+         * stay distinguishable at 32 px. */
+        if (running) {
+            int dw = focused ? 8 : 4;
             mac_fill_round(taskbar_buf, SCREEN_W, TASKBAR_H,
-                           lx + DOCK_ICON_SIZE / 2 - 2, TASKBAR_H - 6, 4, 3, 1,
-                           MAC_ACCENT);
+                           bx + DOCK_ICON_SIZE / 2 - dw / 2,
+                           TASKBAR_H - 6, dw, 3, 1,
+                           focused ? MAC_ACCENT : 0x00808088);
+        }
     }
 
-    /* Window-title tooltip (taskbar-hover-preview) on a light chip.
-     * Painted last so the chip stays readable over a hovered icon. */
     if (ctx->dock_hover >= 0)
         sprach_dock_tip(ctx);
 }
 
-/* ── Dock hover hit-test (taskbar-hover-preview) ──
- * Returns the dock entry index under the cursor, or -1 when the
- * cursor is not over the dock strip.  Entry order MUST match the
- * layout painted by sprach_draw_taskbar(): [launchpad][windows...]
- * [terminal][launcher].  Windows are counted in slot order over all
- * SPRACH_WINDOW_COUNT slots (closed slots skipped), exactly like the
- * paint loop. */
+/* ── Dock hover hit-test ──
+ * Returns the dock entry under the cursor, or -1 when the cursor is
+ * not over an icon.  Shares sprach_dock_entries() with the painter,
+ * so geometry and hit-testing can no longer disagree. */
 int sprach_dock_hit(struct sprach_ctx *ctx, int mx, int my)
 {
+    struct dock_entry e[DOCK_MAX_ENTRIES];
+    int n, icon_y, ly;
+
     if (my < SCREEN_H - TASKBAR_H || my >= SCREEN_H)
         return -1;
 
-    /* Translate the absolute screen y into dock-local coordinates —
-     * icon_y below is local to the 48px strip (0..47), while mx/my
-     * arrive as absolute screen positions. */
-    int ly = my - (SCREEN_H - TASKBAR_H);
-    int icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
-    int idx = 0;
+    ly = my - (SCREEN_H - TASKBAR_H);
+    icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
+    if (ly < icon_y - 6 || ly >= icon_y + DOCK_ICON_SIZE + 6)
+        return -1;
 
-    /* entry 0: launchpad grid icon */
-    if (mx >= DOCK_PAD && mx < DOCK_PAD + DOCK_ICON_SIZE &&
-        ly >= icon_y && ly < icon_y + DOCK_ICON_SIZE)
-        return idx;
-    idx++;
-
-    int bx = DOCK_PAD + DOCK_ICON_PITCH;
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-        if (ctx->wins[i].slot < 0)
-            continue;
-        if (mx >= bx && mx < bx + DOCK_ICON_SIZE &&
-            ly >= icon_y && ly < icon_y + DOCK_ICON_SIZE)
-            return idx;
-        idx++;
-        bx += DOCK_ICON_PITCH;
+    n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
+    for (int i = 0; i < n; i++) {
+        int bx = sprach_dock_x(i);
+        if (mx >= bx - 4 && mx < bx + DOCK_ICON_SIZE + 4)
+            return i;
     }
-
-    if (ctx->term_slot >= 0) {
-        if (mx >= bx && mx < bx + DOCK_ICON_SIZE &&
-            ly >= icon_y && ly < icon_y + DOCK_ICON_SIZE)
-            return idx;
-        idx++;
-        bx += DOCK_ICON_PITCH;
-    }
-
-    int lx = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-    if (mx >= lx && mx < lx + DOCK_ICON_SIZE &&
-        ly >= icon_y && ly < icon_y + DOCK_ICON_SIZE)
-        return idx;
     return -1;
 }
 
-/* ── Dock hover tooltip (taskbar-hover-preview) ──
- * Paints the hovered entry's name in 5x7 font on a light rounded
- * chip at the TOP-LEFT INSIDE the dock band (y = 2..17), ending in
- * the accent colour — a fixed, easily probe-able location that
- * never overflows the 48 px tall strip.  Returns the number of
- * characters drawn (0 = empty name, nothing painted). */
+/* ── Dock hover tooltip ──
+ * Paints the hovered entry's name in the 5x7 font on a light chip at
+ * the top-left inside the dock band.  Returns the characters drawn. */
 int sprach_dock_tip(struct sprach_ctx *ctx)
 {
-    if (ctx->dock_hover < 0)
+    struct dock_entry e[DOCK_MAX_ENTRIES];
+    const char *name = 0;
+    int n, cw, chars;
+
+    n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
+    if (ctx->dock_hover < 0 || ctx->dock_hover >= n)
         return 0;
 
-    const char *name = 0;
-    int idx = 0;
-
-    if (idx == ctx->dock_hover) {
+    if (e[ctx->dock_hover].kind == DOCK_LP)
         name = "Launchpad";
+    else if (e[ctx->dock_hover].kind == DOCK_PIN)
+        name = sp_catalog[e[ctx->dock_hover].cat].name;
+    else {
+        struct sprach_client *c = &ctx->clients[e[ctx->dock_hover].client];
+        name = c->title ? c->title : "Window";
     }
-    idx++;
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-        if (ctx->wins[i].slot < 0)
-            continue;
-        if (idx == ctx->dock_hover) {
-            name = ctx->wins[i].title_str;
-            break;
-        }
-        idx++;
-    }
-    if (!name && ctx->term_slot >= 0) {
-        if (idx == ctx->dock_hover)
-            name = "Terminal";
-        idx++;
-    }
-    if (!name && idx == ctx->dock_hover)
-        name = "Terminal";
     if (!name || !name[0])
         return 0;
 
-    int n = 0;
-    while (name[n] && n < 20)
-        n++;
+    chars = 0;
+    while (name[chars] && chars < 20)
+        chars++;
 
-    int cw = 2 + n * 6 + 2;                 /* 2px pad + 6px/char + 2px pad */
+    cw = 2 + chars * 6 + 2;
     if (cw > SCREEN_W - 4)
         cw = SCREEN_W - 4;
 
@@ -1203,9 +1417,8 @@ int sprach_dock_tip(struct sprach_ctx *ctx)
                 SPRACH_COL_TASKBAR_ACTTXT);
     sp_px(taskbar_buf, SCREEN_W, TASKBAR_H, 2 + cw, 17,
           SPRACH_COL_ACCENT);
-    return n;
+    return chars;
 }
-
 /* ── Taskbar invalidation ──
  * Returns 1 when the dock buffer must be repainted: window set or
  * active-window state changed.  Lets the main loop skip the fill+icon
@@ -1225,6 +1438,10 @@ int sprach_taskbar_dirty(struct sprach_ctx *ctx)
     }
     if (ctx->term_slot >= 0)
         wstate |= (1u << 16);
+    /* Client registry: the dock paints one icon per unpinned client,
+     * so a window appearing/disappearing must repaint it.  Riding the
+     * clients_state hash keeps this to one compare. */
+    wstate ^= ctx->clients_state;
     dirty |= (wstate != ctx->last_tbar_win);
 
     /* Dock hover state (taskbar-hover-preview): repaint whenever the
@@ -1239,6 +1456,10 @@ int sprach_taskbar_dirty(struct sprach_ctx *ctx)
     }
     return dirty;
 }
+
+/* Focus change must also repaint the dock: the front-most window gets
+ * the wider indicator dot.  focus_fg_slot is the only state that
+ * tracks it, so fold it into the same cache. */
 
 /* ── Top Menubar (Mac OS style) ── */
 
@@ -1270,6 +1491,35 @@ static const char *mb_win_items[3] = {
     "Minimize", "Zoom", "Close"
 };
 
+/* Client windows (guiapp/fm/etc.) own fixed-size pixel buffers, so the
+ * WM cannot resize their surface without making the compositor blit
+ * past the end of the buffer.  "Zoom" is therefore not offered when
+ * one of them has the focus: the menu shows Minimize and Close only,
+ * and both indices shift by one.  A grabbable-but-dead item would be
+ * worse than a shorter menu. */
+static int mb_win_is_client(struct sprach_ctx *ctx)
+{
+    if (ctx->active >= 0)
+        return 0;                        /* a WM-owned window wins */
+    if (ctx->term_slot >= 0 && focus_fg_slot < 0)
+        return 0;                        /* the terminal has the focus */
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++)
+        if (ctx->clients[i].slot >= 0 &&
+            ctx->clients[i].slot == focus_fg_slot)
+            return 1;
+    return 0;
+}
+
+/* Map a menu index to its action slot, honouring the shortened client
+ * menu: 0=minimize 1=zoom 2=close normally, but 0=minimize 1=close
+ * when a client window is focused. */
+static int mb_win_action(int mi, int client_mode)
+{
+    if (!client_mode)
+        return mi;
+    return (mi == 0) ? 0 : 2;
+}
+
 static const char *mb_desk_items[SPRACH_DESKTOPS + 1] = {
     "Desktop 1", "Desktop 2", "Desktop 3", "Desktop 4", "Show Desktop"
 };
@@ -1278,10 +1528,10 @@ static const char *mb_help_items[2] = {
     "Shortcuts", "About This PC"
 };
 
-static int sprach_mb_count(int idx)
+static int sprach_mb_count(struct sprach_ctx *ctx, int idx)
 {
     if (idx == 1)
-        return 3;
+        return mb_win_is_client(ctx) ? 2 : 3;
     if (idx == 2)
         return SPRACH_DESKTOPS + 1;
     if (idx == 3)
@@ -1289,10 +1539,14 @@ static int sprach_mb_count(int idx)
     return 0;
 }
 
-static const char *sprach_mb_item(int idx, int mi)
+static const char *sprach_mb_item(struct sprach_ctx *ctx, int idx, int mi)
 {
-    if (idx == 1)
+    if (idx == 1) {
+        if (mb_win_is_client(ctx))
+            return (mi == 0) ? mb_win_items[0]
+                 : (mi == 1) ? mb_win_items[2] : 0;
         return (mi >= 0 && mi < 3) ? mb_win_items[mi] : 0;
+    }
     if (idx == 2)
         return (mi >= 0 && mi < SPRACH_DESKTOPS + 1) ? mb_desk_items[mi] : 0;
     if (idx == 3)
@@ -1356,7 +1610,7 @@ static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
                     0x000A84FF);
         sp_draw_str(mbmenu_buf, MBMENU_W,
                     MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
-                    12, iy + 7, sprach_mb_item(ctx->mbmenu_open, i),
+                    12, iy + 7, sprach_mb_item(ctx, ctx->mbmenu_open, i),
                     sel ? 0x00FFFFFF : 0x00202020);
     }
 
@@ -1384,7 +1638,8 @@ int sprach_create_menubar(struct sprach_ctx *ctx)
     if (copland_cmd_push(ctx->shm, COPLAND_CMD_CREATE_SURFACE,
                          0, 0, SCREEN_W, MENUBAR_H,
                          (int32_t)SPRACH_COL_MENUBAR_BG,
-                         COPLAND_SURF_VISIBLE) != 0)
+                         COPLAND_SURF_VISIBLE |
+                         COPLAND_SURF_CHROME) != 0)
         return -1;
 
     if (sprach_wait_slot(ctx, before) != 0)
@@ -1555,7 +1810,8 @@ int sprach_create_clock_popup(struct sprach_ctx *ctx)
     if (copland_cmd_push(ctx->shm, COPLAND_CMD_CREATE_SURFACE,
                          SCREEN_W - CLOCK_POP_W - 8, MENUBAR_H,
                          CLOCK_POP_W, CLOCK_POP_H,
-                         (int32_t)0x00E8E8E8, 0) != 0)
+                         (int32_t)0x00E8E8E8,
+                         COPLAND_SURF_CHROME) != 0)
         return -1;
     if (sprach_wait_slot(ctx, before) != 0)
         return -1;
@@ -1971,7 +2227,7 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
             s->w = APP_MENU_W;
             s->h = APP_MENU_H;
             s->color = 0x00E8E8E8;
-            s->flags = 0 /* start hidden: no VISIBLE flag */;
+            s->flags = COPLAND_SURF_CHROME /* hidden at first */;
             s->dmg_w = 0;
             s->buffer_ptr =
                 (uint32_t)(uintptr_t)app_menu_buf;
@@ -1993,7 +2249,7 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
                 s->w = APP_PANEL_W;
                 s->h = APP_PANEL_H;
                 s->color = 0x00E8E8E8;
-                s->flags = 0;
+                s->flags = COPLAND_SURF_CHROME /* hidden at first */;
                 s->dmg_w = 0;
                 s->buffer_ptr =
                     (uint32_t)(uintptr_t)app_panel_buf;
@@ -2014,7 +2270,7 @@ int sprach_create_app_menu(struct sprach_ctx *ctx)
                 s->w = MBMENU_W;
                 s->h = MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS;
                 s->color = 0x00F4F4F4;
-                s->flags = 0 /* hidden until opened */;
+                s->flags = COPLAND_SURF_CHROME /* hidden until opened */;
                 s->dmg_w = 0;
                 s->buffer_ptr =
                     (uint32_t)(uintptr_t)mbmenu_buf;
@@ -2206,7 +2462,8 @@ static void sprach_app_panel_toggle(struct sprach_ctx *ctx, int open,
         if (copland_cmd_push(ctx->shm, COPLAND_CMD_CREATE_SURFACE,
                              (SCREEN_W - APP_PANEL_W) / 2,
                              MENUBAR_H + 40, APP_PANEL_W, APP_PANEL_H,
-                             (int32_t)0x00E8E8E8, 0) != 0)
+                             (int32_t)0x00E8E8E8,
+                             COPLAND_SURF_CHROME) != 0)
             return;
         if (sprach_wait_slot(ctx, before) != 0)
             return;
@@ -2520,6 +2777,14 @@ static int lp_sel = -1;
 static const char *lp_hidden_apps[] = {
     "copland", "sprach", "sprach_stack", "sprach_scroll", "sprach_tiling",
     "login", "mdm", "mdm_mini", "init", "reset-passwd", "fsck",
+    /* Internal shells and verification binaries.  These live in /bin
+     * for the test harness; leaving them in the launch surface put
+     * "m4sht", "heaptest" and "cptest" on a user's desktop, which
+     * reads as a debug image rather than a finished system. */
+    "m4sh", "m4sht", "m4shg", "heaptest", "cptest",
+    "flip_test", "gfx_test", "scrstress", "cptest2",
+    "rain", "beep", "spawn", "sead", "quell", "at", "batch",
+    "userlog", "uikit_demo", "pcc", "cc",
 };
 
 #define LP_ICON_TERMINAL 0
@@ -2587,6 +2852,10 @@ static uint32_t lp_icon_kind(const char *n)
 
 /* Scan /bin and /usr/bin (dedup — /bin is a symlink to /usr/bin).
  * '.'-prefixed entries are skipped per spec. */
+static int lp_app_prio(const struct lp_app *a);
+static int lp_app_before(const struct lp_app *a,
+                         const struct lp_app *b);
+
 static void lp_scan(void)
 {
     static const char *dirs[] = { "/bin", "/usr/bin" };
@@ -2645,7 +2914,7 @@ static void lp_scan(void)
     for (int a = 1; a < lp_app_count; a++) {
         struct lp_app tmp = lp_apps[a];
         int b = a - 1;
-        while (b >= 0 && lp_app_prio(&lp_apps[b]) > lp_app_prio(&tmp)) {
+        while (b >= 0 && lp_app_before(&tmp, &lp_apps[b])) {
             lp_apps[b + 1] = lp_apps[b];
             b--;
         }
@@ -2667,6 +2936,24 @@ static int lp_app_prio(const struct lp_app *a)
     if (n[0] == 'm' && n[1] == '4' && n[2] == 's' && n[3] == 'h')
         return 1;
     return 2;
+}
+
+/* Ordering for the desktop grid and Launchpad: priority band first,
+ * then alphabetical.  The sort used to compare ONLY the band, so
+ * everything in band 2 kept the raw getdents order — the grid
+ * reshuffled between boots and the same cell launched a different
+ * app each time. */
+static int lp_app_before(const struct lp_app *a, const struct lp_app *b)
+{
+    int pa = lp_app_prio(a), pb = lp_app_prio(b);
+    if (pa != pb)
+        return pa < pb;
+    const char *x = a->name, *y = b->name;
+    while (*x && *y && *x == *y) {
+        x++;
+        y++;
+    }
+    return (unsigned char)*x < (unsigned char)*y;
 }
 
 /* Case-insensitive character compare for the launchpad filter.  The
@@ -2729,7 +3016,7 @@ int sprach_create_launchpad(struct sprach_ctx *ctx)
             s->w = LP_W;
             s->h = LP_H;
             s->color = 0x00102040;
-            s->flags = 0 /* start hidden: no VISIBLE flag */;
+            s->flags = COPLAND_SURF_CHROME /* hidden at first */;
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)lp_buf;
             s->in_use = 1;      /* publish LAST (same reason as
@@ -2992,7 +3279,7 @@ static int sprach_desktop_create(struct sprach_ctx *ctx)
             s->w = SCREEN_W;
             s->h = WORK_AREA_H;
             s->color = 0x00000044;
-            s->flags = COPLAND_SURF_VISIBLE;
+            s->flags = COPLAND_SURF_VISIBLE | COPLAND_SURF_CHROME;
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)desk_buf;
             s->in_use = 1;
@@ -3584,7 +3871,7 @@ int sprach_create_wmenu(struct sprach_ctx *ctx)
             s->w = WMENU_W;
             s->h = WMENU_H;
             s->color = 0x00E8E8E8;
-            s->flags = 0 /* start hidden: no VISIBLE flag */;
+            s->flags = COPLAND_SURF_CHROME /* hidden at first */;
             s->dmg_w = 0;
             s->buffer_ptr = (uint32_t)(uintptr_t)wmenu_buf;
             s->in_use = 1;      /* publish LAST (same reason as
@@ -3594,6 +3881,216 @@ int sprach_create_wmenu(struct sprach_ctx *ctx)
         }
     }
     return -1;
+}
+
+/* ── Alt+Tab switcher overlay ─────────────────────────────────────
+ *
+ * The old Alt+Tab walked ctx->wins[] plus the terminal.  Once the demo
+ * windows were removed from boot that list held at most one entry, so
+ * the chord looked dead to a user with three real windows open.  The
+ * switcher enumerates the client registry instead and commits the
+ * focus immediately: the kernel keymap can only deliver a single
+ * chord code (QMP injection cannot hold Alt across a second key), so
+ * there is no "hold Alt to browse" phase to model.  Each press
+ * therefore cycles one step and flashes a plate listing every window
+ * with the newly focused one highlighted.
+ */
+#define SW_W      320
+#define SW_HEAD_H 24
+#define SW_ROW_H  20
+#define SW_PAD    6
+#define SW_ROWS   10
+#define SW_MAX_H  (SW_HEAD_H + SW_ROWS * SW_ROW_H + SW_PAD)
+static uint32_t sw_buf[SW_W * SW_MAX_H];
+
+int sprach_create_switcher(struct sprach_ctx *ctx)
+{
+    if (ctx->sw_slot >= 0)
+        return 0;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        if (!ctx->shm->surfaces[i].in_use) {
+            struct copland_surface *s = &ctx->shm->surfaces[i];
+            s->x = (SCREEN_W - SW_W) / 2;
+            s->y = 120;
+            s->w = SW_W;
+            s->h = SW_MAX_H;
+            s->color = 0x00F2F2F5;
+            s->flags = COPLAND_SURF_CHROME;  /* hidden */
+            s->dmg_w = 0;
+            s->buffer_ptr = (uint32_t)(uintptr_t)sw_buf;
+            s->in_use = 1;         /* publish last */
+            ctx->sw_slot = i;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* Plate painter + the chord handler.  Both live here because the
+ * entry list is only valid for the instant the chord fires: focusing a
+ * window relocates its surface to a new slot (z-order IS slot order in
+ * the legacy compositor), so any snapshot kept for a later repaint
+ * would already be stale.  Paint immediately, hide on a timer. */
+#define SW_TITLE_MAX 22
+static char sw_names[SW_ROWS][SW_TITLE_MAX + 1];
+
+static void sw_set_name(int row, const char *s)
+{
+    int t;
+    for (t = 0; t < SW_TITLE_MAX && s && s[t]; t++)
+        sw_names[row][t] = s[t];
+    sw_names[row][t] = 0;
+}
+
+void sprach_alt_close(struct sprach_ctx *ctx)
+{
+    if (!ctx->alt_open)
+        return;
+    ctx->alt_open = 0;
+    if (ctx->sw_slot >= 0) {
+        ctx->shm->surfaces[ctx->sw_slot].flags &=
+            ~COPLAND_SURF_VISIBLE;
+        ctx->shm->dirty = 1;
+    }
+}
+
+void sprach_alt_tick(struct sprach_ctx *ctx)
+{
+    if (!ctx->alt_open)
+        return;
+    /* Wall clock, not ctx->tick: the main loop spins thousands of
+     * iterations per second while idle, so a tick-based deadline
+     * expired before the first frame could even composite. */
+    if (musr_sc_uptime() - ctx->alt_tick > 1600)
+        sprach_alt_close(ctx);
+}
+
+/* Build the entry list: every registered client on any desktop, then
+ * the terminal.  Returns the count; `slots[]` receives -1 for the
+ * terminal and the compositor slot for everything else. */
+static int sprach_alt_entries(struct sprach_ctx *ctx, int *slots, int max)
+{
+    int n = 0;
+
+    for (int i = 0; i < SPRACH_CLIENT_MAX && n < max; i++) {
+        struct sprach_client *c = &ctx->clients[i];
+        if (c->slot < 0)
+            continue;
+        slots[n] = c->slot;
+        /* copy the label so it survives the focus-driven relocation */
+        sw_set_name(n, c->title ? c->title : "Window");
+        n++;
+    }
+    if (ctx->term_slot >= 0 && n < max) {
+        sw_set_name(n, "Terminal");
+        slots[n] = -1;
+        n++;
+    }
+    return n;
+}
+
+static void sprach_alt_paint(struct sprach_ctx *ctx, int n, int sel)
+{
+    struct copland_surface *s;
+    int h = SW_HEAD_H + n * SW_ROW_H + SW_PAD;
+    int i;
+
+    if (ctx->sw_slot < 0)
+        return;
+    s = &ctx->shm->surfaces[ctx->sw_slot];
+
+    sp_fill(sw_buf, SW_W * h, 0x00F2F2F5);
+    sp_rect(sw_buf, SW_W, h, 0, 0, SW_W, 1, 0x00FFFFFF);
+    sp_rect(sw_buf, SW_W, h, 0, h - 1, SW_W, 1, 0x009098A0);
+    sp_rect(sw_buf, SW_W, h, 0, 0, 1, h, 0x00FFFFFF);
+    sp_rect(sw_buf, SW_W, h, SW_W - 1, 0, 1, h, 0x009098A0);
+    sp_draw_str(sw_buf, SW_W, h, SW_PAD + 2, 8, "Switch Window",
+                0x00404048);
+    sp_rect(sw_buf, SW_W, h, SW_PAD, SW_HEAD_H - 4,
+            SW_W - 2 * SW_PAD, 1, 0x00C0C4CC);
+
+    for (i = 0; i < n; i++) {
+        int y = SW_HEAD_H + i * SW_ROW_H;
+        uint32_t fg = 0x00181820;
+        char idx[3];
+
+        idx[0] = (char)('1' + (i < 9 ? i : 8));
+        idx[1] = ' ';
+        idx[2] = 0;
+        if (i == sel) {
+            sp_rect(sw_buf, SW_W, h, SW_PAD, y, SW_W - 2 * SW_PAD,
+                    SW_ROW_H - 2, 0x00347BC2);
+            fg = 0x00FFFFFF;
+        }
+        sp_draw_str(sw_buf, SW_W, h, SW_PAD + 4, y + 4, idx, fg);
+        sp_draw_str(sw_buf, SW_W, h, SW_PAD + 4 + 3 * 6, y + 4,
+                    sw_names[i], fg);
+    }
+
+    s->x = (SCREEN_W - SW_W) / 2;
+    s->y = (WORK_AREA_H - h) / 2 + MENUBAR_H;
+    if (s->y < MENUBAR_H + 4)
+        s->y = MENUBAR_H + 4;
+    s->w = SW_W;
+    s->h = h;
+    s->flags |= COPLAND_SURF_VISIBLE;
+    ctx->shm->dirty = 1;
+    /* Z-order is slot order: lift the plate above every client window
+     * that was created after boot. */
+    sprach_raise_surface(ctx, ctx->sw_slot);
+}
+
+void sprach_alt_tab(struct sprach_ctx *ctx, int backward)
+{
+    int slots[SW_ROWS];
+    int n, cur = -1, next;
+
+    n = sprach_alt_entries(ctx, slots, SW_ROWS);
+    if (n == 0) {
+        ser_puts("[SPRACH] Alt+Tab: no windows\n");
+        return;
+    }
+
+    /* Which entry holds the focus right now?  focus_fg_slot is the
+     * foreign surface the WM last focused; -1 means the terminal. */
+    for (int i = 0; i < n; i++)
+        if (slots[i] == focus_fg_slot) {
+            cur = i;
+            break;
+        }
+
+    next = (cur + (backward ? -1 : 1) + n * 2) % n;
+
+    if (slots[next] == -1) {
+        if (ctx->term_hidden) {
+            ctx->term_hidden = 0;
+            ctx->shm->surfaces[ctx->term_slot].flags |=
+                COPLAND_SURF_VISIBLE;
+        }
+        if (ctx->term_desktop != ctx->desktop_idx)
+            sprach_switch_desktop(ctx, ctx->term_desktop);
+        ctx->active = -1;
+        sprach_raise_surface(ctx, ctx->term_slot);
+        focus_fg_slot = -1;
+    } else {
+        struct sprach_client *c = sprach_client_by_slot(ctx, slots[next]);
+        if (c) {
+            sprach_client_restore(ctx, c);
+            ctx->active = -1;
+            focus_fg_slot = c->slot;
+        }
+    }
+
+    ctx->alt_open = 1;
+    ctx->alt_tick = musr_sc_uptime();
+    ctx->alt_n = n;
+    ctx->alt_sel = next;
+    sprach_alt_paint(ctx, n, next);
+    ser_puts("[SPRACH] Alt+Tab: entry ");
+    print_u32((uint32_t)next);
+    ser_puts("/");
+    print_u32((uint32_t)n);
+    ser_puts("\n");
 }
 
 /* Show/hide the floating window-menu surface.  Show positions it at
@@ -4310,51 +4807,107 @@ static int sprach_launchpad_key(struct sprach_ctx *ctx, char ch)
     return 1;   /* overlay open: swallow everything else */
 }
 
-/* Rule+N: activate the Nth Dock entry (0-based idx).  Dock layout is
- * [windows...][terminal icon][launchpad grid icon] from DOCK_PAD. */
+/* Activate the Nth dock entry.  Shared by mouse clicks (through
+ * sprach_dock_hit) and by Alt+N, so both follow the same layout the
+ * painter uses. */
 void sprach_dock_activate(struct sprach_ctx *ctx, int idx)
 {
-    int seen = 0;
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-        if (ctx->wins[i].slot < 0)
-            continue;
-        if (seen == idx) {
-            if (ctx->wins[i].hidden) {
-                ctx->wins[i].hidden = 0;
-                ctx->shm->surfaces[ctx->wins[i].slot].flags |=
+    struct dock_entry e[DOCK_MAX_ENTRIES];
+    struct dock_entry *en;
+    int n = sprach_dock_entries(ctx, e, DOCK_MAX_ENTRIES);
+
+    if (idx < 0 || idx >= n) {
+        ser_puts("[SPRACH] dock: no such entry\n");
+        return;
+    }
+    en = &e[idx];
+
+    if (en->kind == DOCK_LP) {
+        sprach_launchpad_toggle(ctx, !ctx->lp_open);
+        return;
+    }
+
+    if (en->kind == DOCK_PIN) {
+        int cat = en->cat;
+
+        if (sp_catalog[cat].w == TERM_WIN_W) {
+            if (ctx->term_slot < 0) {
+                sprach_spawn_terminal(ctx);
+                return;
+            }
+            if (ctx->term_hidden) {
+                ctx->term_hidden = 0;
+                ctx->shm->surfaces[ctx->term_slot].flags |=
                     COPLAND_SURF_VISIBLE;
             }
-            ctx->active = i;
-            sprach_raise_window(ctx, i);
-            ctx->last_tbar_active = -999;
+            if (ctx->term_desktop != ctx->desktop_idx)
+                sprach_switch_desktop(ctx, ctx->term_desktop);
+            ctx->active = -1;
+            sprach_raise_surface(ctx, ctx->term_slot);
+            focus_fg_slot = -1;
             ctx->shm->dirty = 1;
-            ser_puts("[SPRACH] Rule+N: window ");
-            print_u32((uint32_t)i);
-            ser_puts("\n");
+            ser_puts("[SPRACH] dock: terminal focused\n");
             return;
         }
-        seen++;
-    }
-    if (ctx->term_slot >= 0 && seen == idx) {
-        if (ctx->term_hidden) {
-            ctx->term_hidden = 0;
-            ctx->shm->surfaces[ctx->term_slot].flags |=
-                COPLAND_SURF_VISIBLE;
+        /* Already running?  Bring it forward instead of starting a
+         * second copy (a second calculator is never what was meant). */
+        for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+            struct sprach_client *c = &ctx->clients[i];
+            if (c->slot < 0 || c->app != cat)
+                continue;
+            sprach_client_restore(ctx, c);
+            focus_fg_slot = c->slot;
+            ctx->active = -1;
+            ser_puts("[SPRACH] dock: app focused (");
+            ser_puts(sp_catalog[cat].name);
+            ser_puts(")\n");
+            return;
         }
+        sprach_launch_app(ctx, cat);
+        return;
+    }
+
+    /* DOCK_WIN: an unpinned running window. */
+    {
+        struct sprach_client *c = &ctx->clients[en->client];
+        if (!c || c->slot < 0)
+            return;
+        sprach_client_restore(ctx, c);
+        focus_fg_slot = c->slot;
         ctx->active = -1;
-        sprach_raise_surface(ctx, ctx->term_slot);
-        ctx->last_tbar_active = -999;
-        ctx->shm->dirty = 1;
-        ser_puts("[SPRACH] Rule+N: terminal\n");
-        return;
     }
-    if (seen == idx) {   /* launchpad grid icon slot */
-        sprach_launchpad_toggle(ctx, 1);
-        return;
-    }
-    ser_puts("[SPRACH] Rule+N: no such dock entry\n");
 }
 
+/* Spawn a catalog app.  The child exits immediately after the spawn
+ * request, exactly like the Super+E path. */
+void sprach_launch_app(struct sprach_ctx *ctx, int cat_idx)
+{
+    int pid;
+
+    if (cat_idx < 0 || cat_idx >= sp_catalog_n)
+        return;
+    if (sp_catalog[cat_idx].w == TERM_WIN_W) {
+        sprach_spawn_terminal(ctx);
+        return;
+    }
+    if (sp_catalog[cat_idx].w == FM_SURF_W) {
+        sprach_launch_fm(ctx);
+        return;
+    }
+    ser_puts("[SPRACH] dock launch: ");
+    ser_puts(sp_catalog[cat_idx].path);
+    ser_puts("\n");
+    pid = musr_sc_fork();
+    if (pid == 0) {
+        int r = m4k_spawn(sp_catalog[cat_idx].path, 0);
+        ser_puts("[SPRACH] launch failed (ret=");
+        print_u32((uint32_t)r);
+        ser_puts(")\n");
+        m4k_exit(1);
+    }
+    if (pid < 0)
+        ser_puts("[SPRACH] launch fork failed\n");
+}
 void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
 {
     if (desk < 0 || desk >= SPRACH_DESKTOPS || desk == ctx->desktop_idx)
@@ -4397,6 +4950,26 @@ void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
             ctx->sd_hid_mask |= 1u << SPRACH_WINDOW_COUNT;
         }
     }
+    /* Client windows: a workspace switch has to take their surfaces
+     * with it, otherwise every app stays visible on every desktop and
+     * the whole concept is decorative. */
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+        struct sprach_client *c = &ctx->clients[i];
+        int vis;
+        if (c->slot < 0)
+            continue;
+        vis = (c->desktop == desk) && !c->hidden;
+        if (vis)
+            ctx->shm->surfaces[c->slot].flags |= COPLAND_SURF_VISIBLE;
+        else
+            ctx->shm->surfaces[c->slot].flags &= ~COPLAND_SURF_VISIBLE;
+        if (ctx->show_desktop_mode && vis) {
+            c->hidden = 1;
+            ctx->shm->surfaces[c->slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+            ctx->sd_surf_mask |= 1u << c->slot;
+        }
+    }
     ctx->last_tbar_active = -999;   /* dock indicator follows */
     sprach_draw_menubar(ctx);
     ctx->shm->dirty = 1;
@@ -4405,44 +4978,6 @@ void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
     ser_puts("\n");
 }
 
-/* Activate the Nth dock entry (windows left-to-right, then terminal,
- * then launcher): Rule+N / Alt+N. */
-static void sprach_dock_activate_index(struct sprach_ctx *ctx, int n)
-{
-    int seen = 0;
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-        if (ctx->wins[i].slot < 0)
-            continue;
-        if (seen == n) {
-            if (ctx->wins[i].desktop != ctx->desktop_idx)
-                sprach_switch_desktop(ctx, ctx->wins[i].desktop);
-            if (ctx->wins[i].hidden) {
-                ctx->wins[i].hidden = 0;
-                ctx->shm->surfaces[ctx->wins[i].slot].flags |=
-                    COPLAND_SURF_VISIBLE;
-            }
-            ctx->active = i;
-            sprach_raise_window(ctx, i);
-            ctx->last_tbar_active = -999;
-            ctx->shm->dirty = 1;
-            return;
-        }
-        seen++;
-    }
-    if (seen == n && ctx->term_slot >= 0) {
-        if (ctx->term_desktop != ctx->desktop_idx)
-            sprach_switch_desktop(ctx, ctx->term_desktop);
-        if (ctx->term_hidden) {
-            ctx->term_hidden = 0;
-            ctx->shm->surfaces[ctx->term_slot].flags |=
-                COPLAND_SURF_VISIBLE;
-        }
-        ctx->active = -1;
-        sprach_raise_surface(ctx, ctx->term_slot);
-        ctx->last_tbar_active = -999;
-        ctx->shm->dirty = 1;
-    }
-}
 
 /* ── Z-order: raise a surface slot to the top of the window stack ──
  * Excludes the menubar and taskbar slots; any other in-use surface is
@@ -4511,6 +5046,7 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
                              : ctx->wmenu_slot;
         ctx->mbmenu_slot = (ctx->mbmenu_slot == top) ? slot
                               : ctx->mbmenu_slot;
+        ctx->sw_slot = (ctx->sw_slot == top) ? slot : ctx->sw_slot;
         if (slot < 32)
             focus_seen_mask |= (1u << slot);   /* client relocated */
     }
@@ -4531,6 +5067,25 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
      * pointing at the old one, so closing the menu cleared the flags of
      * an unrelated surface and the dropdown stayed on screen. */
     ctx->mbmenu_slot = (ctx->mbmenu_slot == slot) ? f : ctx->mbmenu_slot;
+    ctx->sw_slot = (ctx->sw_slot == slot) ? f : ctx->sw_slot;
+
+    /* A client window has no process-local slot cache, but the
+     * registry does: if the surface we just relocated is a tracked
+     * client, its entry (and the sticky keyboard binding) must follow
+     * it, or the very next frame retires the window as "gone" and the
+     * dock icon, desktop assignment and maximise state are lost. */
+    {
+        struct sprach_client *c = sprach_client_by_slot(ctx, slot);
+        if (c) {
+            c->slot = f;
+            if (f < COPLAND_MAX_SURFACES) {
+                ga_slot_app[f] = c->app >= 0 ? (int16_t)c->app : -1;
+                ga_slot_app[slot] = -1;
+            }
+        }
+        if (focus_fg_slot == slot)
+            focus_fg_slot = f;
+    }
     if (f < 32)
         focus_seen_mask |= (1u << f);
 }
@@ -4683,6 +5238,34 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
             else
                 sprach_terminal_key(ctx, 0x02);   /* wheel down */
         }
+
+        /* Pointer delivery to the focused guiapp client: press,
+         * release and drags go into the shared event cell.  Without
+         * this every button drawn inside a client window was dead. */
+        {
+            static uint32_t ga_lb;
+            uint32_t lb = (ev.buttons & 1) ? 1u : 0u;
+            struct sprach_client *gc =
+                sprach_client_by_slot(ctx, focus_fg_slot);
+
+            if (gc && gc->slot >= 0 && !gc->hidden &&
+                gc->slot < COPLAND_MAX_SURFACES) {
+                struct copland_surface *cs =
+                    &ctx->shm->surfaces[gc->slot];
+                int clx, cly;
+                m4k_get_mouse_pos(&ctx->mouse_x, &ctx->mouse_y);
+                clx = ctx->mouse_x - (int)cs->x;
+                cly = ctx->mouse_y - (int)cs->y;
+                if (clx >= 0 && clx < (int)cs->w &&
+                    cly >= 0 && cly < (int)cs->h) {
+                    if (lb != ga_lb || (lb && (ev.dx || ev.dy)))
+                        sprach_ga_mouse_post(clx, cly, lb);
+                } else if (ga_lb && !lb) {
+                    sprach_ga_mouse_post(clx, cly, 0);
+                }
+            }
+            ga_lb = lb;
+        }
     }
 
     /* Keep the cached absolute position fresh for painting/hover even
@@ -4789,6 +5372,10 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
     if (!ctx->btn_was_down && ctx->term_drag) {
         ctx->term_drag = 0;
         ser_puts("[SPRACH] TERM DRAG END\n");
+    }
+    if (!ctx->btn_was_down && ctx->client_drag_slot >= 0) {
+        ctx->client_drag_slot = -1;
+        ser_puts("[SPRACH] CLIENT DRAG END\n");
     }
 
     /* ── Corner-drag resize: while the left button is held in the
@@ -4900,6 +5487,36 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
             }
         } else {
             ctx->term_drag = 0;
+        }
+    }
+
+    /* Client-surface drag (every foreign window that is not the
+     * terminal): same 1:1 tracking, clamped so the title bar always
+     * stays grabbable on screen. */
+    if (cursor_moved && !ctx->rmenu_mode && ctx->client_drag_slot >= 0) {
+        int cs = ctx->client_drag_slot;
+        if (cs < COPLAND_MAX_SURFACES &&
+            ctx->shm->surfaces[cs].in_use) {
+            struct copland_surface *csf = &ctx->shm->surfaces[cs];
+            int nx = ctx->mouse_x - ctx->client_drag_dx;
+            int ny = ctx->mouse_y - ctx->client_drag_dy;
+            if (nx < -(int)csf->w + 40)
+                nx = -(int)csf->w + 40;
+            if (nx > SCREEN_W - 40)
+                nx = SCREEN_W - 40;
+            if (ny < WORK_AREA_Y)
+                ny = WORK_AREA_Y;
+            if (ny > SCREEN_H - TASKBAR_H - SPRACH_TITLE_H)
+                ny = SCREEN_H - TASKBAR_H - SPRACH_TITLE_H;
+            if (nx != (int)csf->x || ny != (int)csf->y) {
+                csf->x = nx;
+                csf->y = ny;
+                copland_cmd_push(ctx->shm, COPLAND_CMD_MOVE_SURFACE,
+                                 cs, nx, ny, 0, 0, 0);
+                ctx->shm->dirty = 1;
+            }
+        } else {
+            ctx->client_drag_slot = -1;
         }
     }
 
@@ -5070,17 +5687,225 @@ void sprach_poll_terminal(struct sprach_ctx *ctx)
 
 int sprach_slot_is_ours(struct sprach_ctx *ctx, int i)
 {
-    if (i == ctx->taskbar_slot || i == ctx->menubar_slot ||
-        i == desk_slot || i == ctx->clock_slot ||
-        i == ctx->menu_slot || i == ctx->lp_slot ||
-        i == ctx->panel_slot || i == ctx->wmenu_slot ||
-        i == ctx->mbmenu_slot ||
-        i == ctx->term_slot)
+    if (i < 0 || i >= COPLAND_MAX_SURFACES)
+        return 0;
+    /* Authoritative test: we stamp every surface we create with
+     * COPLAND_SURF_CHROME.  The flag travels with the surface when
+     * raise-to-front relocates it, whereas the cached slot numbers
+     * below go stale on the same move.  Relying on the stale numbers
+     * had two visible consequences: a live client restored from the
+     * dock was retired ("its slot is chrome now") and a 184x52
+     * dropdown got adopted as a client window. */
+    if (ctx->shm->surfaces[i].flags & COPLAND_SURF_CHROME)
         return 1;
-    for (int j = 0; j < SPRACH_WINDOW_COUNT; j++)
-        if (ctx->wins[j].slot == i)
-            return 1;
+    /* Terminal surface: created by the terminal app, managed here. */
+    if (i == ctx->term_slot)
+        return 1;
     return 0;
+}
+
+/* ── Client window registry ──────────────────────────────────────
+ *
+ * Reconciled from the compositor once per frame.  Everything the
+ * desktop shell needs to treat a foreign surface as a first-class
+ * window (Alt+Tab, dock icons, workspaces, minimise/maximise/close)
+ * reads from here; nothing else pokes at clients[] directly. */
+
+struct sprach_client *sprach_client_by_slot(struct sprach_ctx *ctx, int slot)
+{
+    if (slot < 0)
+        return 0;
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++)
+        if (ctx->clients[i].slot == slot)
+            return &ctx->clients[i];
+    return 0;
+}
+
+static int sprach_client_count(struct sprach_ctx *ctx)
+{
+    int n = 0;
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++)
+        if (ctx->clients[i].slot >= 0)
+            n++;
+    return n;
+}
+
+void sprach_clients_sync(struct sprach_ctx *ctx)
+{
+    uint32_t hash = 2166136261u;
+
+    if (!ga_bind_ready)
+        sprach_ga_bind_reset();
+
+    /* 1. Retire entries whose surface is gone (or became chrome). */
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+        struct sprach_client *c = &ctx->clients[i];
+        if (c->slot < 0)
+            continue;
+        /* Slots move when a surface is raised, so re-resolve by the
+         * pixel buffer before deciding the client died.  Without this
+         * a raised window looked "gone" (its old slot became free)
+         * and the dock lost it while the window was still on screen. */
+        if (!ctx->shm->surfaces[c->slot].in_use ||
+            ctx->shm->surfaces[c->slot].buffer_ptr != c->buf) {
+            int found = -1;
+            for (int s = 0; s < COPLAND_MAX_SURFACES; s++) {
+                if (ctx->shm->surfaces[s].in_use &&
+                    ctx->shm->surfaces[s].buffer_ptr == c->buf &&
+                    ctx->shm->surfaces[s].buffer_ptr) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                c->slot = found;
+                continue;
+            }
+        }
+        if (!ctx->shm->surfaces[c->slot].in_use ||
+            sprach_slot_is_ours(ctx, c->slot)) {
+            ser_puts("[SPRACH] CLIENT EXIT slot=");
+            print_u32((uint32_t)c->slot);
+            ser_puts(" (");
+            ser_puts(c->title ? c->title : "?");
+            ser_puts(")\n");
+            c->slot = -1;
+            c->buf = 0;
+            c->title = 0;
+            c->app = -1;
+            c->hidden = 0;
+            c->maximized = 0;
+        }
+    }
+    for (int s = 0; s < COPLAND_MAX_SURFACES; s++) {
+        if (!ctx->shm->surfaces[s].in_use &&
+            !sprach_client_by_slot(ctx, s))
+            ga_slot_app[s] = -1;
+    }
+
+    /* 2. Adopt newly appeared client surfaces. */
+    for (int s = 0; s < COPLAND_MAX_SURFACES; s++) {
+        struct copland_surface *sf = &ctx->shm->surfaces[s];
+        int free_at = -1;
+        struct sprach_client *c;
+
+        if (!sf->in_use || !sf->buffer_ptr)
+            continue;
+        if (sf->w < 50 || sf->h < 50)
+            continue;              /* transient, half-created */
+        if (sprach_slot_is_ours(ctx, s))
+            continue;
+        if (sprach_client_by_slot(ctx, s))
+            continue;
+        for (int i = 0; i < SPRACH_CLIENT_MAX; i++)
+            if (ctx->clients[i].slot < 0) {
+                free_at = i;
+                break;
+            }
+        if (free_at < 0)
+            continue;              /* registry full: ignore the extra */
+
+        sprach_ga_bind_slot(s, (int)sf->w);
+
+        c = &ctx->clients[free_at];
+        c->slot = s;
+        c->buf = sf->buffer_ptr;
+        c->desktop = ctx->desktop_idx;
+        c->hidden = 0;
+        c->maximized = 0;
+        c->nx = (int)sf->x;
+        c->ny = (int)sf->y;
+        c->nw = (int)sf->w;
+        c->nh = (int)sf->h;
+        c->app = ga_slot_app[s];
+        if (c->app < 0 && sf->w == FM_SURF_W)
+            c->app = -2;           /* files manager: layout known */
+        if (c->app >= 0)
+            c->title = sp_catalog[c->app].name;
+        else if (c->app == -2)
+            c->title = "Files";
+        else
+            c->title = "Window";
+        ser_puts("[SPRACH] CLIENT ADD slot=");
+        print_u32((uint32_t)s);
+        ser_puts(" ");
+        print_u32(sf->w);
+        ser_puts("x");
+        print_u32(sf->h);
+        ser_puts(" (");
+        ser_puts(c->title);
+        ser_puts(")\n");
+    }
+
+    /* 3. State hash: lets the dock/desktop repaint only on change. */
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+        struct sprach_client *c = &ctx->clients[i];
+        hash = (hash ^ (uint32_t)(c->slot + 2)) * 16777619u;
+        hash = (hash ^ (uint32_t)(c->hidden ? 1 : 0)) * 16777619u;
+        hash = (hash ^ (uint32_t)(c->desktop + 2)) * 16777619u;
+        hash = (hash ^ (uint32_t)(c->maximized ? 1 : 0)) * 16777619u;
+    }
+    if (hash != ctx->clients_state) {
+        ctx->clients_state = hash;
+        ctx->shm->dirty = 1;
+    }
+}
+
+
+void sprach_client_minimize(struct sprach_ctx *ctx, struct sprach_client *c)
+{
+    if (!c || c->slot < 0 || c->hidden)
+        return;
+    c->hidden = 1;
+    /* Keep the geometry for restore; the surface is simply made
+     * invisible.  A glide animation is skipped on purpose: client
+     * pixels are not ours to animate without tearing. */
+    ctx->shm->surfaces[c->slot].flags &= ~COPLAND_SURF_VISIBLE;
+    if (focus_fg_slot == c->slot)
+        focus_fg_slot = -1;
+    /* Repaint the desktop layer as well: the window's pixels are gone
+     * but the icon layer underneath is only restored by a desk repaint
+     * (Copland composites from the layer buffer, it does not keep the
+     * occluded pixels). */
+    sprach_desktop_paint(ctx);
+    ctx->shm->dirty = 1;
+    ser_puts("[SPRACH] CLIENT MIN slot=");
+    print_u32((uint32_t)c->slot);
+    ser_puts("\n");
+}
+
+void sprach_client_restore(struct sprach_ctx *ctx, struct sprach_client *c)
+{
+    if (!c || c->slot < 0)
+        return;
+    if (c->desktop != ctx->desktop_idx)
+        sprach_switch_desktop(ctx, c->desktop);
+    c->hidden = 0;
+    ctx->shm->surfaces[c->slot].flags |= COPLAND_SURF_VISIBLE;
+    sprach_raise_surface(ctx, c->slot);
+    sprach_desktop_paint(ctx);
+    ctx->shm->dirty = 1;
+    ser_puts("[SPRACH] CLIENT RESTORE slot=");
+    print_u32((uint32_t)c->slot);
+    ser_puts("\n");
+}
+
+
+void sprach_client_close(struct sprach_ctx *ctx, struct sprach_client *c)
+{
+    if (!c || c->slot < 0)
+        return;
+    /* guiapp clients poll COPLAND_SURF_CLOSED and exit on their own,
+     * so this is a graceful request, not a kill.  Clearing VISIBLE as
+     * well gets the window off screen immediately, before the app has
+     * had a chance to notice. */
+    ctx->shm->surfaces[c->slot].flags &= ~COPLAND_SURF_VISIBLE;
+    ctx->shm->surfaces[c->slot].flags |= COPLAND_SURF_CLOSED;
+    sprach_desktop_paint(ctx);
+    ctx->shm->dirty = 1;
+    ser_puts("[SPRACH] CLIENT CLOSE slot=");
+    print_u32((uint32_t)c->slot);
+    ser_puts("\n");
 }
 
 void sprach_poll_new_clients(struct sprach_ctx *ctx)
@@ -5154,7 +5979,6 @@ static void sprach_terminal_key(struct sprach_ctx *ctx, unsigned char ch)
 #define FM_MAILBOX_BASE     0x00610000
 #define FM_MAILBOX_MAGIC    0x464D4B31u   /* "FMK1" */
 #define FM_MAILBOX_SIZE     64
-#define FM_SURF_W           560           /* fm.c FM_W */
 
 struct sprach_fm_mailbox {
     uint32_t magic;
@@ -5201,67 +6025,6 @@ static int sprach_fm_key(struct sprach_ctx *ctx, unsigned char ch)
  * because HMP/probe injection cannot latch a modifier onto a second
  * key — the kernel sees the bare key.  Handlers here run FIRST in the
  * key loop, before any overlay/terminal/FM/ga forwarding. */
-
-/* Alt+Tab: cycle focus through Sprach windows + the terminal, then
- * wrap.  Raises hidden windows (minimized ones come back). */
-static void sprach_cycle_windows(struct sprach_ctx *ctx)
-{
-    /* entries: -1 = terminal, 0..2 = Sprach windows (slot in use) */
-    int order[SPRACH_WINDOW_COUNT + 1];
-    int n = 0;
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
-        if (ctx->wins[i].slot >= 0)
-            order[n++] = i;
-    if (ctx->term_slot >= 0)
-        order[n++] = -1;
-    if (n == 0) {
-        ser_puts("[SPRACH] Alt+Tab: no windows\n");
-        return;
-    }
-    /* Find the focused entry and advance past it.  Nothing matches
-     * when no demo window is active and the terminal is not in the
-     * list; starting from -1 then yields next = 0 (order[0]), where
-     * the old "cur = 0" default went straight to order[1] and skipped
-     * the first entry.  The terminal entry is -1 and ctx->active is
-     * -1 while it is focused, so the plain compare covers it. */
-    int cur = -1;
-    for (int i = 0; i < n; i++) {
-        if (order[i] == ctx->active) {
-            cur = i;
-            break;
-        }
-    }
-    int next = (cur + 1) % n;
-    if (order[next] == -1) {
-        if (ctx->term_hidden) {
-            ctx->term_hidden = 0;
-            ctx->shm->surfaces[ctx->term_slot].flags |=
-                COPLAND_SURF_VISIBLE;
-        }
-        ctx->active = -1;
-        sprach_raise_surface(ctx, ctx->term_slot);
-        ctx->last_tbar_active = -999;
-        ctx->shm->dirty = 1;
-        ser_puts("[SPRACH] Alt+Tab: terminal\n");
-    } else {
-        int i = order[next];
-        if (ctx->wins[i].desktop != ctx->desktop_idx)
-            sprach_switch_desktop(ctx, ctx->wins[i].desktop);
-        if (ctx->wins[i].hidden) {
-            ctx->wins[i].hidden = 0;
-            ctx->shm->surfaces[ctx->wins[i].slot].flags |=
-                COPLAND_SURF_VISIBLE;
-        }
-        ctx->active = i;
-        sprach_raise_window(ctx, i);
-        ctx->last_tbar_active = -999;
-        ctx->shm->dirty = 1;
-        ser_puts("[SPRACH] Alt+Tab: window ");
-        print_u32((uint32_t)i);
-        ser_puts("\n");
-    }
-}
-
 /* Super+D: toggle show-desktop — minimize every window (incl. ga
  * apps' foreign surfaces), or restore the ones this toggle hid. */
 static void sprach_show_desktop(struct sprach_ctx *ctx)
@@ -5293,6 +6056,17 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
         }
         /* Foreign surfaces (ga apps, FM): hide the visible ones and
          * record which, so the restore re-shows only these. */
+        for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+            struct sprach_client *c = &ctx->clients[i];
+            if (c->slot < 0 || c->hidden)
+                continue;
+            if (c->desktop != ctx->desktop_idx)
+                continue;
+            c->hidden = 1;
+            ctx->shm->surfaces[c->slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+            ctx->sd_surf_mask |= 1u << c->slot;
+        }
         for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
             if (!ctx->shm->surfaces[i].in_use ||
                 i == ctx->taskbar_slot || i == ctx->menubar_slot ||
@@ -5335,6 +6109,11 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
             if (ctx->term_desktop == ctx->desktop_idx)
                 ctx->shm->surfaces[ctx->term_slot].flags |=
                     COPLAND_SURF_VISIBLE;
+        }
+        for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+            struct sprach_client *c = &ctx->clients[i];
+            if (c->slot >= 0 && (ctx->sd_surf_mask & (1u << c->slot)))
+                c->hidden = 0;
         }
         for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
             if (!ctx->shm->surfaces[i].in_use ||
@@ -5382,7 +6161,7 @@ static void sprach_mbmenu_open_at(struct sprach_ctx *ctx, int idx)
         return;
     }
     ctx->mbmenu_open = idx;
-    ctx->mbmenu_n = sprach_mb_count(idx);
+    ctx->mbmenu_n = sprach_mb_count(ctx, idx);
     ctx->mbmenu_x = sprach_mb_title_x(idx - 1) - 6;
     ctx->mbmenu_hover = -1;
     if (ctx->mbmenu_x + MBMENU_W > SCREEN_W)
@@ -5407,19 +6186,31 @@ static void sprach_mbmenu_activate(struct sprach_ctx *ctx, int mi)
     sprach_mbmenu_close(ctx);
 
     if (which == 1) {                    /* Window */
-        if (idx >= 0) {
-            if (mi == 0)
+        int cmod = mb_win_is_client(ctx);
+        int act = mb_win_action(mi, cmod);
+
+        if (cmod) {
+            struct sprach_client *c =
+                sprach_client_by_slot(ctx, focus_fg_slot);
+            if (c) {
+                if (act == 0)
+                    sprach_client_minimize(ctx, c);
+                else
+                    sprach_client_close(ctx, c);
+            }
+        } else if (idx >= 0) {
+            if (act == 0)
                 sprach_win_minimize(ctx, idx);
-            else if (mi == 1)
+            else if (act == 1)
                 sprach_win_toggle_max(ctx, idx);
-            else if (mi == 2)
+            else if (act == 2)
                 sprach_win_close(ctx, idx);
         } else if (ctx->term_slot >= 0) {
-            if (mi == 0)
+            if (act == 0)
                 sprach_term_minimize(ctx);
-            else if (mi == 1)
+            else if (act == 1)
                 sprach_term_toggle_max(ctx);
-            else if (mi == 2)
+            else if (act == 2)
                 sprach_term_close(ctx);
         }
         ser_puts("[SPRACH] Window menu item ");
@@ -5484,34 +6275,12 @@ static void sprach_launch_fm(struct sprach_ctx *ctx)
 }
 
 /* ── Generic GUI-app keyboard dispatch ──
- * Standalone Copland clients (clock/logview/info/automission/backup,
- * built on guiapp.h) each register a key mailbox with their own magic
- * and a WINDOW WIDTH UNIQUE PER APP.  When such a window is the
- * top-most non-chrome surface, keystrokes go to its mailbox. */
+ * Every client that is not the terminal gets its keystrokes through a
+ * small ring mailbox in its own address space.  The app is identified
+ * by the slot binding (ga_slot_app[]), which sprach_clients_sync()
+ * fills the moment the surface appears; the width is only a fallback
+ * for a keystroke that races the adoption pass. */
 #define GA_MAILBOX_SIZE 64
-struct sprach_ga_ref {
-    int         w;          /* unique surface width */
-    uint32_t    addr;       /* mailbox address */
-    uint32_t    magic;      /* mailbox magic */
-};
-static const struct sprach_ga_ref ga_apps[] = {
-    { 260, 0x00630000u, 0x43414C31u },   /* calcg  "CAL1" (calc_gui) */
-    { 268, 0x00640000u, 0x434C4B31u },   /* clock   "CLK1" */
-    { 420, 0x00650000u, 0x4C475631u },   /* logview "LGV1" */
-    { 380, 0x00660000u, 0x494E4631u },   /* info    "INF1" */
-    { 340, 0x00670000u, 0x414D5331u },   /* automission "AMS1" */
-    { 400, 0x00680000u, 0x424B5031u },   /* backup  "BKP1" */
-    { 460, 0x00690000u, 0x53594D31u },   /* sysmon  "SYM1" */
-    { 382, 0x006A0000u, 0x4D503100u },   /* mpl4yer "MP1 " */
-    { 360, 0x006B0000u, 0x434C3200u },   /* cal     "CL2\0" */
-    { 424, 0x006C0000u, 0x44534B31u },   /* disk    "DSK1" */
-    { 384, 0x006D0000u, 0x50524631u },   /* pref    "PRF1" */
-    { 640, 0x00620000u, 0x414C5431u },   /* altr2   "ALT1" (VSCode editor;
-                                           * kept out of ctx->wins[] so the
-                                           * generic width dispatch above
-                                           * reaches this entry) */
-    { 428, 0x006E0000u, 0x554B4954u },   /* uikit-demo "UKIT" */
-};
 
 static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
                         uint32_t mods)
@@ -5540,15 +6309,17 @@ static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
         if (ctx->wins[i].slot == top)
             return 0;
 
-    for (unsigned i = 0;
-         i < sizeof(ga_apps) / sizeof(ga_apps[0]); i++) {
-        if (ctx->shm->surfaces[top].w != ga_apps[i].w)
-            continue;
+    int app = (top < COPLAND_MAX_SURFACES) ? ga_slot_app[top] : -1;
+    if (app < 0)
+        app = sprach_app_for_width((int)ctx->shm->surfaces[top].w);
+    if (app < 0 || sp_catalog[app].addr == 0)
+        return 0;                     /* app has no key mailbox */
+    {
         volatile struct {
             uint32_t magic, write_idx, read_idx;
             unsigned char buf[GA_MAILBOX_SIZE];
-        } *mb = (volatile void *)ga_apps[i].addr;
-        if (mb->magic != ga_apps[i].magic)
+        } *mb = (volatile void *)sp_catalog[app].addr;
+        if (sp_catalog[app].magic && mb->magic != sp_catalog[app].magic)
             return 0;                 /* app not running */
         uint32_t next = (mb->write_idx + 1) % GA_MAILBOX_SIZE;
         if (next == mb->read_idx)
@@ -5557,7 +6328,6 @@ static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
         mb->write_idx = next;
         return 1;
     }
-    return 0;
 }
 /* Window-control hit test with a hit box larger than the painted dot.
  *
@@ -5620,6 +6390,12 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
 static void sprach_handle_click(struct sprach_ctx *ctx)
 {
     int hit = 0;
+
+    /* Any click dismisses the Alt+Tab plate before it can land on the
+     * surface underneath (the plate is purely informational; the
+     * focus change already happened when the chord fired). */
+    if (ctx->alt_open)
+        sprach_alt_close(ctx);
 
     /* Click-outside-to-dismiss for the menubar dropdown.  Doing this
      * first keeps every other hit-test unaffected: a click inside the
@@ -5836,84 +6612,19 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                 hit = 1;
             }
 
-            /* Dock icon hit-test (32x32 icons) */
+            /* Dock icon hit-test: one entry table shared with the
+             * painter and with sprach_dock_hit(), so a click can never
+             * land on a different icon than the one under the cursor. */
             if (!hit &&
-                ctx->mouse_y >= SCREEN_H - TASKBAR_H && ctx->mouse_y < SCREEN_H) {
-                int icon_y = (TASKBAR_H - DOCK_ICON_SIZE) / 2;
-                int my = ctx->mouse_y - (SCREEN_H - TASKBAR_H) - icon_y;
-                if (my >= 0 && my < DOCK_ICON_SIZE) {
-                    /* Far-left launchpad grid icon */
-                    if (ctx->mouse_x >= DOCK_PAD &&
-                        ctx->mouse_x < DOCK_PAD + DOCK_ICON_SIZE) {
-                        sprach_launchpad_toggle(ctx, !ctx->lp_open);
-                        hit = 1;
-                    }
-                    int bx = DOCK_PAD + DOCK_ICON_PITCH;
-                    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
-                        if (ctx->wins[i].slot < 0)
-                            continue;   /* closed: icon removed */
-                        if (ctx->mouse_x >= bx &&
-                            ctx->mouse_x < bx + DOCK_ICON_SIZE) {
-                            if (ctx->wins[i].hidden) {
-                                ctx->wins[i].hidden = 0;
-                                ctx->shm->surfaces[ctx->wins[i].slot].flags |=
-                                    COPLAND_SURF_VISIBLE;
-                                /* glide out of the dock icon */
-                                sprach_anim_restore_win(ctx, i);
-                            }
-                            ctx->active = i;
-                            sprach_raise_window(ctx, i);
-                            hit = 1;
-                            ctx->last_tbar_active = -999;
-                            ser_puts("[SPRACH] Dock icon clicked, window ");
-                            print_u32((uint32_t)i);
-                            ser_puts("\n");
-                            break;
-                        }
-                        bx += DOCK_ICON_PITCH;
-                    }
-                    /* Terminal window icon */
-                    if (!hit && ctx->term_slot >= 0 &&
-                        ctx->mouse_x >= bx &&
-                        ctx->mouse_x < bx + DOCK_ICON_SIZE) {
-                        if (ctx->term_hidden) {
-                            ctx->term_hidden = 0;
-                            ctx->shm->surfaces[ctx->term_slot].flags |=
-                                COPLAND_SURF_VISIBLE;
-                            sprach_anim_restore_term(ctx);
-                        }
-                        ctx->active = -1;
-                        sprach_raise_surface(ctx, ctx->term_slot);
-                        hit = 1;
-                        ctx->last_tbar_active = -999;
-                        ser_puts("[SPRACH] Dock icon clicked: terminal\n");
-                    }
-                    /* Far-right launcher icon: spawn or focus terminal */
-                    if (!hit) {
-                        int lx = SCREEN_W - DOCK_ICON_SIZE - DOCK_PAD;
-                        if (ctx->mouse_x >= lx &&
-                            ctx->mouse_x < lx + DOCK_ICON_SIZE) {
-                            if (ctx->term_slot < 0) {
-                                ser_puts("[SPRACH] dock launch: terminal\n");
-                                sprach_spawn_terminal(ctx);
-                            } else {
-                                if (ctx->term_hidden) {
-                                    ctx->term_hidden = 0;
-                                    ctx->shm->surfaces[ctx->term_slot].flags |=
-                                        COPLAND_SURF_VISIBLE;
-                                    sprach_anim_restore_term(ctx);
-                                }
-                                ctx->active = -1;
-                                sprach_raise_surface(ctx, ctx->term_slot);
-                                ser_puts("[SPRACH] dock: terminal focused\n");
-                            }
-                            hit = 1;
-                            ctx->last_tbar_active = -999;
-                        }
-                    }
+                ctx->mouse_y >= SCREEN_H - TASKBAR_H &&
+                ctx->mouse_y < SCREEN_H) {
+                int de = sprach_dock_hit(ctx, ctx->mouse_x, ctx->mouse_y);
+                if (de >= 0) {
+                    sprach_dock_activate(ctx, de);
+                    hit = 1;
+                    ctx->last_tbar_active = -999;
                 }
             }
-
 
             /* Terminal window chrome hit-test (client window; typically
              * topmost when raised) */
@@ -6069,22 +6780,39 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     if (lx >= 0 && lx < (int)fs->w &&
                         ly >= 0 && ly < (int)fs->h) {
                         int is_ga = 0, has_close = 1;
-                        for (unsigned g = 0;
-                             g < sizeof(ga_apps) / sizeof(ga_apps[0]);
-                             g++)
-                            if ((int)fs->w == ga_apps[g].w) {
-                                is_ga = 1;
-                                if (ga_apps[g].w == 640)
-                                    has_close = 0; /* altr2: no close box */
-                            }
+                        int gapp = ga_slot_app[top];
+                        if (gapp < 0)
+                            gapp = sprach_app_for_width((int)fs->w);
+                        if (gapp >= 0) {
+                            is_ga = 1;
+                            if (sp_catalog[gapp].w == 640)
+                                has_close = 0; /* altr: no close box */
+                        }
                         if (fs->w == FM_SURF_W)
                             is_ga = 1;
-                        if (is_ga && ly < 18) {
+                        /* Close box.  Every guiapp window paints a
+                         * 12x12 "x" in the top-right of its own title
+                         * bar, but the hit box was a fixed 12-px strip
+                         * (w-15..w-3) taken from the 560-px file
+                         * manager, so a click on a wider window's "x"
+                         * missed it and started a DRAG instead.  Use
+                         * the whole top-right corner, and route the
+                         * close through the registry so the client is
+                         * also told COPLAND_SURF_CLOSED (clearing
+                         * VISIBLE alone only hides it now). */
+                        if (is_ga && ly < 20) {
                             if (has_close &&
-                                lx >= (int)fs->w - 15 && lx < (int)fs->w - 3) {
-                                fs->flags &= ~COPLAND_SURF_VISIBLE;
-                                ctx->shm->dirty = 1;
+                                lx >= (int)fs->w - 20) {
+                                struct sprach_client *cc =
+                                    sprach_client_by_slot(ctx, top);
                                 ser_puts("[SPRACH] APP CLOSE (ask client to exit)\n");
+                                if (cc) {
+                                    sprach_client_close(ctx, cc);
+                                } else {
+                                    fs->flags &= ~COPLAND_SURF_VISIBLE;
+                                    fs->flags |= COPLAND_SURF_CLOSED;
+                                    ctx->shm->dirty = 1;
+                                }
                                 /* Focus-policy fix (2026-09-19): closing the
                                  * top-most client via its red box must hand
                                  * the focus to the next window NOW (the
@@ -6096,13 +6824,31 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                                 focus_fg_slot = -1;
                                 sprach_focus_fallback(ctx);
                             } else {
+                                uint32_t bp = fs->buffer_ptr;
                                 ser_puts("[SPRACH] FOCUS CLICK app ");
                                 print_u32((uint32_t)fs->w);
                                 ser_puts("x");
                                 print_u32((uint32_t)fs->h);
                                 ser_puts("\n");
                                 sprach_focus_foreign(ctx, top);
+                                /* The raise relocates the surface into a
+                                 * free slot (z-order IS slot order), so
+                                 * the pointer `fs` is stale: locate the
+                                 * live slot by its buffer address before
+                                 * arming the drag. */
+                                for (int si = 0; si < COPLAND_MAX_SURFACES;
+                                     si++)
+                                    if (ctx->shm->surfaces[si].in_use &&
+                                        ctx->shm->surfaces[si].buffer_ptr ==
+                                            bp) {
+                                        top = si;
+                                        break;
+                                    }
                                 focus_fg_slot = top;
+                                ctx->client_drag_slot = top;
+                                ctx->client_drag_dx = lx;
+                                ctx->client_drag_dy = ly;
+                                ser_puts("[SPRACH] CLIENT DRAG START\n");
                             }
                             hit = 1;
                         }
@@ -6272,6 +7018,23 @@ void _start(void)
     }
     ctx.dock_hover = -1;
     ctx.dock_hover_painted = -2;
+    ctx.sw_slot = -1;
+    ctx.alt_open = 0;
+    ctx.alt_sel = -1;
+    ctx.alt_n = 0;
+    ctx.alt_tick = 0;
+    ctx.clients_state = 0;
+    for (int ci = 0; ci < SPRACH_CLIENT_MAX; ci++) {
+        ctx.clients[ci].slot = -1;
+        ctx.clients[ci].desktop = 0;
+        ctx.clients[ci].hidden = 0;
+        ctx.clients[ci].maximized = 0;
+        ctx.clients[ci].nx = ctx.clients[ci].ny = 0;
+        ctx.clients[ci].nw = ctx.clients[ci].nh = 0;
+        ctx.clients[ci].title = 0;
+        ctx.clients[ci].app = -1;
+    }
+    sprach_ga_bind_reset();
     ctx.rmenu_mode = 0;
     ctx.rmenu_x = 0;
     ctx.rmenu_y = 0;
@@ -6287,6 +7050,9 @@ void _start(void)
     ctx.drag_dx = 0;
     ctx.drag_dy = 0;
     ctx.term_drag = 0;
+    ctx.client_drag_slot = -1;
+    ctx.client_drag_dx = 0;
+    ctx.client_drag_dy = 0;
     ctx.term_drag_dx = 0;
     ctx.term_drag_dy = 0;
     {
@@ -6348,6 +7114,9 @@ void _start(void)
         ser_puts("[SPRACH] warning: window menu creation failed\n");
     if (sprach_create_launchpad(&ctx) != 0)
         ser_puts("[SPRACH] warning: launchpad creation failed\n");
+    if (sprach_create_switcher(&ctx) != 0)
+        ser_puts("[SPRACH] warning: switcher creation failed\n");
+    sprach_app_catalog_check();
 
     /* Initial full draw + composite */
     {
@@ -6372,6 +7141,14 @@ void _start(void)
     ser_puts("[SPRACH] Bar init OK (menubar painted, slot=");
     print_u32((uint32_t)ctx.menubar_slot);
     ser_puts(")\n");
+    sprach_draw_menubar(&ctx);
+    sprach_commit_layout(&ctx);
+    /* Paint once more now that commit_layout has bound the protocol
+     * surfaces.  The dock's surface did not exist during the draw
+     * above, so its pixels sat in the staging buffer and the compositor
+     * had nothing to show: the dock stayed blank until the first click
+     * forced a repaint. */
+    sprach_draw_taskbar(&ctx);
     sprach_draw_menubar(&ctx);
     sprach_commit_layout(&ctx);
     shm->dirty = 1;
@@ -6472,6 +7249,10 @@ void _start(void)
          * the child registers its surface asynchronously) ── */
         sprach_poll_terminal(&ctx);
         sprach_poll_new_clients(&ctx);
+        /* Reconcile the client registry with the compositor before
+         * anything reads it (dock, Alt+Tab, workspace switching). */
+        sprach_clients_sync(&ctx);
+        sprach_alt_tick(&ctx);
 
         /* ── Mode tick (may change window positions) ── */
         int old_active = ctx.active;
@@ -6585,7 +7366,7 @@ void _start(void)
             /* Global chord shortcuts (kernel pre-mapped 0x03..0x05).
              * Run FIRST — before overlays and every forward path. */
             if (ev.ascii_char == 0x03) {
-                sprach_cycle_windows(&ctx);
+                sprach_alt_tab(&ctx, 0);
                 continue;
             }
             if (ev.ascii_char == 0x04) {
@@ -6698,10 +7479,30 @@ void _start(void)
                 continue;
             }
 
-            /* Terminal window active → forward the keystroke */
-            if (ctx.active < 0 && ctx.term_slot >= 0 &&
+            /* Terminal window active → forward the keystroke.
+             *
+             * The test used to be ctx.active < 0, which is true for
+             * EVERY foreign client, not just the terminal: with a
+             * terminal open, the file manager could never receive a
+             * keystroke because this branch swallowed them all.
+             * focus_fg_slot < 0 means "no foreign client holds the
+             * focus", i.e. the terminal is the front window.  Ctrl
+             * chords arrive as raw ASCII, so translate them to the
+             * control codes a shell expects (Ctrl+C = 0x03). */
+            if (focus_fg_slot < 0 && ctx.term_slot >= 0 &&
                 !ctx.term_hidden) {
-                sprach_terminal_key(&ctx, ev.ascii_char);
+                unsigned char tch = ev.ascii_char;
+                if ((ev.modifiers & M4K_MOD_CTRL)) {
+                    if (tch >= 'a' && tch <= 'z')
+                        tch = (unsigned char)(tch - 'a' + 1);
+                    else if (tch >= 'A' && tch <= 'Z')
+                        tch = (unsigned char)(tch - 'A' + 1);
+                    else if (tch == ' ')
+                        tch = 0x00;
+                    else if (tch == '[')
+                        tch = 0x1B;
+                }
+                sprach_terminal_key(&ctx, tch);
                 continue;
             }
 

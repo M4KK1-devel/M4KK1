@@ -35,36 +35,18 @@ extern char cwd[256];
 
 /* ══════════════ tiny 5x7 font (same table as calc/fm) ══════════════ */
 static const uint8_t ga_font5x7[96][5] = {
-    {0,0,0,0,0},{0,0x7F,0,0,0},{0,0x7F,0,0,0},{0x21,0x7F,0x21,0x7F,0x21},
-    {0x14,0x7F,0x7F,0x14,0x7F},{0x24,0x2A,0x7F,0x2A,0x12},{0x23,0x13,0x08,0x64,0x62},
-    {0x36,0x49,0x55,0x22,0x50},{0,0x05,0x03,0,0},{0,0x1C,0x22,0x41,0},
-    {0x14,0x7F,0x41,0x7F,0x14},{0x08,0x3E,0x41,0x3E,0x08},{0,0x08,0x08,0,0},
-    {0x08,0x08,0x3E,0x08,0x08},{0,0xA0,0x60,0,0},{0x08,0x08,0x08,0x08,0x08},
-    {0x3E,0x51,0x49,0x45,0x3E},{0,0x42,0x7F,0x40,0},{0x42,0x61,0x51,0x49,0x46},
-    {0x21,0x45,0x4B,0x4D,0x33},{0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},
-    {0x3C,0x4A,0x49,0x48,0x30},{0x01,0x71,0x09,0x05,0x03},{0x36,0x49,0x49,0x49,0x36},
-    {0x06,0x49,0x49,0x29,0x1E},{0,0x36,0x36,0,0},{0,0x41,0x36,0x08,0},
-    {0x08,0x14,0x14,0x08,0x3E},{0x08,0x14,0x22,0x22,0x3E},{0x3E,0x08,0x14,0x22,0x3E},
-    {0x46,0x29,0x19,0x09,0x07},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x41,0x41,0x41,0x3E},
-    {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x49,0x49,0x3A},
-    {0x7F,0x08,0x08,0x08,0x7F},{0,0x41,0x7F,0x41,0},{0x20,0x40,0x41,0x3F,0x01},
-    {0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},{0x7F,0x02,0x0C,0x02,0x7F},
-    {0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},
-    {0x3E,0x41,0x51,0x21,0x5E},{0x7F,0x09,0x19,0x29,0x46},{0x26,0x49,0x49,0x49,0x32},
-    {0x01,0x01,0x7F,0x01,0x01},{0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
-    {0x3F,0x40,0x38,0x40,0x3F},{0x63,0x14,0x08,0x14,0x63},{0x07,0x08,0x70,0x08,0x07},
-    {0x61,0x51,0x49,0x45,0x43},{0,0x7F,0x41,0x41,0},{0x02,0x04,0x08,0x10,0x20},
-    {0,0x41,0x41,0x7F,0},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},
-    {0,0x01,0x02,0x04,0},{0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},
-    {0x38,0x44,0x44,0x44,0x20},{0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},
-    {0x08,0x7E,0x09,0x01,0x02},{0x0C,0x52,0x52,0x52,0x3E},{0x7F,0x08,0x04,0x04,0x78},
-    {0,0x44,0x7D,0x40,0},{0x20,0x40,0x44,0x3D,0x08},{0x7F,0x10,0x28,0x44,0},
-    {0,0x41,0x7F,0x40,0},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},
-    {0x38,0x44,0x44,0x44,0x38},{0xFC,0x24,0x24,0x24,0x18},{0x18,0x24,0x24,0x18,0xFC},
-    {0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},{0x04,0x3F,0x44,0x40,0x20},
-    {0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,00,0x40,0x3C},
-    {0x44,0x28,0x10,0x28,0x44},{0x0C,0x50,0x50,0x50,0x3C},{0x44,0x64,0x54,0x4C,0x44},
-    {0x08,0x08,0x2A,0x1C,0x08},{0,0,0,0,0},{0x00,0x00,0x00,0x00,0x00},
+    {0,0,0,0,0},{0,0,95,0,0},{0,7,0,7,0},{20,127,20,127,20},{36,42,127,42,18},{35,19,8,100,98},{54,73,85,34,80},{0,5,3,0,0},
+    {0,28,34,65,0},{0,65,34,28,0},{20,8,62,8,20},{8,8,62,8,8},{0,80,48,0,0},{8,8,8,8,8},{0,96,96,0,0},{64,48,8,6,1},
+    {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{34,65,73,73,54},{24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
+    {54,73,73,73,54},{6,73,73,73,62},{0,54,54,0,0},{0,86,54,0,0},{8,20,34,65,0},{20,20,20,20,20},{0,65,34,20,8},{2,1,81,9,6},
+    {50,73,121,65,62},{126,9,9,9,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,65,62},{127,73,73,73,65},{127,9,9,9,1},{62,65,73,73,122},
+    {127,8,8,8,127},{0,65,127,65,0},{32,64,65,63,1},{127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},{127,2,4,8,127},{62,65,65,65,62},
+    {127,9,9,9,6},{62,65,81,33,94},{127,9,25,41,70},{70,73,73,73,49},{1,1,127,1,1},{63,64,64,64,63},{31,32,64,32,31},{127,32,24,32,127},
+    {99,20,8,20,99},{3,4,120,4,3},{97,81,73,69,67},{0,127,65,65,0},{1,6,8,48,64},{0,65,65,127,0},{4,2,1,2,4},{64,64,64,64,64},
+    {0,1,2,4,0},{32,84,84,84,120},{127,68,68,68,56},{56,68,68,68,40},{56,68,68,68,127},{56,84,84,84,24},{8,126,9,1,2},{12,82,82,82,62},
+    {127,4,4,4,120},{0,68,125,64,0},{32,64,68,61,0},{127,16,40,68,0},{0,65,127,64,0},{124,4,120,4,120},{124,4,4,4,120},{56,68,68,68,56},
+    {124,20,20,20,8},{8,20,20,20,124},{124,8,4,4,8},{72,84,84,84,36},{4,63,68,64,32},{60,64,64,32,124},{28,32,64,32,28},{60,64,48,64,60},
+    {68,40,16,40,68},{12,80,80,80,60},{68,100,84,76,68},{8,54,65,65,0},{0,0,127,0,0},{0,65,65,54,8},{2,1,2,4,2},{0,0,0,0,0},
 };
 
 /* ── generic key mailbox (Sprach writes, app drains) ── */
@@ -143,12 +125,46 @@ static int ga_init(struct ga_app *pApp)
 }
 
 /**
- * ga_alive - 0 while the surface is visible; app exits when != 0.
+ * ga_relocate - re-find our surface by pixel buffer.
+ *
+ * The WM is allowed to MOVE a surface to a different slot (that is how
+ * raise-to-front is implemented).  The slot number captured in
+ * ga_init() then points at somebody else's window, so the visibility
+ * flag the WM clears on "Close" is never observed by the owner: the
+ * app kept running and the window stayed on screen.  The pixel buffer
+ * address is unique per app, so it is a reliable identity.
+ * Returns the slot, or -1 when our surface is gone.
+ */
+static int ga_relocate(struct ga_app *pApp)
+{
+    if (!pApp->shm || !pApp->buf)
+        return -1;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        if (pApp->shm->surfaces[i].in_use &&
+            pApp->shm->surfaces[i].buffer_ptr ==
+                (uint32_t)(uintptr_t)pApp->buf) {
+            pApp->slot = i;
+            return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * ga_dead - 1 when the WM wants this app to exit, 0 otherwise.
+ *
+ * Delegates to copland_client_alive() so every Copland client — the
+ * guiapp scaffold and the hand-rolled apps — answers "may I keep
+ * running?" the same way.  Keyed on COPLAND_SURF_CLOSED, not on
+ * VISIBLE: the WM clears VISIBLE for minimise, workspace switch and
+ * Show Desktop, and the app has to survive all three.
  */
 static int ga_dead(struct ga_app *pApp)
 {
-    return !(pApp->shm->surfaces[pApp->slot].flags &
-             COPLAND_SURF_VISIBLE);
+    if (!pApp->shm || !pApp->buf)
+        return 1;
+    return copland_client_alive(pApp->shm, &pApp->slot,
+                                (uint32_t)(uintptr_t)pApp->buf) ? 0 : 1;
 }
 
 /**
@@ -168,10 +184,60 @@ static int ga_getkey(struct ga_app *pApp)
  */
 static void ga_flip(struct ga_app *pApp)
 {
-    struct copland_surface *s = &pApp->shm->surfaces[pApp->slot];
+    struct copland_surface *s;
+    if (!pApp->shm)
+        return;
+    if (!(pApp->slot >= 0 && pApp->slot < COPLAND_MAX_SURFACES &&
+          pApp->shm->surfaces[pApp->slot].in_use &&
+          pApp->shm->surfaces[pApp->slot].buffer_ptr ==
+              (uint32_t)(uintptr_t)pApp->buf))
+        if (ga_relocate(pApp) < 0)
+            return;                /* surface gone: nothing to damage */
+    s = &pApp->shm->surfaces[pApp->slot];
     s->dmg_x = s->x; s->dmg_y = s->y;
     s->dmg_w = s->w; s->dmg_h = s->h;
     pApp->shm->dirty = 1;
+}
+
+/* ── Pointer events ──
+ *
+ * guiapp clients were keyboard-only: the WM had no way to deliver a
+ * click, so every "button" drawn in a client window was decoration.
+ * A single shared event cell carries the latest pointer state to
+ * whichever client holds the focus.  One cell (not a ring) is enough
+ * because a client polls on every tick and only cares about the most
+ * recent press; a ring would need per-app addressing, and the address
+ * space of these mailboxes is already hand-allocated.
+ *
+ * Contract: seq bumps once per delivered event, x/y are WINDOW-LOCAL
+ * pixels, buttons uses 1=left 2=right 4=middle.  A press is a new seq
+ * with buttons != 0; the release is a new seq with buttons == 0 at the
+ * same coordinates. */
+#define GA_MOUSE_ADDR 0x006F0000u
+
+struct ga_mouse_ev {
+    volatile uint32_t seq;
+    volatile int32_t  x, y;
+    volatile uint32_t buttons;
+};
+
+/**
+ * ga_mouse - 1 if a new pointer event arrived since the last call.
+ * Fills only the non-NULL output pointers.
+ */
+static int ga_mouse(int32_t *x, int32_t *y, uint32_t *buttons)
+{
+    static uint32_t seen;
+    volatile struct ga_mouse_ev *m =
+        (volatile struct ga_mouse_ev *)GA_MOUSE_ADDR;
+
+    if (m->seq == seen)
+        return 0;
+    seen = m->seq;
+    if (x) *x = m->x;
+    if (y) *y = m->y;
+    if (buttons) *buttons = m->buttons;
+    return 1;
 }
 
 /* ── clipped draw helpers into app->buf ── */
@@ -299,29 +365,42 @@ static void ga_progress(struct ga_app *pApp, int x, int y,
 }
 
 /** ga_graph - plot a history of 0..1000 permille samples as a
- * filled line graph inside (x,y,w,h).  n = sample count (<= cap). */
+ * filled area chart inside (x,y,w,h).  `samples` holds up to `cap`
+ * entries and `n` of them are valid; the trace is right-aligned so a
+ * short history leaves the left side blank instead of stretching two
+ * samples into half-screen-wide blocks. */
 static void ga_graph(struct ga_app *pApp, int x, int y,
                      int w, int h, const uint16_t *samples,
-                     int n, uint32_t line, uint32_t fill)
+                     int n, int cap, uint32_t line, uint32_t fill)
 {
     ga_rect(pApp, x, y, w, h, 0x00181820);
-    if (n < 2)
-        return;
     /* grid lines every quarter */
     for (int g = 1; g < 4; g++)
         ga_rect(pApp, x, y + h * g / 4, w, 1, 0x00303040);
-    int prev_y = -1;
+    if (cap < 2)
+        cap = 2;
+    if (n > cap)
+        n = cap;
+    if (n < 1)
+        return;
+    /* Area chart: every column is filled from the sample down to the
+     * baseline, then the trace is drawn on top.  The earlier version
+     * only filled BETWEEN consecutive samples, so a flat trace
+     * collapsed to a row of 1px dots and the panels looked empty. */
+    int first = cap - n;
     for (int i = 0; i < n; i++) {
-        int sx = x + i * (w - 1) / (n - 1);
+        int c = first + i;
+        int sx = x + c * (w - 1) / (cap - 1);
+        int nx = (c + 1 < cap) ? x + (c + 1) * (w - 1) / (cap - 1)
+                               : x + w;
+        int cw = nx - sx;
+        if (cw < 1)
+            cw = 1;
         int sy = y + h - 2 - (h - 4) * samples[i] / 1000;
-        if (prev_y >= 0) {
-            /* vertical fill column + line segment */
-            int y0 = prev_y < sy ? prev_y : sy;
-            int y1 = prev_y < sy ? sy : prev_y;
-            ga_rect(pApp, sx, y0, 1, y1 - y0 + 1, fill);
-        }
-        ga_rect(pApp, sx, sy, 1, 1, line);
-        prev_y = sy;
+        if (sy > y + h - 2)
+            sy = y + h - 2;
+        ga_rect(pApp, sx, sy, cw, y + h - sy, fill);
+        ga_rect(pApp, sx, sy, cw, 1, line);
     }
 }
 

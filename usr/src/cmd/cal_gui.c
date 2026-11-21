@@ -73,6 +73,10 @@ static int is_leap(int y)
 
 static int days_in(int y, int m)
 {
+    if (m < 1)
+        m = 1;
+    if (m > 12)
+        m = 12;
     if (m == 2 && is_leap(y))
         return 29;
     return mdays[m - 1];
@@ -82,6 +86,10 @@ static int days_in(int y, int m)
 static int dow(int y, int m, int d)
 {
     static const int t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 1)
+        m = 1;
+    if (m > 12)
+        m = 12;
     if (m < 3)
         y -= 1;
     int w = (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
@@ -179,18 +187,26 @@ static void ensure_cal_dir(void)
 static void load_today(void)
 {
     uint32_t rtc[8];
-    if (musr_sc_rtcread(rtc) == 1) {
-        today_y = 2026;
-        today_m = 9;
-        today_d = 4;
-        /* rtc[0]=sec [1]=min [2]=hour [3]=day [4]=month [5]=year */
-        if (rtc[5] >= 2000 && rtc[5] <= 2099 && rtc[4] >= 1
-            && rtc[4] <= 12 && rtc[3] >= 1 && rtc[3] <= 31) {
-            today_y = (int)rtc[5];
-            today_m = (int)rtc[4];
-            today_d = (int)rtc[3];
+    /* RTCREAD fills {year, month, day, hour, minute, second} and
+     * returns 0 on success.  The old code tested for 1 (so the whole
+     * block never ran), listed the fields backwards, and kept the
+     * fallback INSIDE the success branch — a failed read left
+     * today_y = today_m = 0, which indexed mnames[-1] and produced a
+     * blank month grid with "0000" in the header. */
+    today_y = 2026;
+    today_m = 9;
+    today_d = 4;
+    if (musr_sc_rtcread(rtc) == 0) {
+        if (rtc[0] >= 2000 && rtc[0] <= 2099
+            && rtc[1] >= 1 && rtc[1] <= 12
+            && rtc[2] >= 1 && rtc[2] <= 31) {
+            today_y = (int)rtc[0];
+            today_m = (int)rtc[1];
+            today_d = (int)rtc[2];
         }
     }
+    if (today_m < 1) today_m = 1;
+    if (today_m > 12) today_m = 12;
     cur_y = today_y;
     cur_m = today_m;
     sel_d = today_d;
@@ -206,7 +222,10 @@ static void render(void)
     ga_button(&app, CL_W - 32, GA_TITLE_H + 6, 24, 20, ">", 0);
     char hdr[24];
     int o = 0;
-    const char *mn = mnames[cur_m - 1];
+    int mi = cur_m - 1;
+    if (mi < 0) mi = 0;
+    if (mi > 11) mi = 11;
+    const char *mn = mnames[mi];
     while (*mn) hdr[o++] = *mn++;
     hdr[o++] = ' ';
     hdr[o++] = '0' + (cur_y / 1000) % 10;

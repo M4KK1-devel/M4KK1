@@ -39,7 +39,7 @@ char cwd[256] = "/";
 /* layout */
 #define SM_LIST_X     4
 #define SM_LIST_Y     (GA_TITLE_H + 14)
-#define SM_LIST_W     244
+#define SM_LIST_W     232
 #define SM_LIST_H     208
 #define SM_ROW_H      13
 #define SM_GRAPH_X    254
@@ -49,6 +49,16 @@ char cwd[256] = "/";
 #define SM_HIST       60
 #define SM_BTN_KILL_X SM_LIST_X
 #define SM_BTN_KILL_Y (SM_H - 44)
+
+/* Column anchors.  The header and the rows must be positioned from
+ * the same constants: deriving the header from a hand-counted run of
+ * spaces inside one string broke alignment as soon as the glyph pitch
+ * or the list width changed. */
+#define SM_COL_PID    (SM_LIST_X + 4)
+#define SM_COL_NAME   (SM_LIST_X + 40)
+#define SM_COL_ST     (SM_LIST_X + SM_LIST_W - 10)
+#define SM_NAME_MAX   ((SM_COL_ST - SM_COL_NAME - 6) / 6)
+#define SM_HEAP_Y     (SM_H - 70)
 
 static uint32_t sm_buf[SM_W * SM_H];
 
@@ -136,12 +146,20 @@ static void sm_poll(void)
 
     /* 32-bit safe percentage: libpcc.a's __udivdi3 recurses into
      * itself (infinite recursion -> stack overflow -> hang), so
-     * never emit a 64-bit divide.  (total-free)*1000 computed in
-     * 32 bits; totals here are far below 2^32/1000. */
-    int mem = sinfo.total_ram
-        ? (int)((sinfo.total_ram - sinfo.free_ram) * 1000u
-                / sinfo.total_ram)
-        : 0;
+     * never emit a 64-bit divide.
+     *
+     * The multiply must ALSO stay 32-bit: total_ram is in bytes
+     * (~1.1e9 here), so (used * 1000) wraps past 2^32 and the
+     * Memory graph plotted noise.  Convert to KiB first — 1.0e6 *
+     * 1000 is still comfortably inside 2^32. */
+    int mem = 0;
+    if (sinfo.total_ram) {
+        unsigned totk = sinfo.total_ram / 1024u;
+        unsigned usedk = (sinfo.total_ram - sinfo.free_ram) / 1024u;
+        mem = totk ? (int)(usedk * 1000u / totk) : 0;
+        if (mem > 1000)
+            mem = 1000;
+    }
 
     if (hist_n < SM_HIST) {
         cpu_hist[hist_n] = (uint16_t)cpu;
@@ -188,8 +206,9 @@ static void sm_render(void)
     ga_rect(&app, 0, 0, SM_W, SM_H, 0x00E8E8EC);
     ga_chrome(&app, "System Monitor");
 
-    ga_str(&app, SM_LIST_X, GA_TITLE_H + 3,
-           "PID  NAME              ST", 0x00606060);
+    ga_str(&app, SM_COL_PID,  GA_TITLE_H + 5, "PID",  0x00606060);
+    ga_str(&app, SM_COL_NAME, GA_TITLE_H + 5, "NAME", 0x00606060);
+    ga_str(&app, SM_COL_ST,   GA_TITLE_H + 5, "ST",   0x00606060);
 
     ga_rect(&app, SM_LIST_X, SM_LIST_Y, SM_LIST_W, SM_LIST_H,
             0x00FFFFFF);
@@ -207,11 +226,13 @@ static void sm_render(void)
         }
         char b[12];
         ga_itoa((int)procs[pi].pid, b);
-        ga_str(&app, SM_LIST_X + 3, y + 3, b, fg);
-        ga_str(&app, SM_LIST_X + 42, y + 3, procs[pi].name, fg);
+        ga_str(&app, SM_COL_PID, y + 3, b, fg);
+        ga_str_clip(&app, SM_COL_NAME, y + 3, procs[pi].name,
+                    SM_NAME_MAX, fg);
         char st = procs[pi].state == 1 ? 'R'
-                : procs[pi].state == 2 ? 'S' : 'W';
-        ga_char(&app, SM_LIST_X + SM_LIST_W - 12, y + 3, st, fg);
+                : procs[pi].state == 2 ? 'S'
+                : procs[pi].state == 3 ? 'Z' : 'W';
+        ga_char(&app, SM_COL_ST, y + 3, st, fg);
     }
 
     /* filter box */
@@ -229,27 +250,31 @@ static void sm_render(void)
     /* graphs */
     ga_str(&app, SM_GRAPH_X, SM_LIST_Y - 10, "CPU load", 0x00606060);
     ga_graph(&app, SM_GRAPH_X, SM_LIST_Y, SM_GRAPH_W, SM_G1_H,
-             cpu_hist, hist_n, 0x0030C030, 0x00104A10);
+             cpu_hist, hist_n, SM_HIST, 0x0030C030, 0x00104A10);
     int gy = SM_LIST_Y + SM_G1_H + 24;
     ga_str(&app, SM_GRAPH_X, gy - 10, "Memory", 0x00606060);
     ga_graph(&app, SM_GRAPH_X, gy, SM_GRAPH_W, SM_G2_H,
-             mem_hist, hist_n, 0x00C03030, 0x004A1010);
+             mem_hist, hist_n, SM_HIST, 0x00C03030, 0x004A1010);
 
     /* heap panel: this process's own m4k_libc arena (hardened
      * allocator).  live/free = block counts, frag = share of free
-     * bytes NOT in the largest block (1 = fully fragmented). */
+     * bytes NOT in the largest block (1 = fully fragmented).
+     *
+     * Drawn as one full-width line under the filter box: parked in
+     * the narrow right column it ran past the window edge and lost
+     * the trailing counters. */
     {
-        int hy = gy + SM_G2_H + 14;
-        ga_str(&app, SM_GRAPH_X, hy, "Heap", 0x00606060);
-        char b[80];
+        int hy = SM_HEAP_Y;
+        char b[96];
         int o = 0;
+        APPEND("Heap: ");
         APPEND("live ");
         strcat_num(b, o, (int)hst.live_blocks);
         o = ga_strlen(b);
-        APPEND(" free ");
+        APPEND("  free ");
         strcat_num(b, o, (int)hst.free_blocks);
         o = ga_strlen(b);
-        APPEND(" frag ");
+        APPEND("  frag ");
         if (hst.free_bytes) {
             int frag = (int)((hst.free_bytes - hst.largest_free)
                              * 100 / hst.free_bytes);
@@ -260,15 +285,13 @@ static void sm_render(void)
             APPEND("-");
         }
         o = ga_strlen(b);
-        APPEND(" top ");
+        APPEND("  top ");
         strcat_num(b, o, (int)(hst.top_off / 1024));
         o = ga_strlen(b);
-        APPEND("k");
-        o = ga_strlen(b);
-        APPEND(" bad ");
+        APPEND("K  bad ");
         strcat_num(b, o, (int)(hst.bad_free + hst.double_free
                                + hst.corrupted));
-        ga_str(&app, SM_GRAPH_X + 34, hy, b, 0x00202020);
+        ga_str(&app, SM_LIST_X, hy, b, 0x00505050);
     }
 
     /* buttons */

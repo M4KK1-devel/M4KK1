@@ -46,6 +46,7 @@ static char lstore[LV_MAX_LINES][LV_LINE_BYTES];
 static char lflat[LV_MAX_LINES * LV_LINE_BYTES];
 static int line_count = 0;
 static int top_line = 0;       /* index into the VISIBLE list */
+static int load_state = 2;     /* 0 = ok, 1 = missing, 2 = empty */
 
 /* filter state */
 static char filter_pat[LV_PAT_MAX + 1];
@@ -76,12 +77,18 @@ static void lv_trace(const char *a, const char *b, int n, const char *c)
 static void lv_load(void)
 {
 	int fd = musr_sc_open("/var/log/messages", O_RDONLY);
-	if (fd < 0)
+	if (fd < 0) {
+		load_state = 1;      /* remember why the view is empty */
+		lv_trace("open failed", 0, -1, "");
 		return;
+	}
 	int n = musr_sc_read(fd, lflat, sizeof(lflat) - 1);
 	musr_sc_close(fd);
-	if (n <= 0)
+	if (n <= 0) {
+		load_state = 2;
+		lv_trace("empty file", 0, n, "");
 		return;
+	}
 	lflat[n] = 0;
 	int row = 0, col = 0;
 	for (int i = 0; i < n && row < LV_MAX_LINES; i++) {
@@ -96,6 +103,7 @@ static void lv_load(void)
 	if (col > 0 && row < LV_MAX_LINES)
 		lstore[row][col] = 0;
 	line_count = row + (col > 0 ? 1 : 0);
+	load_state = 0;
 	lv_trace("loaded", 0, line_count, " lines");
 }
 
@@ -143,6 +151,15 @@ static void lv_clamp_top(void)
 		top_line = maxtop;
 }
 
+/* centre one line of text in the log area */
+static void lv_center(int y, const char *s, uint32_t c)
+{
+	int n = ga_strlen(s);
+	if (n * 6 > LV_W)
+		n = LV_W / 6;
+	ga_str(&app, (LV_W - n * 6) / 2, y, s, c);
+}
+
 static void lv_render(void)
 {
 	ga_rect(&app, 0, GA_TITLE_H, LV_W, LV_H - GA_TITLE_H, 0x00181820);
@@ -177,6 +194,30 @@ static void lv_render(void)
 		}
 		y += GA_ROW_H;
 	}
+	/* Empty state.  A blank pane tells the user nothing — say which
+	 * of the three reasons applies and what to do next. */
+	if (lv_vis_count() == 0 && !filter_input) {
+		int cy = GA_TITLE_H + (LV_H - GA_TITLE_H) / 2 - 22;
+		if (filter_len) {
+			lv_center(cy, "No matching lines", 0x00C8C8C8);
+			lv_center(cy + 18, filter_pat, 0x00FFD040);
+			lv_center(cy + 36, "Esc clears the filter",
+				  0x00808080);
+		} else if (load_state == 1) {
+			lv_center(cy, "Log file not found", 0x00C8C8C8);
+			lv_center(cy + 18, "/var/log/messages", 0x00808080);
+			lv_center(cy + 36, "nothing has been logged yet",
+				  0x00808080);
+		} else if (load_state == 2) {
+			lv_center(cy, "Log file is empty", 0x00C8C8C8);
+			lv_center(cy + 18, "/var/log/messages", 0x00808080);
+			lv_center(cy + 36, "no entries have been written",
+				  0x00808080);
+		} else {
+			lv_center(cy, "No entries", 0x00C8C8C8);
+		}
+	}
+
 	/* footer */
 	char n1[12], n2[12];
 	if (filter_input) {

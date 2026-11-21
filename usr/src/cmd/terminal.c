@@ -990,7 +990,7 @@ void _start(void)
 
     /* Main loop */
     for (;;) {
-        if (!shm->surfaces[my_slot].in_use)
+        if (!copland_client_alive(shm, &my_slot, (uint32_t)(uintptr_t)term_buf))
             break;                      /* WM closed us */
 
         int visible =

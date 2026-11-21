@@ -60,7 +60,24 @@ struct term_mailbox {
 
 /* ── Surface flags ── */
 
+/* VISIBLE is a COMPOSITOR bit: the server skips surfaces that do not
+ * carry it.  The WM clears it to minimise, to switch workspace and for
+ * Show Desktop, so a client must never treat it as "time to exit". */
 #define COPLAND_SURF_VISIBLE  0x00000001u
+
+/* CLOSED is a LIFETIME bit: the WM sets it when the user really wants
+ * the window gone (close box, Window>Close).  Clients poll it and
+ * exit.  Kept separate from VISIBLE because the two questions —
+ * "is this on screen?" and "does this still exist?" — used to share
+ * one bit, which made minimise look exactly like a close request. */
+#define COPLAND_SURF_CLOSED   0x00000002u
+
+/* CHROME marks a surface owned by the window manager (menu bar, dock,
+ * desktop layer, dropdowns, overlays).  The WM must recognise its own
+ * surfaces in order not to adopt them as client windows and not to
+ * retire real clients.  It travels with the surface struct, so unlike
+ * a cached slot number it survives raise-to-front relocations. */
+#define COPLAND_SURF_CHROME   0x00000004u
 
 /* ── Window surface ── */
 
@@ -199,6 +216,44 @@ static inline int copland_cmd_pop(struct copland_shm *shm,
     shm->cmd_read_idx =
         (shm->cmd_read_idx + 1) & (COPLAND_CMD_RING_SIZE - 1);
     return 1;
+}
+
+/**
+ * copland_client_alive - 1 while our window still exists.
+ *
+ * Every Copland client needs the same two answers: "is my surface
+ * still there?" and "has the WM asked me to quit?".  Sharing the
+ * lookup here keeps all apps consistent and fixes two long-standing
+ * bugs at once:
+ *   - keying on VISIBLE made minimise / workspace switch / Show
+ *     Desktop look like a close request, so apps died instead of
+ *     hiding;
+ *   - caching the slot number made Close a no-op as soon as the WM
+ *     raised the window (raise migrates a surface to a new slot).
+ * @shm:  shared region returned by copland_shm_get()
+ * @slot: in/out slot cache — updated in place when the WM moves us
+ * @buf:  the client's pixel buffer, used as a stable identity
+ */
+static int copland_client_alive(struct copland_shm *shm, int *slot,
+                                uint32_t buf)
+{
+    if (!shm || !buf || !slot)
+        return 0;
+    if (!(*slot >= 0 && *slot < COPLAND_MAX_SURFACES &&
+          shm->surfaces[*slot].in_use &&
+          shm->surfaces[*slot].buffer_ptr == buf)) {
+        int found = -1;
+        for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
+            if (shm->surfaces[i].in_use &&
+                shm->surfaces[i].buffer_ptr == buf) {
+                found = i;
+                break;
+            }
+        if (found < 0)
+            return 0;              /* surface gone */
+        *slot = found;
+    }
+    return (shm->surfaces[*slot].flags & COPLAND_SURF_CLOSED) ? 0 : 1;
 }
 
 #endif /* LIBCOPLAND_H */

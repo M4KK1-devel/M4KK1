@@ -751,6 +751,36 @@ static void handle_key(char ch)
         }
         return;
     }
+    if (ch == 0x0C) {
+        /* Ctrl-L: clear the screen, then repaint the prompt and the
+         * line typed so far.  Without this a user cannot recover from
+         * a screen full of output -- the most used shell shortcut.
+         * \x1b[2J clears, \x1b[H homes the cursor. */
+        ser_puts("\x1b[2J\x1b[H");
+        render_line();
+        return;
+    }
+    if (ch == 0x15) {
+        /* Ctrl-U: kill the whole line. */
+        while (cmd_len > 0) {
+            cmd_buf[--cmd_len] = '\0';
+            ser_puts("\b \b");
+        }
+        cmd_buf[0] = '\0';
+        return;
+    }
+    if (ch == 0x17) {
+        /* Ctrl-W: delete the previous word. */
+        while (cmd_len > 0 && cmd_buf[cmd_len - 1] == ' ') {
+            cmd_buf[--cmd_len] = '\0';
+            ser_puts("\b \b");
+        }
+        while (cmd_len > 0 && cmd_buf[cmd_len - 1] != ' ') {
+            cmd_buf[--cmd_len] = '\0';
+            ser_puts("\b \b");
+        }
+        return;
+    }
     if (ch >= 0x20 && ch <= 0x7E && cmd_len < 511) {
         cmd_buf[cmd_len++] = ch;
         cmd_buf[cmd_len] = '\0';

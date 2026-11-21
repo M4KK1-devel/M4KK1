@@ -197,38 +197,27 @@ struct fm_mailbox {
 static volatile struct fm_mailbox *fm_mb =
     (volatile struct fm_mailbox *)FM_MAILBOX_BASE;
 
-/* ── Tiny 5x7 font glyph renderer (subset, matches sprach style) ── */
+/* ── 5x7 font: 5 COLUMNS x 7 ROWS, bit0 = top row ──
+ *
+ * The previous table carried only 91 of the 96 glyphs (three entries
+ * were lost inside the lowercase block), so every character from 'h'
+ * onward rendered as its neighbour three positions to the right --
+ * "home" came out as "Ilohv".  This table is generated mechanically
+ * from the row-major font shared by sprach/libui, which keeps the two
+ * in step; 96 entries = 0x20..0x7F. */
 static const uint8_t fm_font5x7[96][5] = {
-    {0,0,0,0,0},{0,0,0x7F,0,0},{0,0x7F,0,0,0},{0x21,0x7F,0x21,0x7F,0x21},
-    {0x14,0x7F,0x7F,0x14,0x7F},{0x24,0x2A,0x7F,0x2A,0x12},{0x23,0x13,0x08,0x64,0x62},
-    {0x36,0x49,0x55,0x22,0x50},{0,0x05,0x03,0,0},{0,0x1C,0x22,0x41,0},
-    {0x14,0x7F,0x41,0x7F,0x14},{0x08,0x3E,0x41,0x3E,0x08},{0,0x08,0x08,0,0},
-    {0x08,0x08,0x3E,0x08,0x08},{0,0xA0,0x60,0,0},{0x08,0x08,0x08,0x08,0x08},
-    {0x3E,0x51,0x49,0x45,0x3E},{0,0x42,0x7F,0x40,0},{0x42,0x61,0x51,0x49,0x46},
-    {0x21,0x45,0x4B,0x4D,0x33},{0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},
-    {0x3C,0x4A,0x49,0x48,0x30},{0x01,0x71,0x09,0x05,0x03},{0x36,0x49,0x49,0x49,0x36},
-    {0x06,0x49,0x49,0x29,0x1E},{0,0x36,0x36,0,0},{0,0x41,0x36,0x08,0},
-    {0x08,0x14,0x14,0x08,0x3E},{0x08,0x14,0x22,0x22,0x3E},{0x3E,0x08,0x14,0x22,0x3E},
-    {0x46,0x29,0x19,0x09,0x07},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x41,0x41,0x41,0x3E},
-    {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x49,0x49,0x3A},
-    {0x7F,0x08,0x08,0x08,0x7F},{0,0x41,0x7F,0x41,0},{0x20,0x40,0x41,0x3F,0x01},
-    {0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},{0x7F,0x02,0x0C,0x02,0x7F},
-    {0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},
-    {0x3E,0x41,0x51,0x21,0x5E},{0x7F,0x09,0x19,0x29,0x46},{0x26,0x49,0x49,0x49,0x32},
-    {0x01,0x01,0x7F,0x01,0x01},{0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
-    {0x3F,0x40,0x38,0x40,0x3F},{0x63,0x14,0x08,0x14,0x63},{0x07,0x08,0x70,0x08,0x07},
-    {0x61,0x51,0x49,0x45,0x43},{0,0x7F,0x41,0x41,0},{0x02,0x04,0x08,0x10,0x20},
-    {0,0x41,0x41,0x7F,0},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},
-    {0,0x01,0x02,0x04,0},{0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},
-    {0x38,0x44,0x44,0x44,0x20},{0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},
-    {0x08,0x7E,0x09,0x01,0x02},{0x0C,0x52,0x52,0x52,0x3E},{0x7F,0x08,0x04,0x04,0x78},
-    {0,0x44,0x7D,0x40,0},{0x20,0x40,0x44,0x3D,0x08},{0x7F,0x10,0x28,0x44,0x00},
-    {0,0x41,0x7F,0x40,0},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},
-    {0x38,0x44,0x44,0x44,0x38},{0xFC,0x24,0x24,0x24,0x18},{0x18,0x24,0x24,0x18,0xFC},
-    {0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},{0x04,0x3F,0x44,0x40,0x20},
-    {0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,0x30,0x40,0x3C},
-    {0x44,0x28,0x10,0x28,0x44},{0x0C,0x50,0x50,0x50,0x3C},{0x44,0x64,0x54,0x4C,0x44},
-    {0x08,0x08,0x2A,0x1C,0x08},{0,0,0,0,0},{0x00,0x00,0x00,0x00,0x00},
+    {0,0,0,0,0},{0,0,95,0,0},{0,7,0,7,0},{20,127,20,127,20},{36,42,127,42,18},{35,19,8,100,98},{54,73,85,34,80},{0,5,3,0,0},
+    {0,28,34,65,0},{0,65,34,28,0},{20,8,62,8,20},{8,8,62,8,8},{0,80,48,0,0},{8,8,8,8,8},{0,96,96,0,0},{64,48,8,6,1},
+    {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{34,65,73,73,54},{24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
+    {54,73,73,73,54},{6,73,73,73,62},{0,54,54,0,0},{0,86,54,0,0},{8,20,34,65,0},{20,20,20,20,20},{0,65,34,20,8},{2,1,81,9,6},
+    {50,73,121,65,62},{126,9,9,9,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,65,62},{127,73,73,73,65},{127,9,9,9,1},{62,65,73,73,122},
+    {127,8,8,8,127},{0,65,127,65,0},{32,64,65,63,1},{127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},{127,2,4,8,127},{62,65,65,65,62},
+    {127,9,9,9,6},{62,65,81,33,94},{127,9,25,41,70},{70,73,73,73,49},{1,1,127,1,1},{63,64,64,64,63},{31,32,64,32,31},{127,32,24,32,127},
+    {99,20,8,20,99},{3,4,120,4,3},{97,81,73,69,67},{0,127,65,65,0},{1,6,8,48,64},{0,65,65,127,0},{4,2,1,2,4},{64,64,64,64,64},
+    {0,1,2,4,0},{32,84,84,84,120},{127,68,68,68,56},{56,68,68,68,40},{56,68,68,68,127},{56,84,84,84,24},{8,126,9,1,2},{12,82,82,82,62},
+    {127,4,4,4,120},{0,68,125,64,0},{32,64,68,61,0},{127,16,40,68,0},{0,65,127,64,0},{124,4,120,4,120},{124,4,4,4,120},{56,68,68,68,56},
+    {124,20,20,20,8},{8,20,20,20,124},{124,8,4,4,8},{72,84,84,84,36},{4,63,68,64,32},{60,64,64,32,124},{28,32,64,32,28},{60,64,48,64,60},
+    {68,40,16,40,68},{12,80,80,80,60},{68,100,84,76,68},{8,54,65,65,0},{0,0,127,0,0},{0,65,65,54,8},{2,1,2,4,2},{0,0,0,0,0},
 };
 
 static void fm_rect(uint32_t *buf, int bw, int x, int y, int w, int h,
@@ -469,11 +458,22 @@ static void fm_render(void)
 {
     struct fm_tab *t = &fm_tabs[fm_cur_tab];
 
-    /* Title bar */
+    /* Title bar.  The close box uses exactly the 12x12 geometry
+     * sprach's client-chrome hit-test looks for (x = W-15..W-3,
+     * y = 3..15); without it the window had no visible way out and
+     * the only exits were the Window menu and Alt+F4. */
     fm_rect(fm_buf, FM_W, 0, 0, FM_W, FM_TITLE_H, FM_COL_TITLE);
+    fm_rect(fm_buf, FM_W, FM_W - 15, 3, 12, 12, 0x00E05050);
+    fm_rect(fm_buf, FM_W, FM_W - 15, 3, 12, 1, 0x00FF9090);
+    fm_char(fm_buf, FM_W, FM_W - 12, 6, 'x', 0x00FFFFFF);
     fm_str(fm_buf, FM_W, 6, 5, "Files", 0x00FFFFFF);
 
-    /* Tab strip */
+    /* Tab strip.  The strip background must be filled for the WHOLE
+     * width first: only in-use tabs paint their own plate, so the rest
+     * of the strip kept whatever the buffer held at boot (zeros =
+     * black), which read as a rendering failure rather than "one tab
+     * open". */
+    fm_rect(fm_buf, FM_W, 0, FM_TITLE_H, FM_W, FM_TAB_H, FM_COL_TAB);
     int tx = 0;
     for (int i = 0; i < FM_MAX_TABS; i++) {
         if (!fm_tabs[i].in_use)
@@ -540,7 +540,17 @@ static void fm_render(void)
                     fm_char(fm_buf, FM_W, x + q * 6, by + 4, seg[q],
                             0x002040A0);
                 x += slen * 6;
-                fm_char(fm_buf, FM_W, x, by + 4, '>', 0x00909090);
+                /* separator belongs BETWEEN components: draw it only
+                 * when another component follows, or the path reads
+                 * "/export/root>" with a dangling chevron. */
+                {
+                    const char *nxt = p;
+                    while (*nxt == '/')
+                        nxt++;
+                    if (*nxt)
+                        fm_char(fm_buf, FM_W, x, by + 4, '>',
+                                0x00909090);
+                }
                 x += 6;
             }
         }
@@ -569,13 +579,27 @@ static void fm_render(void)
         fm_str(fm_buf, FM_W, 26, y + 3, fm_entries[i].name,
                fm_entries[i].is_dir ? 0x002040A0 : FM_COL_TEXT);
     }
-    /* Empty directory: a hint row instead of a blank body — an empty
-     * list otherwise reads as "FM is broken", not "folder is empty"
-     * (root's home /export/root boots empty by design). */
-    if (fm_count == 0)
-        fm_str(fm_buf, FM_W, 8,
-               FM_TITLE_H + FM_TAB_H + FM_ADDR_H + 4,
-               "(empty folder)", 0x00707070);
+    /* Empty directory: a centred empty state instead of a blank body —
+     * an empty list otherwise reads as "FM is broken", not "folder is
+     * empty" (root's home /export/root boots empty by design). */
+    if (fm_count == 0) {
+        int top = FM_TITLE_H + FM_TAB_H + FM_ADDR_H;
+        int cy = top + (FM_H - 20 - top) / 2 - 26;
+        const char *t1 = "This folder is empty";
+        const char *t2 = "Nothing to show here yet";
+        int bx = FM_W / 2 - 22;
+        /* dashed folder plate: two rects read as a crate at this size */
+        fm_rect(fm_buf, FM_W, bx, cy - 6, 44, 30, 0x00ECEDEF);
+        fm_rect(fm_buf, FM_W, bx, cy - 6, 44, 1, 0x00C8CACE);
+        fm_rect(fm_buf, FM_W, bx, cy + 23, 44, 1, 0x00C8CACE);
+        fm_rect(fm_buf, FM_W, bx, cy - 6, 1, 30, 0x00C8CACE);
+        fm_rect(fm_buf, FM_W, bx + 43, cy - 6, 1, 30, 0x00C8CACE);
+        fm_rect(fm_buf, FM_W, bx + 12, cy + 4, 20, 12, 0x00D8DADD);
+        fm_str(fm_buf, FM_W, (FM_W - fm_strlen(t1) * 6) / 2, cy + 40,
+               t1, 0x00565A62);
+        fm_str(fm_buf, FM_W, (FM_W - fm_strlen(t2) * 6) / 2, cy + 56,
+               t2, 0x0090989C);
+    }
     }
 
     /* Status bar: "items: N  tab M" — N printed with a generic digit
@@ -1131,8 +1155,10 @@ void _start(void)
      * instead of dirty-ing the whole screen. */
     int need_render = 1;   /* first frame */
     for (;;) {
-        if (!(shm->surfaces[my_slot].flags & COPLAND_SURF_VISIBLE))
-            m4k_exit(0);   /* WM hid/closed us */
+        /* Lifetime, not visibility: minimise/show-desktop/workspace
+         * switch clear VISIBLE and must not kill us. */
+        if (!copland_client_alive(shm, &my_slot, (uint32_t)(uintptr_t)fm_buf))
+            m4k_exit(0);   /* WM closed us */
 
         while (fm_mb->read_idx != fm_mb->write_idx) {
             unsigned char ch = fm_mb->buf[fm_mb->read_idx];
