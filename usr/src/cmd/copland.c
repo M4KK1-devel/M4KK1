@@ -192,9 +192,57 @@ static void copland_composite_region(struct copland_shm *shm,
     m4k_flip_rect(rx, ry, rw, rh);
 }
 
+/* Diagnostics: dump the surface table once, a second after the
+ * compositor starts, so "which surface is that black rectangle" can be
+ * answered from the serial log instead of guessed at.  Enabled only in
+ * self-test images; the dump is a few lines. */
+#ifdef M4K_SELFTEST
+static void copland_dump_surfaces(struct copland_shm *shm)
+{
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        const struct copland_surface *s = &shm->surfaces[i];
+        if (!s->in_use)
+            continue;
+        ser_puts("[SURF] id=");
+        print_u32((uint32_t)i);
+        ser_puts(" x=");
+        print_u32((uint32_t)s->x);
+        ser_puts(" y=");
+        print_u32((uint32_t)s->y);
+        ser_puts(" w=");
+        print_u32((uint32_t)s->w);
+        ser_puts(" h=");
+        print_u32((uint32_t)s->h);
+        ser_puts(" flags=");
+        print_u32(s->flags);
+        ser_puts(" buf=");
+        print_u32(s->buffer_ptr);
+        ser_puts("\n");
+    }
+}
+#endif
+
 static void copland_composite(struct copland_shm *shm)
 {
     int i;
+
+#ifdef M4K_SELFTEST
+    {
+        /* Periodic table dump (self-test images only): what is visible
+         * and where.  Used to answer "which surface is that rectangle"
+         * and "did the WM actually map the popup". */
+        static uint32_t dump_t0;
+        uint32_t now = musr_sc_uptime();
+        if (!dump_t0)
+            dump_t0 = now;
+        else if (now - dump_t0 > 10000) {
+            dump_t0 = now;
+            ser_puts("[SURF] --- surface table ---\n");
+            copland_dump_surfaces(shm);
+            ser_puts("[SURF] --- end ---\n");
+        }
+    }
+#endif
 
     /* Desktop background: the unified system wallpaper (see
      * gui_draw_wallpaper). */

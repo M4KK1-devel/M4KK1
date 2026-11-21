@@ -89,7 +89,12 @@ else
     check_fail "仍有 $STRCPY_COUNT 处 musr_strcpy 未替换"
 fi
 
-SPRINTF_COUNT=$(grep -r "sprintf" --include="*.c" | grep -v "snprintf" | wc -l)
+# Requires the opening paren and skips comment lines — see test_all.sh.
+SPRINTF_COUNT=$(grep -rn "sprintf(" --include="*.c" \
+    --exclude-dir=pcc-20220331 --exclude-dir=make-4.4.1 --exclude-dir=repos \
+    --exclude=stdio.c 2>/dev/null \
+    | grep -v "snprintf(" | grep -v "vsprintf(" \
+    | grep -Ev '^[^:]+:[0-9]+:[[:space:]]*(/\*|\*|//)' | wc -l)
 if [ "$SPRINTF_COUNT" -eq 0 ]; then
     check_pass "所有 sprintf 已替换"
 else

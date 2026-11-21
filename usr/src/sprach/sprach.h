@@ -214,6 +214,15 @@ struct sprach_ctx {
     /* Terminal client window */
     int term_slot;       /* Copland surface slot owned by /bin/terminal (-1 = none) */
     int term_pid;        /* terminal process pid (-1 = none) */
+    uint32_t term_buf;   /* terminal pixel buffer — the terminal's stable
+                          * identity.  A slot number is not one: raise
+                          * relocates a surface.  Matching the announced
+                          * 680x456 geometry (the old rule) instead
+                          * adopted the first surface of that size, so
+                          * once the terminal migrated slots the WM
+                          * adopted its own terminal as a "client
+                          * window" and every click on the real file
+                          * manager was routed to the terminal. */
     int term_hidden;     /* 1 = minimized (surface not visible) */
     int term_maximized;  /* 1 = full work area */
     int term_normal_x, term_normal_y, term_normal_w, term_normal_h;

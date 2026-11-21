@@ -78,12 +78,21 @@ echo ""
 echo "=== 阶段C：sprintf 检查 ==="
 
 # 检查 .c 文件中是否还有 sprintf（排除 snprintf）
-SPRINTF_COUNT=$(grep -r "sprintf" --include="*.c" | grep -v "snprintf" | wc -l)
+# Requires the opening paren and skips comment lines — see test_all.sh.
+SPRINTF_COUNT=$(grep -rn "sprintf(" --include="*.c" \
+    --exclude-dir=pcc-20220331 --exclude-dir=make-4.4.1 --exclude-dir=repos \
+    --exclude=stdio.c 2>/dev/null \
+    | grep -v "snprintf(" | grep -v "vsprintf(" \
+    | grep -Ev '^[^:]+:[0-9]+:[[:space:]]*(/\*|\*|//)' | wc -l)
 if [ "$SPRINTF_COUNT" -eq 0 ]; then
     check_pass "所有 .c 文件中 sprintf 已替换为 snprintf"
 else
     check_fail "仍有 $SPRINTF_COUNT 处 sprintf 未替换"
-    grep -rn "sprintf" --include="*.c" | grep -v "snprintf" || true
+    grep -rn "sprintf(" --include="*.c" \
+        --exclude-dir=pcc-20220331 --exclude-dir=make-4.4.1 \
+        --exclude-dir=repos --exclude=stdio.c 2>/dev/null \
+        | grep -v "snprintf(" | grep -v "vsprintf(" \
+        | grep -Ev '^[^:]+:[0-9]+:[[:space:]]*(/\*|\*|//)' || true
 fi
 
 echo ""

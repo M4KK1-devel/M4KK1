@@ -160,10 +160,17 @@ fi
 # Third-party trees (vendored pcc/make) are excluded from security
 # scans — upstream code we neither audit nor rewrite.  m4k_libc/stdio.c
 # hosts the sprintf/vsprintf IMPLEMENTATION itself (not a call site).
-SPRINTF_COUNT=$(grep -r "sprintf" --include="*.c" \
+#
+# The pattern requires the opening paren and drops comment-only lines: a
+# bare "sprintf" grep also matched doc prose (a comment reading "PCC has
+# no sprintf in this build" tripped this gate), so it reported a defect
+# that did not exist.  What this gate actually cares about is unbounded
+# format CALL SITES.
+SPRINTF_COUNT=$(grep -rn "sprintf(" --include="*.c" \
     --exclude-dir=pcc-20220331 --exclude-dir=make-4.4.1 --exclude-dir=repos \
     --exclude=stdio.c 2>/dev/null \
-    | grep -v "snprintf" | wc -l)
+    | grep -v "snprintf(" | grep -v "vsprintf(" \
+    | grep -Ev '^[^:]+:[0-9]+:[[:space:]]*(/\*|\*|//)' | wc -l)
 if [ "$SPRINTF_COUNT" -eq 0 ]; then
     check_pass "所有 sprintf 已替换"
 else

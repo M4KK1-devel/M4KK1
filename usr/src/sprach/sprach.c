@@ -352,6 +352,20 @@ static void sp_rect(uint32_t *buf, int bw, int bh, int x, int y,
 #endif
 }
 
+/* 1-px outline.  sp_rect() is a FILL: passing a surface's full
+ * geometry to it (which several menus did, reading it as "draw the
+ * border") painted the whole panel in the border colour, so every chrome
+ * surface came out as a solid 0x505050 slab with barely readable text.
+ * Use this for frames. */
+static void sp_frame(uint32_t *buf, int bw, int bh, int x, int y,
+                     int rw, int rh, uint32_t c)
+{
+    sp_rect(buf, bw, bh, x, y, rw, 1, c);
+    sp_rect(buf, bw, bh, x, y + rh - 1, rw, 1, c);
+    sp_rect(buf, bw, bh, x, y, 1, rh, c);
+    sp_rect(buf, bw, bh, x + rw - 1, y, 1, rh, c);
+}
+
 /* ── Window-buffer helpers (type-safe) ── */
 
 static void sp_buf_px(struct sprach_window *w, int x, int y, uint32_t c)
@@ -1554,6 +1568,25 @@ static const char *sprach_mb_item(struct sprach_ctx *ctx, int idx, int mi)
     return 0;
 }
 
+/* A menu item that cannot do anything must look dead and must refuse to
+ * activate.  The Window menu is the only one with such items today: it
+ * describes the focused window, so with no window open there is nothing
+ * to minimise, zoom or close — the menu used to offer all three anyway
+ * and swallowing the click silently read as a broken WM. */
+static int sprach_mb_item_enabled(struct sprach_ctx *ctx, int idx, int mi)
+{
+    (void)mi;
+    if (idx != 1)
+        return 1;
+    if (mb_win_is_client(ctx))
+        return 1;
+    if (ctx->active >= 0)
+        return 1;
+    if (ctx->term_slot >= 0)
+        return 1;
+    return 0;
+}
+
 /* Title x, computed with the same arithmetic as the paint loop so the
  * hit box and the glyphs can never drift apart. */
 static int sprach_mb_title_x(int idx)
@@ -1582,6 +1615,31 @@ static int sprach_mb_title_w(int idx)
 static void sprach_mbmenu_close(struct sprach_ctx *ctx);
 static void sprach_mbmenu_open_at(struct sprach_ctx *ctx, int idx);
 
+/* ── Popup exclusivity ─────────────────────────────────────────────
+ *
+ * The menubar owns four independent popups (brand menu, Window /
+ * Desktop / Help dropdown, tray+clock panel, Preferences panel).  Each
+ * one used to open without closing the others, so clicking "Window"
+ * while the brand menu was down left both on screen, one covering the
+ * other, and a tray panel could sit underneath a dropdown.  Only one
+ * may be open at a time; every open path calls this first with the
+ * popup it is about to show.
+ *
+ * The ids below are also passed to sprach_dismiss_popups(), so "keep"
+ * and "open" always name the same thing. */
+#define POP_KEEP_NONE     0
+#define POP_KEEP_APPMENU  1
+#define POP_KEEP_MBMENU   2
+#define POP_KEEP_CLOCK    3
+#define POP_KEEP_PANEL    4
+
+static void sprach_dismiss_popups(struct sprach_ctx *ctx, int keep);
+
+/* Filled disc (defined with the popup painters below); the menubar pager
+ * and the clock face both need it before that point. */
+static void sp_disc(uint32_t *buf, int bw, int bh, int cx, int cy, int r,
+                    uint32_t fill, uint32_t rim);
+
 /* Paint the open dropdown into mbmenu_buf and publish it. */
 static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
 {
@@ -1595,13 +1653,14 @@ static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
     h = MBMENU_PAD * 2 + n * MBMENU_ITEM_H;
     sp_fill(mbmenu_buf, MBMENU_W * (MBMENU_PAD * 2 +
              MBMENU_ITEM_H * MBMENU_MAX_ITEMS), 0x00F4F4F4);
-    sp_rect(mbmenu_buf, MBMENU_W,
-            MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
-            0, 0, MBMENU_W, h, 0x00B0B0B0);
+    sp_frame(mbmenu_buf, MBMENU_W,
+             MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
+             0, 0, MBMENU_W, h, 0x00B0B0B0);
 
     for (i = 0; i < n; i++) {
         int iy = MBMENU_PAD + i * MBMENU_ITEM_H;
-        int sel = (i == ctx->mbmenu_hover);
+        int ok = sprach_mb_item_enabled(ctx, ctx->mbmenu_open, i);
+        int sel = ok && (i == ctx->mbmenu_hover);
 
         if (sel)
             sp_rect(mbmenu_buf, MBMENU_W,
@@ -1611,7 +1670,8 @@ static void sprach_draw_mbmenu(struct sprach_ctx *ctx)
         sp_draw_str(mbmenu_buf, MBMENU_W,
                     MBMENU_PAD * 2 + MBMENU_ITEM_H * MBMENU_MAX_ITEMS,
                     12, iy + 7, sprach_mb_item(ctx, ctx->mbmenu_open, i),
-                    sel ? 0x00FFFFFF : 0x00202020);
+                    sel ? 0x00FFFFFF
+                        : (ok ? 0x00202020 : 0x00A8A8A8));
     }
 
     {
@@ -1694,23 +1754,29 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
     }
 
     {
-        char desk[16];
-        int n = 8;
-        int v = ctx->desktop_idx + 1;
-        char tmp[8];
-        int t = 0;
-        int dw = 0;
-        const char *p;
+        /* Workspace pager: one dot per desktop, the current one filled.
+         * The old centre label always read "Desktop 1" -- a string that
+         * repeats what the user already knows and, at 6 px per glyph,
+         * was the widest item in the bar.  Dots also make the other
+         * three desktops discoverable, which the label never did. */
+        if (SPRACH_DESKTOPS > 1) {
+            int gap = 5, r = 3;
+            int total = SPRACH_DESKTOPS * (2 * r) +
+                        (SPRACH_DESKTOPS - 1) * gap;
+            int px = (SCREEN_W - total) / 2;
+            int py = MENUBAR_H / 2;
 
-        musr_strncpy(desk, "Desktop ", sizeof(desk) - 1);
-        do { tmp[t++] = '0' + v % 10; v /= 10; } while (v);
-        while (t && n < (int)sizeof(desk) - 1)
-            desk[n++] = tmp[--t];
-        desk[n] = 0;
-        for (p = desk; *p; p++)
-            dw += 6;
-        sp_draw_str(menubar_buf, SCREEN_W, MENUBAR_H, (SCREEN_W - dw) / 2,
-                    ty, desk, MAC_BAR_TEXT_DIM);
+            for (i = 0; i < SPRACH_DESKTOPS; i++) {
+                int cx = px + i * (2 * r + gap) + r;
+
+                if (i == ctx->desktop_idx)
+                    sp_disc(menubar_buf, SCREEN_W, MENUBAR_H, cx, py, r,
+                            MAC_BAR_TEXT, MAC_BAR_TEXT);
+                else
+                    sp_disc(menubar_buf, SCREEN_W, MENUBAR_H, cx, py, r,
+                            0x00606060, 0x00606060);
+            }
+        }
     }
 
     epoch = musr_sc_time();
@@ -1753,7 +1819,7 @@ void sprach_draw_menubar(struct sprach_ctx *ctx){
 
 /* ── Clock popup window (own surface under the menubar) ── */
 
-#define CLOCK_POP_W     168
+#define CLOCK_POP_W     216
 #define CLOCK_POP_H     64
 #define ABOUT_POP_H     160         /* tray control / About panel height */
 static uint32_t clock_popup_buf[CLOCK_POP_W * ABOUT_POP_H];
@@ -1960,226 +2026,263 @@ pref:
     sprach_wallpaper_load();
 }
 
+/* ── Popup geometry ────────────────────────────────────────────────
+ *
+ * One surface serves five views: the clock face, the volume / network /
+ * bluetooth tray panels and "About This PC".  Each view has its own
+ * height and the surface is resized to it on every open.
+ *
+ * Drawing has to follow that rule strictly.  The old painter fell
+ * through from the About block into the tray block and finally always
+ * painted the clock face at the bottom, so opening a tray panel put
+ * three strings on top of each other ("About This PC" over
+ * "Bluetooth") and the rows below the first 64 kept whatever the
+ * previous view had left there.
+ */
+#define POP_VIEW_CLOCK   0
+#define POP_VIEW_VOLUME  2
+#define POP_VIEW_NETWORK 3
+#define POP_VIEW_BT      4
+
+static int popup_view(const struct sprach_ctx *ctx)
+{
+    if (ctx->tray_mode == 1)
+        return POP_VIEW_VOLUME;
+    if (ctx->tray_mode == 2)
+        return POP_VIEW_NETWORK;
+    if (ctx->tray_mode == 3)
+        return POP_VIEW_BT;
+    return POP_VIEW_CLOCK;
+}
+
+static int popup_height(int view)
+{
+    switch (view) {
+    case POP_VIEW_VOLUME:  return 78;
+    case POP_VIEW_NETWORK: return 76;
+    case POP_VIEW_BT:      return 74;
+    default:               return CLOCK_POP_H;
+    }
+}
+
+/* Small decimal writer (PCC has no sprintf in this build). */
+static int pop_dec(char *out, int pos, int max, uint32_t v)
+{
+    char dg[12];
+    int n = 0;
+    do {
+        dg[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v && n < 11);
+    while (n && pos < max)
+        out[pos++] = dg[--n];
+    return pos;
+}
+
+/* Filled disc with a 1 px rim.  The shared icon painters only know
+ * rectangles (sp_icon_clock draws a square, which is fine for the 32 px
+ * dock tile but reads as a dark box in a 216x64 panel). */
+static void sp_disc(uint32_t *buf, int bw, int bh, int cx, int cy, int r,
+                    uint32_t fill, uint32_t rim)
+{
+    for (int dy = -r; dy <= r; dy++)
+        for (int dx = -r; dx <= r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            int px, py;
+
+            if (d2 > r * r)
+                continue;
+            px = cx + dx;
+            py = cy + dy;
+            if (px < 0 || px >= bw || py < 0 || py >= bh)
+                continue;
+            buf[py * bw + px] =
+                (d2 > (r - 1) * (r - 1)) ? rim : fill;
+        }
+}
+
 void sprach_draw_clock_popup(struct sprach_ctx *ctx)
 {
     if (ctx->clock_slot < 0 || !ctx->clock_open)
         return;
 
-    sp_fill(clock_popup_buf, CLOCK_POP_W * CLOCK_POP_H, 0x00E8E8E8);
-    sp_rect(clock_popup_buf, CLOCK_POP_W, CLOCK_POP_H, 0, 0, CLOCK_POP_W, CLOCK_POP_H,
-            SPRACH_COL_BORDER);
+    int view = popup_view(ctx);
+    int pw = CLOCK_POP_W;
+    int ph = popup_height(view);
 
-    if (ctx->clock_about) {
-        /* "About This PC" panel: kernel version, memory, CPU.  The
-         * panel surface is resized to ABOUT_POP_H while About is
-         * open (see sprach_create_clock_popup / toggle paths). */
-        sp_fill(clock_popup_buf, CLOCK_POP_W * ABOUT_POP_H, 0x00E8E8E8);
-        sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 0, 0,
-                CLOCK_POP_W, ABOUT_POP_H, SPRACH_COL_BORDER);
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 8,
-                    "About This PC", SPRACH_COL_MENUBAR_FG);
-        sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 8, 24,
-                CLOCK_POP_W - 16, 1, SPRACH_COL_BORDER);
+    /* Geometry is owned here (single source of truth): callers set
+     * clock_x / clock_y plus the view, then ask for a repaint. */
+    if (ctx->clock_x + pw > SCREEN_W)
+        ctx->clock_x = SCREEN_W - pw;
+    if (ctx->clock_x < 0)
+        ctx->clock_x = 0;
+    if (ctx->clock_y < MENUBAR_H)
+        ctx->clock_y = MENUBAR_H;
+    if (ctx->clock_y + ph > SCREEN_H - TASKBAR_H)
+        ctx->clock_y = SCREEN_H - TASKBAR_H - ph;
 
-        struct utsname uts;
-        int have_uts = (musr_sc_uname(&uts) == 0);
-        char ln[40];
-        int k;
+    sp_fill(clock_popup_buf, pw * ph, 0x00E8E8E8);
+    sp_frame(clock_popup_buf, pw, ph, 0, 0, pw, ph, SPRACH_COL_BORDER);
 
-        /* OS / kernel version from uname */
-        k = 0;
-        const char *p1 = "OS:      ";
-        while (*p1 && k < 38) ln[k++] = *p1++;
-        if (have_uts) {
-            for (int i = 0; uts.sysname[i] && k < 38; i++)
-                ln[k++] = uts.sysname[i];
-            ln[k++] = ' ';
-            for (int i = 0; uts.release[i] && k < 38; i++)
-                ln[k++] = uts.release[i];
-        } else {
-            const char *fb = "M4KK1 4P1";
-            while (*fb && k < 38) ln[k++] = *fb++;
-        }
-        ln[k] = '\0';
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 32, ln,
+    if (view == POP_VIEW_CLOCK) {
+        /* Round face, minute hand up, hour hand right. */
+        sp_disc(clock_popup_buf, pw, ph, 28, 32, 11,
+                0x00FFFFFF, 0x00505070);
+        sp_rect(clock_popup_buf, pw, ph, 27, 24, 2, 8, 0x00303060);
+        sp_rect(clock_popup_buf, pw, ph, 28, 31, 7, 2, 0x00303060);
+        sp_rect(clock_popup_buf, pw, ph, 26, 30, 4, 4, 0x00303060);
+
+        int epoch = musr_sc_time();
+        if (epoch < 0)
+            epoch = 0;
+        int total_sec = epoch % 86400;
+
+        char ds[11];
+        clock_fmt_date(epoch, ds);
+        sp_draw_str(clock_popup_buf, pw, ph, 48, 10, ds,
                     SPRACH_COL_MENUBAR_FG);
 
-        /* Kernel build string */
-        k = 0;
-        p1 = "Kernel:  ";
-        while (*p1 && k < 38) ln[k++] = *p1++;
-        if (have_uts) {
-            for (int i = 0; uts.version[i] && k < 38; i++)
-                ln[k++] = uts.version[i];
-            ln[k++] = ' ';
-            for (int i = 0; uts.machine[i] && k < 38; i++)
-                ln[k++] = uts.machine[i];
-        } else {
-            const char *fb = "M4K i386 monolithic";
-            while (*fb && k < 38) ln[k++] = *fb++;
-        }
-        ln[k] = '\0';
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 44, ln,
+        char ts[9];
+        ts[0] = '0' + (char)((total_sec / 3600) / 10);
+        ts[1] = '0' + (char)((total_sec / 3600) % 10);
+        ts[2] = ':';
+        ts[3] = '0' + (char)(((total_sec % 3600) / 60) / 10);
+        ts[4] = '0' + (char)(((total_sec % 3600) / 60) % 10);
+        ts[5] = ':';
+        ts[6] = '0' + (char)((total_sec % 60) / 10);
+        ts[7] = '0' + (char)((total_sec % 60) % 10);
+        ts[8] = '\0';
+        sp_draw_str_bold(clock_popup_buf, pw, ph, 48, 26, ts,
+                         SPRACH_COL_MENUBAR_FG);
+
+        sp_draw_str(clock_popup_buf, pw, ph, 48, 44, "M4KK1 4P1",
+                    SPRACH_COL_MENUBAR_DIM);
+    } else if (view == POP_VIEW_VOLUME) {
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 8, "Volume",
+                    SPRACH_COL_MENUBAR_FG);
+        sp_rect(clock_popup_buf, pw, ph, 8, 20, pw - 16, 1,
+                SPRACH_COL_BORDER);
+
+        char pct[8];
+        int p = pop_dec(pct, 0, 3, (uint32_t)ctx->vol_level);
+        pct[p++] = '%';
+        pct[p] = '\0';
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 28, "Level:", 
+                    SPRACH_COL_MENUBAR_FG);
+        sp_draw_str(clock_popup_buf, pw, ph, 68, 28, pct,
                     SPRACH_COL_MENUBAR_FG);
 
-        /* Memory in KB — sysinfo reports bytes; spec wants
-         * "Total/Used/Free" triple.  Hand-rolled u32-to-dec. */
-        struct sysinfo si;
-        if (musr_sc_sysinfo(&si) == 0) {
-            uint32_t tot_kb = si.total_ram / 1024u;
-            uint32_t used_kb = si.used_ram / 1024u;
-            uint32_t free_kb = si.free_ram / 1024u;
-            k = 0;
-            p1 = "Mem KB:  ";
-            while (*p1 && k < 38) ln[k++] = *p1++;
-            char dg[12];
-            int nd = 0;
-            do { dg[nd++] = (char)('0' + tot_kb % 10); tot_kb /= 10; }
-            while (tot_kb && nd < 11);
-            while (nd && k < 38) ln[k++] = dg[--nd];
-            const char *p2 = "/";
-            while (*p2 && k < 38) ln[k++] = *p2++;
-            nd = 0;
-            do { dg[nd++] = (char)('0' + used_kb % 10); used_kb /= 10; }
-            while (used_kb && nd < 11);
-            while (nd && k < 38) ln[k++] = dg[--nd];
-            const char *p3 = "/";
-            while (*p3 && k < 38) ln[k++] = *p3++;
-            nd = 0;
-            do { dg[nd++] = (char)('0' + free_kb % 10); free_kb /= 10; }
-            while (free_kb && nd < 11);
-            while (nd && k < 38) ln[k++] = dg[--nd];
-            ln[k] = '\0';
-            sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 56,
-                        ln, SPRACH_COL_MENUBAR_FG);
-        }
+        /* Groove: light fill inside a 1 px frame, so the blue level
+         * reads as a value on a track instead of a dark slab with a
+         * blue notch. */
+        sp_rect(clock_popup_buf, pw, ph, 10, 42, pw - 20, 10, 0x00D8D8D8);
+        sp_frame(clock_popup_buf, pw, ph, 10, 42, pw - 20, 10, 0x00909090);
+        int fillw = (pw - 24) * ctx->vol_level / 100;
+        if (fillw > 0)
+            sp_rect(clock_popup_buf, pw, ph, 12, 44, fillw, 6, 0x003060C0);
 
-        /* Build date — __DATE__ of the sprach translation unit */
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 68,
-                    "Built:   " __DATE__, SPRACH_COL_MENUBAR_FG);
-
-        /* CPU: fixed identification from the boot CPU detect */
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 80,
-                    "CPU:     x86 i386 (QEMU std)", SPRACH_COL_MENUBAR_FG);
-
-        /* Tray control panels (opened from the menubar tray glyphs) */
-        if (ctx->tray_mode) {
-            const char *title = ctx->tray_mode == 1 ? "Volume"
-                              : ctx->tray_mode == 2 ? "Network"
-                              : "Bluetooth";
-            sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 8,
-                        title, SPRACH_COL_MENUBAR_FG);
-            sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 8, 20,
-                    CLOCK_POP_W - 16, 1, SPRACH_COL_BORDER);
-
-            if (ctx->tray_mode == 3) {
-                /* Bluetooth: radio toggle + adapter presence from the
-                 * PCI scan.  QEMU i386 has no class-0xD controller,
-                 * so the honest report is "no adapter". */
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 28, ctx->bt_on ? "Radio: ON"
-                                               : "Radio: OFF",
-                            SPRACH_COL_MENUBAR_FG);
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 40, "Adapter: none (QEMU)",
-                            SPRACH_COL_MENUBAR_DIM);
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 52, "click radio to toggle",
-                            SPRACH_COL_MENUBAR_DIM);
-            } else if (ctx->tray_mode == 2) {
-                /* Network: live S_NETINFO state + IP */
-                uint32_t ip, mask, gw;
-                uint32_t up = musr_sc3(S_NETINFO, (uint32_t)&ip,
-                                       (uint32_t)&mask, (uint32_t)&gw);
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 28, up ? "eth0: up" : "eth0: down",
-                            SPRACH_COL_MENUBAR_FG);
-                if (up) {
-                    char b[20];
-                    int k = 0;
-                    b[k++] = 'I'; b[k++] = 'P'; b[k++] = ':';
-                    b[k++] = ' ';
-                    for (int i = 0; i < 4; i++) {
-                        uint8_t o = (uint8_t)(ip >> (24 - 8 * i));
-                        if (o >= 100) b[k++] = '0' + o / 100;
-                        if (o >= 10) b[k++] = '0' + (o / 10) % 10;
-                        b[k++] = '0' + o % 10;
-                        if (i < 3) b[k++] = '.';
-                    }
-                    b[k] = '\0';
-                    sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                                10, 40, b, SPRACH_COL_MENUBAR_FG);
-                }
-            } else {
-                /* Volume: level bar + click-to-adjust (no audio
-                 * hardware yet; the level is the stored software
-                 * setting, persisted in /etc/desktop.cfg) */
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 28, "Level:", SPRACH_COL_MENUBAR_FG);
-                sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                        10, 40, 140, 8, SPRACH_COL_BORDER);
-                sp_rect(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                        12, 42,
-                        (int)((uint32_t)ctx->vol_level * 136u / 100u),
-                        4, 0x003060C0);
-                sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H,
-                            10, 56, "-   (click to adjust)   +",
-                            SPRACH_COL_MENUBAR_DIM);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 58, "-",
+                    SPRACH_COL_MENUBAR_FG);
+        sp_draw_str(clock_popup_buf, pw, ph, pw - 16, 58, "+",
+                    SPRACH_COL_MENUBAR_FG);
+        sp_draw_str(clock_popup_buf, pw, ph, (pw - 14 * 6) / 2, 58,
+                    "software mixer", SPRACH_COL_MENUBAR_DIM);
+    } else if (view == POP_VIEW_NETWORK) {
+        uint32_t ip = 0, mask = 0, gw = 0;
+        uint32_t up = musr_sc3(S_NETINFO, (uint32_t)&ip,
+                               (uint32_t)&mask, (uint32_t)&gw);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 8, "Network",
+                    SPRACH_COL_MENUBAR_FG);
+        sp_rect(clock_popup_buf, pw, ph, 8, 20, pw - 16, 1,
+                SPRACH_COL_BORDER);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 28,
+                    up ? "eth0: connected" : "eth0: disconnected",
+                    up ? 0x00107010 : SPRACH_COL_MENUBAR_DIM);
+        if (up) {
+            char b[24];
+            int k = 0;
+            b[k++] = 'I'; b[k++] = 'P'; b[k++] = ':'; b[k++] = ' ';
+            for (int i = 0; i < 4; i++) {
+                uint8_t o = (uint8_t)(ip >> (24 - 8 * i));
+                k = pop_dec(b, k, 18, o);
+                if (i < 3)
+                    b[k++] = '.';
             }
-            ctx->shm->dirty = 1;
-            return;
-        }
+            b[k] = '\0';
+            sp_draw_str(clock_popup_buf, pw, ph, 10, 44, b,
+                        SPRACH_COL_MENUBAR_FG);
 
-        char up[24] = "up ";
-        uint32_t secs = (uint32_t)musr_sc_uptime();
-        int n = 3;
-        up[n++] = '0' + (char)((secs / 3600) % 10);
-        up[n++] = 'h';
-        up[n++] = ' ';
-        up[n++] = '0' + (char)((secs / 60 / 10) % 10);
-        up[n++] = '0' + (char)((secs / 60) % 10);
-        up[n++] = 'm';
-        up[n] = '\0';
-        sp_draw_str(clock_popup_buf, CLOCK_POP_W, ABOUT_POP_H, 10, 92, up,
+            k = 0;
+            b[k++] = 'G'; b[k++] = 'W'; b[k++] = ':'; b[k++] = ' ';
+            for (int i = 0; i < 4; i++) {
+                uint8_t o = (uint8_t)(gw >> (24 - 8 * i));
+                k = pop_dec(b, k, 18, o);
+                if (i < 3)
+                    b[k++] = '.';
+            }
+            b[k] = '\0';
+            sp_draw_str(clock_popup_buf, pw, ph, 10, 58, b,
+                        SPRACH_COL_MENUBAR_DIM);
+        }
+    } else if (view == POP_VIEW_BT) {
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 8, "Bluetooth",
                     SPRACH_COL_MENUBAR_FG);
-        ctx->shm->dirty = 1;
-        return;
+        sp_rect(clock_popup_buf, pw, ph, 8, 20, pw - 16, 1,
+                SPRACH_COL_BORDER);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 28,
+                    ctx->bt_on ? "Radio: ON" : "Radio: OFF",
+                    ctx->bt_on ? 0x00107010 : SPRACH_COL_MENUBAR_DIM);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 44,
+                    "Adapter: none detected",
+                    SPRACH_COL_MENUBAR_DIM);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 58,
+                    "click the radio line to toggle",
+                    SPRACH_COL_MENUBAR_DIM);
     }
 
-    sp_icon_clock(clock_popup_buf, CLOCK_POP_W, CLOCK_POP_H, 10, 16, 0x00F0F0F0);
-
-    int epoch = musr_sc_time();
-    if (epoch < 0)
-        epoch = 0;
-    int total_sec = epoch % 86400;
-
-    char ds[11];
-    clock_fmt_date(epoch, ds);
-    sp_draw_str(clock_popup_buf, CLOCK_POP_W, CLOCK_POP_H, 48, 10, ds,
-                SPRACH_COL_MENUBAR_FG);
-
-    char ts[9];
-    ts[0] = '0' + (char)((total_sec / 3600) / 10);
-    ts[1] = '0' + (char)((total_sec / 3600) % 10);
-    ts[2] = ':';
-    ts[3] = '0' + (char)(((total_sec % 3600) / 60) / 10);
-    ts[4] = '0' + (char)(((total_sec % 3600) / 60) % 10);
-    ts[5] = ':';
-    ts[6] = '0' + (char)((total_sec % 60) / 10);
-    ts[7] = '0' + (char)((total_sec % 60) % 10);
-    ts[8] = '\0';
-    sp_draw_str_bold(clock_popup_buf, CLOCK_POP_W, CLOCK_POP_H, 48, 26, ts,
-                     SPRACH_COL_MENUBAR_FG);
-
-    sp_draw_str(clock_popup_buf, CLOCK_POP_W, CLOCK_POP_H, 10, 50, "M4KK1 4P1",
-                SPRACH_COL_MENUBAR_DIM);
-
-    ctx->shm->surfaces[ctx->clock_slot].x = ctx->clock_x;
-    ctx->shm->surfaces[ctx->clock_slot].y = ctx->clock_y;
+    {
+        struct copland_surface *sf = &ctx->shm->surfaces[ctx->clock_slot];
+        sf->x = ctx->clock_x;
+        sf->y = ctx->clock_y;
+        sf->w = pw;
+        sf->h = ph;
+        sf->flags |= COPLAND_SURF_VISIBLE;
+    }
     ctx->shm->dirty = 1;
-    ser_puts("[SPRACH] clock popup ");
-    ser_puts(ts);
-    ser_puts("\n");
+}
+
+/* Show / hide.  Every open path goes through sprach_clock_popup_open():
+ * it sets the view, parks the surface under the menubar and paints it,
+ * so no caller has to remember the geometry rules. */
+void sprach_clock_popup_close(struct sprach_ctx *ctx)
+{
+    if (ctx->clock_slot >= 0)
+        ctx->shm->surfaces[ctx->clock_slot].flags &=
+            ~COPLAND_SURF_VISIBLE;
+    ctx->clock_open = 0;
+    ctx->tray_mode = 0;
+    ctx->clock_about = 0;
+    ctx->shm->dirty = 1;
+}
+
+void sprach_clock_popup_open(struct sprach_ctx *ctx, int tray_mode,
+                             int anchor_x)
+{
+    sprach_dismiss_popups(ctx, POP_KEEP_CLOCK);
+    ctx->clock_open = 1;
+    ctx->tray_mode = tray_mode;
+    ctx->clock_about = 0;      /* the app menu owns "About This PC" */
+    ctx->clock_x = anchor_x;
+    ctx->clock_y = MENUBAR_H;
+    ctx->clock_last_sec = -1;
+    sprach_draw_clock_popup(ctx);
+    /* Above client windows: the popup is created early, so a window
+     * opened later would otherwise be composited over it.  Raise
+     * migrates the surface to a new slot and re-points clock_slot
+     * (see sprach_raise_surface), so paint again afterwards to keep
+     * the pixels in step with the new slot. */
+    sprach_raise_surface(ctx, ctx->clock_slot);
+    sprach_draw_clock_popup(ctx);
 }
 
 /* ==== APP MENU (brand dropdown) =======================================
@@ -2293,8 +2396,8 @@ static void sprach_draw_app_panel(struct sprach_ctx *ctx)
         return;
 
     sp_fill(app_panel_buf, APP_PANEL_W * APP_PANEL_H, 0x00E8E8E8);
-    sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 0, 0,
-            APP_PANEL_W, APP_PANEL_H, SPRACH_COL_BORDER);
+    sp_frame(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 0, 0,
+             APP_PANEL_W, APP_PANEL_H, SPRACH_COL_BORDER);
 
     if (ctx->panel_mode == APP_PANEL_ABOUT) {
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 8,
@@ -2336,31 +2439,54 @@ static void sprach_draw_app_panel(struct sprach_ctx *ctx)
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 48,
                     ln, SPRACH_COL_MENUBAR_FG);
 
-        /* Memory: total/used KB via sysinfo. */
+        /* Memory: used of total, in MB.  The old line printed raw
+         * kilobytes as "total/used", which is unreadable, backwards
+         * from every other memory readout in the system, and wrong
+         * whenever free_ram is the only trustworthy field. */
         struct sysinfo si;
-        if (musr_sc_sysinfo(&si) == 0) {
-            uint32_t tot_kb = si.total_ram / 1024u;
-            uint32_t used_kb = si.used_ram / 1024u;
+        if (musr_sc_sysinfo(&si) == 0 && si.total_ram) {
+            uint32_t tot_mb = si.total_ram / (1024u * 1024u);
+            uint32_t used_mb =
+                (si.total_ram - si.free_ram) / (1024u * 1024u);
+
             k = 0;
-            p = "Mem KB:  ";
-            while (*p && k < 46) ln[k++] = *p++;
-            char dg[12];
-            int nd = 0;
-            do { dg[nd++] = (char)('0' + tot_kb % 10); tot_kb /= 10; }
-            while (tot_kb && nd < 11);
-            while (nd && k < 46) ln[k++] = dg[--nd];
-            ln[k++] = '/';
-            nd = 0;
-            do { dg[nd++] = (char)('0' + used_kb % 10); used_kb /= 10; }
-            while (used_kb && nd < 11);
-            while (nd && k < 46) ln[k++] = dg[--nd];
+            p = "Memory:  ";
+            while (*p && k < 40) ln[k++] = *p++;
+            k = pop_dec(ln, k, 40, used_mb);
+            p = " MB of ";
+            while (*p && k < 40) ln[k++] = *p++;
+            k = pop_dec(ln, k, 40, tot_mb);
+            p = " MB";
+            while (*p && k < 40) ln[k++] = *p++;
             ln[k] = '\0';
             sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 62,
                         ln, SPRACH_COL_MENUBAR_FG);
         }
-        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 92,
+
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 76,
+                    "CPU:     x86 i386", SPRACH_COL_MENUBAR_FG);
+
+        {
+            uint32_t secs = (uint32_t)musr_sc_uptime();
+
+            k = 0;
+            p = "Uptime:  ";
+            while (*p && k < 40) ln[k++] = *p++;
+            k = pop_dec(ln, k, 40, secs / 3600);
+            ln[k++] = 'h';
+            ln[k++] = ' ';
+            k = pop_dec(ln, k, 40, (secs / 60) % 60);
+            ln[k++] = 'm';
+            ln[k] = '\0';
+            sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 90,
+                        ln, SPRACH_COL_MENUBAR_FG);
+        }
+
+        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 8, 108,
+                APP_PANEL_W - 16, 1, SPRACH_COL_BORDER);
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 118,
                     "M4KK1 4P1 Desktop", SPRACH_COL_MENUBAR_DIM);
-        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 104,
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 130,
                     "Sprach WM / Copland", SPRACH_COL_MENUBAR_DIM);
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 164,
                     "click outside to close", SPRACH_COL_MENUBAR_DIM);
@@ -2408,31 +2534,60 @@ static void sprach_draw_app_panel(struct sprach_ctx *ctx)
         int cur = gui_wallpaper_get_theme();
         for (int t = 0; t < 6; t++) {
             int sx = 70 + t * 26;
+            /* Selected swatch: a 2 px ring, not a filled plate behind
+             * it.  The plate was painted first, so the swatch covered
+             * its middle and only a fat border showed through, which
+             * read as "this swatch is turquoise". */
+            if (t == cur)
+                sp_frame(app_panel_buf, APP_PANEL_W, APP_PANEL_H,
+                         sx - 3, 29, 24, 20, SPRACH_COL_ACCENT);
             sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, sx, 32,
                     18, 14, pref_swatches[t]);
-            if (t == cur)
-                sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H,
-                        sx - 2, 30, 22, 18, SPRACH_COL_ACCENT);
+            sp_frame(app_panel_buf, APP_PANEL_W, APP_PANEL_H,
+                     sx, 32, 18, 14, 0x00808088);
         }
 
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 64,
                     "Volume:", SPRACH_COL_MENUBAR_FG);
-        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 70, 68, 20, 12,
-                SPRACH_COL_BORDER);
-        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 74, 70, "-",
-                    SPRACH_COL_MENUBAR_FG);
-        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 180, 68, 20, 12,
-                SPRACH_COL_BORDER);
-        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 184, 70, "+",
-                    SPRACH_COL_MENUBAR_FG);
-        char vb[5];
-        vb[0] = (char)('0' + ctx->vol_level / 100);
-        vb[1] = (char)('0' + (ctx->vol_level / 10) % 10);
-        vb[2] = (char)('0' + ctx->vol_level % 10);
-        vb[3] = '%';
-        vb[4] = '\0';
-        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 110, 70, vb,
-                    SPRACH_COL_MENUBAR_FG);
+        /* Buttons are light chips with a dark glyph.  Drawn as solid
+         * SPRACH_COL_BORDER slabs the "-" and "+" used the same colour
+         * as the fill and vanished. */
+        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 70, 62, 18, 14,
+                0x00F0F0F0);
+        sp_frame(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 70, 62, 18, 14,
+                 0x00808088);
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 75, 66, "-",
+                    0x00202020);
+        sp_rect(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 92, 62, 18, 14,
+                0x00F0F0F0);
+        sp_frame(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 92, 62, 18, 14,
+                 0x00808088);
+        sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 97, 66, "+",
+                    0x00202020);
+        {
+            char vb[5];
+
+            /* No leading zero: the old formatter always printed three
+             * digits, so 70 % showed as "070%". */
+            if (ctx->vol_level >= 100) {
+                vb[0] = '1';
+                vb[1] = '0';
+                vb[2] = '0';
+                vb[3] = '%';
+                vb[4] = '\0';
+            } else if (ctx->vol_level >= 10) {
+                vb[0] = (char)('0' + ctx->vol_level / 10);
+                vb[1] = (char)('0' + ctx->vol_level % 10);
+                vb[2] = '%';
+                vb[3] = '\0';
+            } else {
+                vb[0] = (char)('0' + ctx->vol_level);
+                vb[1] = '%';
+                vb[2] = '\0';
+            }
+            sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 120, 66,
+                        vb, SPRACH_COL_MENUBAR_FG);
+        }
 
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 96,
                     "Bluetooth:", SPRACH_COL_MENUBAR_FG);
@@ -2444,6 +2599,19 @@ static void sprach_draw_app_panel(struct sprach_ctx *ctx)
 
         sp_draw_str(app_panel_buf, APP_PANEL_W, APP_PANEL_H, 10, 164,
                     "click outside to close", SPRACH_COL_MENUBAR_DIM);
+    }
+
+    /* Own the geometry here, like the clock popup does: a raise can
+     * swap this surface with another one, and the paint must always
+     * end with the panel mapped at its canonical rectangle. */
+    {
+        struct copland_surface *sf = &ctx->shm->surfaces[ctx->panel_slot];
+
+        sf->x = (SCREEN_W - APP_PANEL_W) / 2;
+        sf->y = MENUBAR_H + 40;
+        sf->w = APP_PANEL_W;
+        sf->h = APP_PANEL_H;
+        sf->flags |= COPLAND_SURF_VISIBLE;
     }
     ctx->shm->dirty = 1;
 }
@@ -2482,6 +2650,7 @@ static void sprach_app_panel_toggle(struct sprach_ctx *ctx, int open,
     if (ctx->panel_slot < 0)
         return;
     if (open) {
+        sprach_dismiss_popups(ctx, POP_KEEP_PANEL);
         ctx->panel_mode = mode;
         ctx->panel_open = 1;
         ctx->shm->surfaces[ctx->panel_slot].flags |=
@@ -2519,13 +2688,14 @@ static int sprach_prefs_click(struct sprach_ctx *ctx, int lx, int ly)
         }
         return 1;
     }
-    /* Volume -/+ buttons: y 66..82. */
-    if (ly >= 66 && ly < 82) {
-        if (lx >= 70 && lx < 90) {
+    /* Volume -/+ buttons: y 62..76 (see the paint code — the hit boxes
+     * must follow the chips, not the old 180/200 pair). */
+    if (ly >= 62 && ly < 76) {
+        if (lx >= 70 && lx < 88) {
             ctx->vol_level -= 10;
             if (ctx->vol_level < 0)
                 ctx->vol_level = 0;
-        } else if (lx >= 180 && lx < 200) {
+        } else if (lx >= 92 && lx < 110) {
             ctx->vol_level += 10;
             if (ctx->vol_level > 100)
                 ctx->vol_level = 100;
@@ -2558,8 +2728,8 @@ void sprach_draw_app_menu(struct sprach_ctx *ctx)
     if (ctx->menu_slot < 0 || !ctx->menu_open)
         return;
     sp_fill(app_menu_buf, APP_MENU_W * APP_MENU_H, 0x00E8E8E8);
-    sp_rect(app_menu_buf, APP_MENU_W, APP_MENU_H, 0, 0, APP_MENU_W, APP_MENU_H,
-            SPRACH_COL_BORDER);
+    sp_frame(app_menu_buf, APP_MENU_W, APP_MENU_H, 0, 0,
+             APP_MENU_W, APP_MENU_H, SPRACH_COL_BORDER);
     for (int i = 0; i < APP_MENU_ITEMS; i++) {
         int iy = 4 + i * APP_MENU_ITEM_H;
         int sel = (ctx->mouse_x >= 6 && ctx->mouse_x < 6 + APP_MENU_W &&
@@ -2618,6 +2788,7 @@ static void sprach_app_menu_force_quit(struct sprach_ctx *ctx)
         if (ctx->term_pid > 0)
             m4k_kill(ctx->term_pid, 2 /* SIGKILL */);
         ctx->term_slot = -1;
+        ctx->term_buf = 0;
         ctx->term_pid = -1;
         ctx->term_hidden = 0;
         ctx->term_maximized = 0;
@@ -2791,6 +2962,12 @@ static const char *lp_hidden_apps[] = {
 #define LP_ICON_WINDOW   1
 #define LP_ICON_GEAR     2
 #define LP_ICON_FILE     3
+#define LP_ICON_FOLDER   4
+#define LP_ICON_CAL      5
+#define LP_ICON_CALC     6
+#define LP_ICON_DISK     7
+#define LP_ICON_MEDIA    8
+#define LP_ICON_SYSMON   9
 
 static uint32_t *lp_icon_for(struct lp_app *a)
 {
@@ -2812,6 +2989,12 @@ static uint32_t *lp_icon_for(struct lp_app *a)
     case LP_ICON_TERMINAL: return icon_terminal;
     case LP_ICON_GEAR:     return icon_gear;
     case LP_ICON_FILE:     return icon_file;
+    case LP_ICON_FOLDER:   return icon_folder;
+    case LP_ICON_CAL:      return icon_cal;
+    case LP_ICON_CALC:     return icon_calc;
+    case LP_ICON_DISK:     return icon_disk;
+    case LP_ICON_MEDIA:    return icon_media;
+    case LP_ICON_SYSMON:   return icon_sysmon;
     default:               return icon_window;
     }
 }
@@ -2839,9 +3022,25 @@ static uint32_t lp_icon_kind(const char *n)
     if (n[0] == 'm' && n[1] == '4' && n[2] == 's' && n[3] == 'h')
         return LP_ICON_TERMINAL;
     if (n[0] == 'f' && n[1] == 'm' && n[2] == '\0')
-        return LP_ICON_WINDOW;
+        return LP_ICON_FOLDER;
+    /* "cal" must be matched exactly, otherwise it would also swallow
+     * "calc" (which is 4 characters and has its own silhouette). */
+    if (n[0] == 'c' && n[1] == 'a' && n[2] == 'l' && n[3] == '\0')
+        return LP_ICON_CAL;
+    if (n[0] == 'c' && n[1] == 'a' && n[2] == 'l' && n[3] == 'c' &&
+        n[4] == '\0')
+        return LP_ICON_CALC;
+    if (n[0] == 'd' && n[1] == 'i' && n[2] == 's' && n[3] == 'k' &&
+        n[4] == '\0')
+        return LP_ICON_DISK;
+    if (n[0] == 'm' && n[1] == 'p' && n[2] == 'l' && n[3] == '4')
+        return LP_ICON_MEDIA;
+    if (n[0] == 's' && n[1] == 'y' && n[2] == 's' && n[3] == 'm')
+        return LP_ICON_SYSMON;
     if (n[0] == 'p' && n[1] == 'a' && n[2] == 's' && n[3] == 's' &&
         n[4] == 'w' && n[5] == 'd')
+        return LP_ICON_GEAR;
+    if (n[0] == 'p' && n[1] == 'r' && n[2] == 'e' && n[3] == 'f')
         return LP_ICON_GEAR;
     if (n[0] == 'u' && n[1] == 's' && n[2] == 'e' && n[3] == 'r')
         return LP_ICON_GEAR;
@@ -3732,6 +3931,7 @@ static void sprach_term_close(struct sprach_ctx *ctx)
     if (ctx->term_pid > 0)
         m4k_kill(ctx->term_pid, 2 /* SIGKILL */);
     ctx->term_slot = -1;
+    ctx->term_buf = 0;
     ctx->term_pid = -1;
     sprach_focus_fallback(ctx);
 }
@@ -4675,6 +4875,7 @@ void sprach_app_menu_toggle(struct sprach_ctx *ctx, int open)
         return;
     ctx->menu_open = open;
     if (open) {
+        sprach_dismiss_popups(ctx, POP_KEEP_APPMENU);
         ctx->shm->surfaces[ctx->menu_slot].flags |=
             COPLAND_SURF_VISIBLE;
         /* Raise above client windows (low slot would hide it). */
@@ -5016,6 +5217,8 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
             break;
         }
 
+    int swapped = 0;
+
     if (f >= 0) {
         ctx->shm->surfaces[f] = ctx->shm->surfaces[slot];
         ctx->shm->surfaces[slot].in_use = 0;
@@ -5027,64 +5230,88 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
         ctx->shm->surfaces[top] = ctx->shm->surfaces[slot];
         ctx->shm->surfaces[slot] = tmp;
         f = top;
-        /* the displaced surface (was at `top`) now lives at `slot`:
-         * re-point its owner so later chrome actions still land. */
-        for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
-            if (ctx->wins[i].slot == top)
-                ctx->wins[i].slot = slot;
-        ctx->term_slot = (ctx->term_slot == top) ? slot
-                        : ctx->term_slot;
-        ctx->clock_slot = (ctx->clock_slot == top) ? slot
-                         : ctx->clock_slot;
-        ctx->menu_slot = (ctx->menu_slot == top) ? slot
-                            : ctx->menu_slot;
-        ctx->lp_slot = (ctx->lp_slot == top) ? slot
-                          : ctx->lp_slot;
-        ctx->panel_slot = (ctx->panel_slot == top) ? slot
-                             : ctx->panel_slot;
-        ctx->wmenu_slot = (ctx->wmenu_slot == top) ? slot
-                             : ctx->wmenu_slot;
-        ctx->mbmenu_slot = (ctx->mbmenu_slot == top) ? slot
-                              : ctx->mbmenu_slot;
-        ctx->sw_slot = (ctx->sw_slot == top) ? slot : ctx->sw_slot;
+        swapped = 1;
         if (slot < 32)
             focus_seen_mask |= (1u << slot);   /* client relocated */
     }
 
-    /* The raised surface moved slot -> f: keep every tracked owner
-     * in sync (chrome hit-tests and MOVE/MIN/CLOSE act on these). */
-    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++)
-        if (ctx->wins[i].slot == slot)
+    /* Re-point every tracked owner in ONE pass.
+     *
+     * This used to be two blocks: first "top -> slot" (the displaced
+     * surface in the swap case), then "slot -> f" (the raised one).
+     * The second block re-matched whatever the first had just moved to
+     * `slot`, so after a swap both owners ended up on the same slot.
+     * Symptom: opening "About This PC" while the app menu was down put
+     * the panel at slot 15, then closing the menu — which still pointed
+     * at 15 — cleared the panel's VISIBLE bit, so the panel never
+     * appeared on screen even though it had been painted.  One mapping,
+     * applied once, or the identities cannot be trusted. */
+    for (int i = 0; i < SPRACH_WINDOW_COUNT; i++) {
+        int v = ctx->wins[i].slot;
+        if (v == slot)
             ctx->wins[i].slot = f;
-    ctx->term_slot = (ctx->term_slot == slot) ? f : ctx->term_slot;
-    ctx->clock_slot = (ctx->clock_slot == slot) ? f : ctx->clock_slot;
-    ctx->menu_slot = (ctx->menu_slot == slot) ? f : ctx->menu_slot;
-    ctx->lp_slot = (ctx->lp_slot == slot) ? f : ctx->lp_slot;
-    ctx->panel_slot = (ctx->panel_slot == slot) ? f : ctx->panel_slot;
-    ctx->wmenu_slot = (ctx->wmenu_slot == slot) ? f : ctx->wmenu_slot;
-    /* The menubar dropdown is a chrome surface too.  Without this the
-     * first raise moved its pixels to a new slot while mbmenu_slot kept
-     * pointing at the old one, so closing the menu cleared the flags of
-     * an unrelated surface and the dropdown stayed on screen. */
-    ctx->mbmenu_slot = (ctx->mbmenu_slot == slot) ? f : ctx->mbmenu_slot;
-    ctx->sw_slot = (ctx->sw_slot == slot) ? f : ctx->sw_slot;
+        else if (swapped && v == top)
+            ctx->wins[i].slot = slot;
+    }
+    for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
+        int v = ctx->clients[i].slot;
+        if (v < 0)
+            continue;
+        if (v == slot)
+            ctx->clients[i].slot = f;
+        else if (swapped && v == top)
+            ctx->clients[i].slot = slot;
+    }
+    if (ctx->term_slot == slot)
+        ctx->term_slot = f;
+    else if (swapped && ctx->term_slot == top)
+        ctx->term_slot = slot;
+    if (ctx->clock_slot == slot)
+        ctx->clock_slot = f;
+    else if (swapped && ctx->clock_slot == top)
+        ctx->clock_slot = slot;
+    if (ctx->menu_slot == slot)
+        ctx->menu_slot = f;
+    else if (swapped && ctx->menu_slot == top)
+        ctx->menu_slot = slot;
+    if (ctx->lp_slot == slot)
+        ctx->lp_slot = f;
+    else if (swapped && ctx->lp_slot == top)
+        ctx->lp_slot = slot;
+    if (ctx->panel_slot == slot)
+        ctx->panel_slot = f;
+    else if (swapped && ctx->panel_slot == top)
+        ctx->panel_slot = slot;
+    if (ctx->wmenu_slot == slot)
+        ctx->wmenu_slot = f;
+    else if (swapped && ctx->wmenu_slot == top)
+        ctx->wmenu_slot = slot;
+    if (ctx->mbmenu_slot == slot)
+        ctx->mbmenu_slot = f;
+    else if (swapped && ctx->mbmenu_slot == top)
+        ctx->mbmenu_slot = slot;
+    if (ctx->sw_slot == slot)
+        ctx->sw_slot = f;
+    else if (swapped && ctx->sw_slot == top)
+        ctx->sw_slot = slot;
+    if (focus_fg_slot == slot)
+        focus_fg_slot = f;
+    else if (swapped && focus_fg_slot == top)
+        focus_fg_slot = slot;
 
     /* A client window has no process-local slot cache, but the
      * registry does: if the surface we just relocated is a tracked
-     * client, its entry (and the sticky keyboard binding) must follow
-     * it, or the very next frame retires the window as "gone" and the
-     * dock icon, desktop assignment and maximise state are lost. */
+     * client, the sticky keyboard binding (width -> app) must follow
+     * it, or the next frame treats the window as an unknown app.  The
+     * lookup is by the NEW slot: clients[] was already re-pointed
+     * above, and the slot the surface left may now belong to the
+     * surface it swapped with. */
     {
-        struct sprach_client *c = sprach_client_by_slot(ctx, slot);
-        if (c) {
-            c->slot = f;
-            if (f < COPLAND_MAX_SURFACES) {
-                ga_slot_app[f] = c->app >= 0 ? (int16_t)c->app : -1;
-                ga_slot_app[slot] = -1;
-            }
+        struct sprach_client *c = sprach_client_by_slot(ctx, f);
+        if (c && f < COPLAND_MAX_SURFACES) {
+            ga_slot_app[f] = c->app >= 0 ? (int16_t)c->app : -1;
+            ga_slot_app[slot] = -1;
         }
-        if (focus_fg_slot == slot)
-            focus_fg_slot = f;
     }
     if (f < 32)
         focus_seen_mask |= (1u << f);
@@ -5308,6 +5535,30 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
         }
     } else if (cursor_moved && ctx->rmenu_mode) {
         sprach_desktop_paint(ctx);
+    }
+
+    if (cursor_moved && ctx->mbmenu_open >= 1 &&
+        ctx->mbmenu_slot >= 0) {
+        /* Menubar dropdown hover: the highlight used to be painted once
+         * at open time and never moved, so the bar of blue sat on the
+         * first item no matter where the cursor was. */
+        struct copland_surface *ms =
+            &ctx->shm->surfaces[ctx->mbmenu_slot];
+        int hv = -1;
+        if (ctx->mouse_x >= (int)ms->x &&
+            ctx->mouse_x < (int)ms->x + MBMENU_W &&
+            ctx->mouse_y >= (int)ms->y &&
+            ctx->mouse_y < (int)ms->y + (int)ms->h)
+            hv = (ctx->mouse_y - (int)ms->y - MBMENU_PAD)
+                 / MBMENU_ITEM_H;
+        if (hv >= ctx->mbmenu_n)
+            hv = -1;
+        if (hv >= 0 && !sprach_mb_item_enabled(ctx, ctx->mbmenu_open, hv))
+            hv = -1;                  /* disabled rows never highlight */
+        if (hv != ctx->mbmenu_hover) {
+            ctx->mbmenu_hover = hv;
+            sprach_draw_mbmenu(ctx);
+        }
     }
 
     if (cursor_moved) {
@@ -5567,6 +5818,7 @@ void sprach_spawn_terminal(struct sprach_ctx *ctx)
     }
     ctx->term_pid = pid;
     ctx->term_slot = -1;
+    ctx->term_buf = 0;
     ctx->term_hidden = 0;
     ctx->term_maximized = 0;
     ctx->term_spawn_tick = ctx->tick;
@@ -5588,6 +5840,7 @@ void sprach_poll_terminal(struct sprach_ctx *ctx)
             int had_focus = (ctx->active < 0);
             ser_puts("[SPRACH] terminal surface gone\n");
             ctx->term_slot = -1;
+            ctx->term_buf = 0;
             ctx->term_pid = -1;
             if (had_focus)
                 sprach_focus_fallback(ctx);
@@ -5641,6 +5894,7 @@ void sprach_poll_terminal(struct sprach_ctx *ctx)
             ctx->shm->surfaces[i].h < 50)
             continue;
         ctx->term_slot = i;
+        ctx->term_buf = ctx->shm->surfaces[i].buffer_ptr;
         ctx->term_hidden = 0;
         ctx->term_maximized = 0;
         /* The terminal belongs to the desktop it was opened on —
@@ -5698,7 +5952,17 @@ int sprach_slot_is_ours(struct sprach_ctx *ctx, int i)
      * dropdown got adopted as a client window. */
     if (ctx->shm->surfaces[i].flags & COPLAND_SURF_CHROME)
         return 1;
-    /* Terminal surface: created by the terminal app, managed here. */
+    /* Terminal surface: created by the terminal app, managed here.
+     * The slot number is only a hint — raise-to-front relocates the
+     * surface — so fall back to the buffer pointer the terminal
+     * announced, which travels with the pixels.  Re-pointing term_slot
+     * here keeps every later hit-test, key route and chrome action
+     * aimed at the real terminal. */
+    if (ctx->term_buf &&
+        ctx->shm->surfaces[i].buffer_ptr == ctx->term_buf) {
+        ctx->term_slot = i;
+        return 1;
+    }
     if (i == ctx->term_slot)
         return 1;
     return 0;
@@ -5736,6 +6000,20 @@ void sprach_clients_sync(struct sprach_ctx *ctx)
 
     if (!ga_bind_ready)
         sprach_ga_bind_reset();
+
+    /* 0. Re-point the terminal by buffer identity.  Raise-to-front
+     * relocates a surface to a new slot, and every chrome hit-test and
+     * key route below compares slot numbers, so a stale term_slot sent
+     * the terminal's own keystrokes and clicks to whatever surface had
+     * taken the old number.  buffer_ptr travels with the pixels. */
+    if (ctx->term_buf) {
+        int t = -1;
+        for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
+            if (ctx->shm->surfaces[i].in_use &&
+                ctx->shm->surfaces[i].buffer_ptr == ctx->term_buf)
+                t = i;
+        ctx->term_slot = t;
+    }
 
     /* 1. Retire entries whose surface is gone (or became chrome). */
     for (int i = 0; i < SPRACH_CLIENT_MAX; i++) {
@@ -5777,6 +6055,34 @@ void sprach_clients_sync(struct sprach_ctx *ctx)
             c->maximized = 0;
         }
     }
+    /* 1b. Reap surfaces the user closed.  A closed client exits on its
+     * own, but nothing frees its slot: the shm surface table carries no
+     * owner pid, so a window closed sixteen times exhausted the table
+     * and no new window could ever appear again.  Give the client a few
+     * frames to observe COPLAND_SURF_CLOSED and leave, then destroy the
+     * surface through the compositor. */
+    {
+        static unsigned char closed_age[COPLAND_MAX_SURFACES];
+        for (int s = 0; s < COPLAND_MAX_SURFACES; s++) {
+            struct copland_surface *sf = &ctx->shm->surfaces[s];
+
+            if (!sf->in_use || !(sf->flags & COPLAND_SURF_CLOSED)) {
+                closed_age[s] = 0;
+                continue;
+            }
+            if (closed_age[s] < 60) {
+                closed_age[s]++;
+                continue;
+            }
+            closed_age[s] = 0;
+            copland_cmd_push(ctx->shm, COPLAND_CMD_DESTROY_SURFACE,
+                             s, 0, 0, 0, 0, 0);
+            ser_puts("[SPRACH] reap closed surface ");
+            print_u32((uint32_t)s);
+            ser_puts("\n");
+        }
+    }
+
     for (int s = 0; s < COPLAND_MAX_SURFACES; s++) {
         if (!ctx->shm->surfaces[s].in_use &&
             !sprach_client_by_slot(ctx, s))
@@ -6132,6 +6438,53 @@ static void sprach_show_desktop(struct sprach_ctx *ctx)
     }
 }
 
+/* Close every menubar popup except `keep`.  This clears state and
+ * visibility bits directly instead of calling the individual toggle
+ * functions, so it cannot recurse back into the open path that invoked
+ * it. */
+static void sprach_dismiss_popups(struct sprach_ctx *ctx, int keep)
+{
+    int changed = 0;
+
+    if (keep != POP_KEEP_APPMENU && ctx->menu_open) {
+        ctx->menu_open = 0;
+        if (ctx->menu_slot >= 0)
+            ctx->shm->surfaces[ctx->menu_slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+        changed = 1;
+    }
+    if (keep != POP_KEEP_MBMENU && ctx->mbmenu_open) {
+        ctx->mbmenu_open = 0;
+        ctx->mbmenu_hover = -1;
+        if (ctx->mbmenu_slot >= 0)
+            ctx->shm->surfaces[ctx->mbmenu_slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+        sprach_draw_menubar(ctx);      /* drop the title highlight */
+        changed = 1;
+    }
+    if (keep != POP_KEEP_CLOCK && ctx->clock_open) {
+        ctx->clock_open = 0;
+        ctx->tray_mode = 0;
+        ctx->clock_about = 0;
+        if (ctx->clock_slot >= 0)
+            ctx->shm->surfaces[ctx->clock_slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+        changed = 1;
+    }
+    if (keep != POP_KEEP_PANEL && ctx->panel_open) {
+        ser_puts("[SPRACH] dismiss panel keep=");
+        print_u32((uint32_t)keep);
+        ser_puts("\n");
+        ctx->panel_open = 0;
+        if (ctx->panel_slot >= 0)
+            ctx->shm->surfaces[ctx->panel_slot].flags &=
+                ~COPLAND_SURF_VISIBLE;
+        changed = 1;
+    }
+    if (changed)
+        ctx->shm->dirty = 1;
+}
+
 /* ── Menubar dropdown: open / close / activate ─────────────────────
  *
  * The dropdown is a single shared surface that moves to the clicked
@@ -6160,6 +6513,7 @@ static void sprach_mbmenu_open_at(struct sprach_ctx *ctx, int idx)
         sprach_mbmenu_close(ctx);
         return;
     }
+    sprach_dismiss_popups(ctx, POP_KEEP_MBMENU);
     ctx->mbmenu_open = idx;
     ctx->mbmenu_n = sprach_mb_count(ctx, idx);
     ctx->mbmenu_x = sprach_mb_title_x(idx - 1) - 6;
@@ -6183,6 +6537,10 @@ static void sprach_mbmenu_activate(struct sprach_ctx *ctx, int mi)
     int which = ctx->mbmenu_open;
     int idx = (ctx->active >= 0) ? ctx->active : -1;
 
+    if (!sprach_mb_item_enabled(ctx, which, mi)) {
+        sprach_mbmenu_close(ctx);
+        return;
+    }
     sprach_mbmenu_close(ctx);
 
     if (which == 1) {                    /* Window */
@@ -6420,66 +6778,38 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     int tray_x0 = clock_x0 - TRAY_W - 8;
                     if (ctx->mouse_x >= tray_x0 &&
                         ctx->mouse_x < clock_x0) {
+                        /* 20 px icons: map the click to the glyph it
+                         * landed on and clamp — the old code computed
+                         * t = 3 in the 4 px gutter and drove tray_mode
+                         * to 4, a view that does not exist. */
                         int t = (ctx->mouse_x - tray_x0) / 20;
-                        ctx->clock_open = 1;
-                        ctx->clock_about = 1;
-                        ctx->tray_mode = t + 1;   /* 1 vol 2 net 3 bt */
-                        ctx->clock_x = tray_x0 - 8;
-                        if (ctx->clock_x < 0)
-                            ctx->clock_x = 0;
-                        ctx->clock_y = MENUBAR_H;
-                        ctx->clock_last_sec = -1;
-                        if (ctx->clock_slot >= 0) {
-                            ctx->shm->surfaces[ctx->clock_slot].x =
-                                ctx->clock_x;
-                            ctx->shm->surfaces[ctx->clock_slot].y =
-                                ctx->clock_y;
-                            ctx->shm->surfaces[ctx->clock_slot].h =
-                                ABOUT_POP_H;
-                            ctx->shm->surfaces[ctx->clock_slot].flags |=
-                                COPLAND_SURF_VISIBLE;
-                            sprach_draw_clock_popup(ctx);
-                        }
-                        ctx->shm->dirty = 1;
+                        int want;
+                        if (t < 0)
+                            t = 0;
+                        if (t > 2)
+                            t = 2;
+                        want = t + 1;      /* 1 vol 2 net 3 bt */
+                        if (ctx->clock_open && ctx->tray_mode == want &&
+                            !ctx->clock_about)
+                            sprach_clock_popup_close(ctx);
+                        else
+                            sprach_clock_popup_open(ctx, want,
+                                                    tray_x0 - 8);
+                        ser_puts("[SPRACH] tray panel\n");
                         hit = 1;
                     }
                 }
                 int clock_x0 = SCREEN_W - 8 * 7 - 12;
                 if (!hit && ctx->mouse_x >= clock_x0) {
-                    ctx->clock_open = !ctx->clock_open;
-                    ctx->clock_about = 0;   /* time view, not About */
-                    ctx->tray_mode = 0;     /* normal clock popup */
-                    if (ctx->clock_open) {
-                        ctx->clock_x = SCREEN_W - CLOCK_POP_W - 8;
-                        ctx->clock_y = MENUBAR_H;
-                        ctx->clock_last_sec = -1;
-                        if (ctx->clock_slot >= 0) {
-                            /* A tray panel opened from the menubar
-                             * parked this surface at the tray x and
-                             * ABOUT_POP_H tall.  The time view is
-                             * CLOCK_POP_H, so restore the geometry
-                             * or the popup stays oversized and
-                             * misplaced, showing the old panel's
-                             * pixels below the clock. */
-                            ctx->shm->surfaces[ctx->clock_slot].x =
-                                ctx->clock_x;
-                            ctx->shm->surfaces[ctx->clock_slot].y =
-                                ctx->clock_y;
-                            ctx->shm->surfaces[ctx->clock_slot].w =
-                                CLOCK_POP_W;
-                            ctx->shm->surfaces[ctx->clock_slot].h =
-                                CLOCK_POP_H;
-                            ctx->shm->surfaces[ctx->clock_slot].flags |=
-                                COPLAND_SURF_VISIBLE;
-                        }
-                        ser_puts("[SPRACH] clock popup open\n");
-                    } else {
-                        if (ctx->clock_slot >= 0)
-                            ctx->shm->surfaces[ctx->clock_slot].flags &=
-                                ~COPLAND_SURF_VISIBLE;
-                        ser_puts("[SPRACH] clock popup closed\n");
-                    }
-                    ctx->shm->dirty = 1;
+                    if (ctx->clock_open && ctx->tray_mode == 0 &&
+                        !ctx->clock_about)
+                        sprach_clock_popup_close(ctx);
+                    else
+                        sprach_clock_popup_open(ctx, 0,
+                                                SCREEN_W - CLOCK_POP_W - 8);
+                    ser_puts(ctx->clock_open
+                        ? "[SPRACH] clock popup open\n"
+                        : "[SPRACH] clock popup closed\n");
                     hit = 1;
                 }
 
@@ -6546,18 +6876,31 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                     }
                     hit = 1;
                 } else if (ctx->tray_mode == 1) {
-                    /* Volume: click "-"/"+" halves to adjust ±10. */
-                    if (ly >= 48 && ly < 68) {
-                        if (lx >= 10 && lx < 60) {
+                    /* Volume: the track is a slider (click sets the
+                     * level under the cursor), the row below keeps
+                     * -/+ 10 % nudges for keyboard-less accuracy. */
+                    if (ly >= 38 && ly < 56) {
+                        int track_w = CLOCK_POP_W - 24;
+                        int v = (lx - 12) * 100 / (track_w > 0 ? track_w : 1);
+                        if (v < 0)
+                            v = 0;
+                        if (v > 100)
+                            v = 100;
+                        ctx->vol_level = v;
+                        sprach_cfg_save(ctx);
+                        sprach_draw_clock_popup(ctx);
+                        ser_puts("[SPRACH] volume -> ");
+                        print_u32((uint32_t)ctx->vol_level);
+                        ser_puts("\n");
+                    } else if (ly >= 56 && ly < 74) {
+                        if (lx < CLOCK_POP_W / 2)
                             ctx->vol_level -= 10;
-                            if (ctx->vol_level < 0)
-                                ctx->vol_level = 0;
-                        } else if (lx >= CLOCK_POP_W - 60 &&
-                                   lx < CLOCK_POP_W - 10) {
+                        else
                             ctx->vol_level += 10;
-                            if (ctx->vol_level > 100)
-                                ctx->vol_level = 100;
-                        }
+                        if (ctx->vol_level < 0)
+                            ctx->vol_level = 0;
+                        if (ctx->vol_level > 100)
+                            ctx->vol_level = 100;
                         sprach_cfg_save(ctx);
                         sprach_draw_clock_popup(ctx);
                         ser_puts("[SPRACH] volume -> ");
@@ -6568,6 +6911,13 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                 } else {
                     hit = 1;   /* swallow clicks inside the popup */
                 }
+            } else if (!hit && ctx->clock_open) {
+                /* Click-outside-to-dismiss, same rule the menubar
+                 * dropdown has always followed.  The `!hit` guard is
+                 * essential: opening the popup from the menubar glyph
+                 * sets hit=1, and without it this branch closed the
+                 * popup in the very click that opened it. */
+                sprach_clock_popup_close(ctx);
             }
 
             /* App-menu items (when the dropdown is open) — also moved
@@ -6967,6 +7317,7 @@ void _start(void)
     ctx.last_title_tick = 0;
     ctx.last_title_win = -1;
     ctx.term_slot = -1;
+    ctx.term_buf = 0;
     ctx.term_pid = -1;
     ctx.term_hidden = 0;
     ctx.term_maximized = 0;

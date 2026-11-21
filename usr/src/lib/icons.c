@@ -23,6 +23,11 @@ uint32_t icon_gear[ICON_SIZE * ICON_SIZE];
 uint32_t icon_launchpad[ICON_SIZE * ICON_SIZE];
 uint32_t icon_window[ICON_SIZE * ICON_SIZE];
 uint32_t icon_error[ICON_SIZE * ICON_SIZE];
+uint32_t icon_cal[ICON_SIZE * ICON_SIZE];
+uint32_t icon_calc[ICON_SIZE * ICON_SIZE];
+uint32_t icon_disk[ICON_SIZE * ICON_SIZE];
+uint32_t icon_media[ICON_SIZE * ICON_SIZE];
+uint32_t icon_sysmon[ICON_SIZE * ICON_SIZE];
 
 static void ipx(uint32_t *ic, int x, int y, uint32_t c)
 {
@@ -164,4 +169,70 @@ void icons_init(void)
     icircle_fill(&icon_error[0], 15, 15, 13, 0xFFD03030);
     irect(&icon_error[0], 13, 7, 17, 18, 0xFFF0F0F0);
     irect(&icon_error[0], 13, 21, 17, 23, 0xFFF0F0F0);
+
+    /* ── Application icons: one glyph per purpose ──────────────────
+     * Six desktop apps used to share icon_file, so a user could not
+     * tell the calendar from the calculator without reading the label.
+     * Each entry below is a distinct 32x32 silhouette drawn on the same
+     * grid (body inset by 2..29, 1 px outline) so the dock row reads as
+     * a set rather than as a pile of generic documents. */
+
+    /* calendar: page, red header band, 4x3 date grid, today marker */
+    irect(&icon_cal[0], 4, 6, 27, 28, 0xFFB0B0B0);
+    irect(&icon_cal[0], 5, 7, 26, 27, 0xFFF8F8F8);
+    irect(&icon_cal[0], 5, 7, 26, 12, 0xFFC03030);
+    irect(&icon_cal[0], 8, 3, 9, 7, 0xFF606060);
+    irect(&icon_cal[0], 22, 3, 23, 7, 0xFF606060);
+    for (int gy = 0; gy < 3; gy++)
+        for (int gx = 0; gx < 4; gx++) {
+            int x0 = 8 + gx * 5;
+            int y0 = 16 + gy * 4;
+            irect(&icon_cal[0], x0, y0, x0 + 2, y0 + 1, 0xFF9AA0A8);
+        }
+    irect(&icon_cal[0], 13, 16, 15, 17, 0xFF2060C0);
+
+    /* calculator: dark body, LCD strip, 3x4 keypad, brand stripe */
+    irect(&icon_calc[0], 6, 3, 25, 28, 0xFF505860);
+    irect(&icon_calc[0], 7, 4, 24, 27, 0xFF303840);
+    irect(&icon_calc[0], 9, 6, 22, 12, 0xFF789078);
+    irect(&icon_calc[0], 10, 7, 21, 11, 0xFFC8F0C8);
+    for (int ky = 0; ky < 4; ky++)
+        for (int kx = 0; kx < 3; kx++) {
+            int x0 = 9 + kx * 5;
+            int y0 = 15 + ky * 3;
+            irect(&icon_calc[0], x0, y0, x0 + 3, y0 + 1, 0xFFC0C0C8);
+        }
+    irect(&icon_calc[0], 9, 26, 22, 26, 0xFFC08040);
+
+    /* disk: metal box, label slot, activity LED, base shadow */
+    irect(&icon_disk[0], 3, 8, 28, 24, 0xFF9098A0);
+    irect(&icon_disk[0], 4, 9, 27, 23, 0xFFC8D0D8);
+    irect(&icon_disk[0], 4, 9, 27, 12, 0xFFA8B0B8);
+    irect(&icon_disk[0], 6, 15, 25, 17, 0xFF404850);
+    icircle_fill(&icon_disk[0], 23, 21, 2, 0xFF30D848);
+    irect(&icon_disk[0], 3, 24, 28, 25, 0xFF707880);
+
+    /* media player: purple panel, white disc, play triangle */
+    static const int tri9[9] = { 0, 2, 4, 6, 8, 6, 4, 2, 0 };
+    irect(&icon_media[0], 3, 5, 28, 26, 0xFF402060);
+    irect(&icon_media[0], 4, 6, 27, 25, 0xFF6840A0);
+    icircle_fill(&icon_media[0], 15, 15, 9, 0xFFF0F0F0);
+    for (int row = 0; row < 9; row++) {
+        int y0 = 11 + row;
+        irect(&icon_media[0], 12, y0, 12 + tri9[row], y0, 0xFF6840A0);
+    }
+
+    /* system monitor: dark scope, title strip, bar chart + trace */
+    irect(&icon_sysmon[0], 2, 4, 29, 27, 0xFF202830);
+    irect(&icon_sysmon[0], 3, 5, 28, 26, 0xFF0C1418);
+    irect(&icon_sysmon[0], 3, 5, 28, 7, 0xFF405060);
+    for (int b = 0; b < 4; b++) {
+        int x0 = 6 + b * 5;
+        int h = 4 + b * 2;
+        irect(&icon_sysmon[0], x0, 23 - h, x0 + 3, 23, 0xFF30A040);
+    }
+    iline(&icon_sysmon[0], 5, 12, 10, 16, 0xFF60E070);
+    iline(&icon_sysmon[0], 10, 16, 15, 10, 0xFF60E070);
+    iline(&icon_sysmon[0], 15, 10, 20, 14, 0xFF60E070);
+    iline(&icon_sysmon[0], 20, 14, 26, 9, 0xFF60E070);
 }

@@ -454,6 +454,25 @@ static void fm_path_join(struct fm_tab *t, const char *sub)
 }
 
 /* ── Rendering ── */
+
+/* Tab caption: the last path component, with root spelled out.  A lone
+ * "/" tab reads as an empty tab, and "File System" is what the root
+ * directory actually is. */
+static const char *fm_tab_label(const struct fm_tab *t)
+{
+    const char *lbl = t->path;
+    const char *p;
+
+    for (p = lbl; *p; p++)
+        if (*p == '/')
+            lbl = p + 1;
+    if (*lbl)
+        return lbl;
+    if (t->path[0] == '/' && t->path[1] == 0)
+        return "File System";
+    return "/";
+}
+
 static void fm_render(void)
 {
     struct fm_tab *t = &fm_tabs[fm_cur_tab];
@@ -478,18 +497,27 @@ static void fm_render(void)
     for (int i = 0; i < FM_MAX_TABS; i++) {
         if (!fm_tabs[i].in_use)
             continue;
-        int tw = 64;
+        /* Width follows the caption instead of a fixed 64 px slot:
+         * "root" and "File System" used to get the same box, so long
+         * names ran into the next tab. */
+        const char *lbl = fm_tab_label(&fm_tabs[i]);
+        int nl = fm_strlen(lbl);
+        int maxc;
+        int tw = 12 + nl * 6;
+
+        if (tw < 56)
+            tw = 56;
+        if (tw > 110)
+            tw = 110;
+        maxc = (tw - 8) / 6;
         fm_rect(fm_buf, FM_W, tx, FM_TITLE_H, tw, FM_TAB_H,
                 (i == fm_cur_tab) ? FM_COL_TABSEL : FM_COL_TAB);
-        /* short path tail as the tab label */
-        const char *lbl = fm_tabs[i].path;
-        for (const char *p = lbl; *p; p++)
-            if (*p == '/')
-                lbl = p + 1;
-        if (!*lbl)
-            lbl = "/";
-        fm_str(fm_buf, FM_W, tx + 4, FM_TITLE_H + 6, lbl,
-               (i == fm_cur_tab) ? FM_COL_TEXT : 0x00505050);
+        for (int k = 0; k < nl && k < maxc; k++)
+            fm_char(fm_buf, FM_W, tx + 4 + k * 6, FM_TITLE_H + 6, lbl[k],
+                    (i == fm_cur_tab) ? FM_COL_TEXT : 0x00505050);
+        if (nl > maxc && maxc >= 2)
+            fm_str(fm_buf, FM_W, tx + 4 + (maxc - 2) * 6,
+                   FM_TITLE_H + 6, "..", 0x00505050);
         tx += tw;
         if (tx >= FM_W - 70)
             break;
@@ -1113,6 +1141,18 @@ void _start(void)
     fm_tabs[0].hidden_files = 0;
     fm_hist_reset(0, fm_tabs[0].path);
     fm_load_dir(&fm_tabs[0]);
+
+    /* A file manager that opens on an empty home is a dead end: the
+     * first thing a new user sees is "This folder is empty", which
+     * reads as "the file manager is broken".  Root's home
+     * (/export/root) boots empty by design, so fall back to the
+     * filesystem root when the home directory has nothing in it. */
+    if (fm_count == 0) {
+        musr_strncpy(fm_tabs[0].path, "/", sizeof(fm_tabs[0].path) - 1);
+        fm_hist_reset(0, fm_tabs[0].path);
+        fm_load_dir(&fm_tabs[0]);
+        ser_puts("[FM] home empty, opened /\n");
+    }
 
     /* Create our surface */
     if (copland_cmd_push(shm, COPLAND_CMD_CREATE_SURFACE,

@@ -21,6 +21,15 @@ extern uint32_t icon_launchpad[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_window[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_error[ICON_SIZE * ICON_SIZE];
 
+/* Application silhouettes.  Before these existed, calendar / calculator /
+ * disk utility / media player / system monitor all fell through to
+ * icon_file, so the desktop read as five identical white sheets. */
+extern uint32_t icon_cal[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_calc[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_disk[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_media[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_sysmon[ICON_SIZE * ICON_SIZE];
+
 void icons_init(void);
 
 #endif /* ICONS_H */
