@@ -5,19 +5,25 @@
 # SPDX-License-Identifier: 4P1-Custom
 #
 # IMPORTANT: The single source of truth for building M4KK1 is
-#   tools/build/build_krn.sh
-# This Makefile is a thin front-end that delegates to it.  The historical
+#   tools/build/build_krn.sh        (i386, shipping product)
+#   tools/build/build_amd64.sh      (amd64 long mode, S4 backend)
+# This Makefile is a thin front-end that delegates to them.  The historical
 # multi-arch make tree (tools/build/Makefile -> sys/src/Makefile ->
 # arch/*/Makefile) is retained only for reference; it is NOT a working
 # build path (see tools/build/Makefile header).
 #
-# Only the i386 target is real.  arch/{arm,arm64,powerpc,riscv,x86_64}
-# are placeholders (see `make list-arch`).
+# Two real targets exist today:
+#   i386   — 32-bit protected mode, full userland, the shipping product
+#   amd64  — 64-bit long mode kernel (S4).  Kernel-only: it does NOT link
+#            the 32-bit userland (no int 0x4D ABI, no fixed-address ELFs).
+# The placeholder arch/{arm,arm64,powerpc,riscv,x86,x86_64} trees were
+# deleted in S0 — they were never buildable and only produced misleading
+# assembler errors.  See arch/README.md.
 
 # Default / advertised architectures.  See `make list-arch` for the
-# implemented-vs-placeholder breakdown.
+# implemented-vs-deferred breakdown.
 DEFAULT_ARCH := i386
-SUPPORTED_ARCHES := i386 x86_64 x86 arm arm64 powerpc riscv
+SUPPORTED_ARCHES := i386 amd64
 
 # Extra args forwarded to build_krn.sh, e.g.
 #   make iso ISO_MODE_ARGS=--cmd-only
@@ -47,7 +53,12 @@ help:
 	@echo "  make iso ISO_MODE_ARGS=--minimal    - Boot smoke-test ISO"
 	@echo "  make iso ISO_MODE_ARGS=--recovery   - Recovery ISO (fsck/reset-passwd)"
 	@echo "  make kernel                     - Build kernel + userspace (no ISO)"
+	@echo "  make kernel-amd64               - Build the S4 amd64 long-mode kernel + ISO"
 	@echo "  make test                       - Run regression suite"
+	@echo "  make test-selftest              - S5/S6 in-kernel white-box assertions"
+	@echo "  make test-persist               - S6 reboot persistence (2 boots, 1 disk)"
+	@echo "  make test-amd64                 - S4 boot assertion for the amd64 kernel"
+	@echo "  make check-arch                 - Arch-purity gate (no new raw x86 in common code)"
 	@echo "  make clean                      - Clean build artifacts"
 	@echo ""
 	@echo "Interactive TUIs:"
@@ -56,33 +67,57 @@ help:
 	@echo "  make tui-test                   - Test dashboard"
 	@echo ""
 	@echo "Info:"
-	@echo "  make list-arch                  - Show implemented vs placeholder arches"
+	@echo "  make list-arch                  - Show implemented vs deferred arches"
 	@echo ""
-	@echo "NOTE: Only i386 is a real build target.  The OTHER arch/* trees are"
-	@echo "      placeholders and do not produce a bootable kernel."
+	@echo "NOTE: i386 is the shipping product; amd64 is the S4 long-mode kernel"
+	@echo "      (kernel-only, no 32-bit userland).  ARM/ARM64/RISC-V are not"
+	@echo "      implemented yet."
 	@echo "========================================"
 
-# List architectures, clearly separating implemented from placeholder.
+# List architectures, clearly separating implemented from deferred.
 .PHONY: list-arch
 list-arch:
 	@echo "Implemented build targets:"
 	@echo "  i386        - REAL (tools/build/build_krn.sh, 32-bit protected mode)"
+	@echo "  amd64       - REAL (tools/build/build_amd64.sh, long mode, S4)"
+	@echo "                kernel-only: no int 0x4D ABI, no 32-bit userland"
 	@echo ""
-	@echo "Placeholders (source stubs only, NOT bootable):"
-	@echo "  x86_64 x86 arm arm64 powerpc riscv"
+	@echo "Deferred (no backend yet, see arch/README.md):"
+	@echo "  arm arm64 riscv"
+	@echo ""
+	@echo "Removed in S0: the non-buildable placeholder trees arch/{x86,x86_64}"
+	@echo "and arch/{arm,arm64,powerpc,riscv}."
 	@echo ""
 
-# Architecture targets are retained for compatibility but all map to the
-# real i386 build; the other arch trees are stubs.
-.PHONY: i386 x86_64 x86 arm arm64 powerpc riscv
-i386 x86_64 x86 arm arm64 powerpc riscv:
+# Architecture targets are retained for compatibility and map to a real
+# build; backends that do not exist yet fail loudly instead of silently.
+.PHONY: i386 amd64 arm arm64 riscv x86 x86_64 powerpc
+i386:
 	@$(MAKE) iso
+
+amd64:
+	@bash tools/build/build_amd64.sh
+
+arm arm64 riscv x86 x86_64 powerpc:
+	@echo "$@: no backend yet — arch/README.md lists what a port requires." >&2
+	@exit 1
 
 .PHONY: multarch
 multarch:
-	@echo "Only i386 is implemented; the other arch trees are placeholders."
-	@echo "Nothing to do for 'multarch'. Build i386 with: make iso"
+	@echo "Implemented: i386 (shipping), amd64 (S4 long-mode kernel)."
+	@echo "Deferred: arm, arm64, riscv.  See arch/README.md."
 	@exit 1
+
+# White-box test entry points.
+.PHONY: test-selftest test-persist test-amd64 check-arch
+test-selftest:
+	@bash tools/testing/test_selftest.sh
+test-persist:
+	@bash tools/testing/test_persist.sh
+test-amd64:
+	@bash tools/testing/test_amd64.sh
+check-arch:
+	@bash tools/testing/host/check_arch_purity.sh
 
 # Clean target
 .PHONY: clean

@@ -13,34 +13,222 @@
 #include <console.h>
 #include <yafs.h>
 #include <yafs_btree.h>
+#include <ata.h>
 
-/* 4096 blocks: this ramdisk IS the production root filesystem
- * backing store (FHS tree + /bin ELFs live here).  Do not shrink
- * for the boot-time self-test — it shares the device. */
+/* ── Backing store ──
+ *
+ * The root filesystem used to live in a 16 MB RAM window at 0x2000000,
+ * which meant every "saved" file vanished on reboot.  Now the same
+ * block interface is served by an ATA PIO partition when a disk is
+ * present (QEMU -drive, or a real machine), and only falls back to the
+ * RAM window when there is no disk at all (ISO-only boot).
+ *
+ * Layout: partition LBA range from the MBR, 8 sectors (4096 B) per
+ * YAFS block, so block N lives at partition_start + N*8.
+ */
 #define RAMDISK_BLOCKS  4096
 #define RAMDISK_SIZE    (RAMDISK_BLOCKS * YAFS_BTREE_BLOCK_SIZE)
-
-/* The ramdisk lives at a FIXED address (0x2000000, 32MB), outside the
- * kernel image/BSS/heap.  A 16MB array inside .bss used to push the
- * kernel top to 0x127F79C — straight into the user ELF window
- * (sprach BSS ends at 0x127BE40, terminal loads at 0xC00000), so any
- * execve of a desktop binary scribbled over kernel data (EXC #NP,
- * "vanished" processes).  The buddy zone starts above this address
- * (see mkrn_memory_init), so the array is now a plain pointer into
- * permanently-reserved RAM instead of BSS. */
 #define RAMDISK_ADDR    0x2000000u
+#define SECTORS_PER_BLOCK (YAFS_BTREE_BLOCK_SIZE / 512)
+
 static uint8_t *const ramdisk = (uint8_t *const)RAMDISK_ADDR;
+
+int mkrn_yafs_dev_read(uint64_t u64Lba, void *pBuf);
+int mkrn_yafs_dev_write(uint64_t u64Lba, const void *pBuf);
+
+static int      dev_drive  = -1;              /* -1 = RAM window     */
+static uint32_t dev_base   = 0;               /* partition start LBA */
+static uint32_t dev_blocks = RAMDISK_BLOCKS;
 
 uint64_t next_free_block = 3;
 uint64_t total_allocated = 0;
 
+/**
+ * mkrn_yafs_dev_init - attach the root filesystem backing store
+ *
+ * Picks the first MBR partition large enough to hold a filesystem.
+ * Returns 0 when a disk is in use, -1 when falling back to RAM.
+ */
+int
+mkrn_yafs_dev_init(void)
+{
+    mkrn_mbr_partition_t parts[M4K_MBR_MAX_PARTS];
+    int n = mkrn_ata_read_mbr(M4K_ATA_MASTER, parts);
+    if (n <= 0)
+        return -1;
+
+    for (int i = 0; i < M4K_MBR_MAX_PARTS; i++) {
+        if (!parts[i].valid)
+            continue;
+        uint32_t blocks = parts[i].lba_count / SECTORS_PER_BLOCK;
+        if (blocks < 64)                 /* too small to be useful */
+            continue;
+        dev_drive  = M4K_ATA_MASTER;
+        dev_base   = parts[i].lba_start;
+        dev_blocks = blocks;
+        mkrn_console_write("   YAFS backing store: ATA part");
+        mkrn_console_write_dec((uint32_t)(i + 1));
+        mkrn_console_write(", ");
+        mkrn_console_write_dec(blocks);
+        mkrn_console_write(" blocks\n");
+        return 0;
+    }
+    return -1;
+}
+
+int mkrn_yafs_dev_is_persistent(void) { return dev_drive >= 0; }
+uint32_t mkrn_yafs_dev_block_count(void) { return dev_blocks; }
+
+/* Keep the on-disk allocation watermark current.
+ *
+ * Only fields inside the first 512 bytes change (magic at 0,
+ * blocks_used at 32), so this rewrites ONE sector rather than the whole
+ * 4 KiB block.  Rewriting the block cost 16 sectors per allocation and
+ * made first-boot provisioning (≈1600 blocks) take minutes in QEMU;
+ * one sector keeps the guarantee — a block is never handed out twice
+ * after a reboot — at a fraction of the I/O. */
+static void
+persist_alloc_state(void)
+{
+    if (dev_drive < 0)
+        return;
+
+    uint8_t sec[512];
+    uint32_t sb_lba = dev_base;
+    if (mkrn_ata_read_sectors((uint8_t)dev_drive, sb_lba, 1, sec) != 0)
+        return;
+
+    struct yafs_superblock *s = (struct yafs_superblock *)sec;
+    if (s->magic != YAFS_MAGIC)
+        return;                          /* not formatted yet */
+
+    s->blocks_used = next_free_block;
+    (void)mkrn_ata_write_sectors((uint8_t)dev_drive, sb_lba, 1, sec);
+}
+
+void
+mkrn_yafs_dev_sync(void)
+{
+    if (dev_drive < 0)
+        return;
+
+    /* Static 4 KiB block buffer, NOT a struct yafs_superblock local:
+     * the block interface moves YAFS_BTREE_BLOCK_SIZE bytes and the
+     * struct is smaller, so reading into it overruns adjacent statics
+     * (it silently turned dev_base into a garbage LBA). */
+    static uint8_t blk[YAFS_BTREE_BLOCK_SIZE];
+    if (mkrn_yafs_dev_read(0, blk) != 0)
+        return;
+    struct yafs_superblock *sb = (struct yafs_superblock *)blk;
+    if (sb->magic != YAFS_MAGIC)
+        return;
+    sb->blocks_used = next_free_block;
+    mkrn_yafs_dev_write(0, blk);
+    mkrn_yafs_dev_write(1, blk);
+    (void)mkrn_ata_flush();
+}
+
+/* Persist the live btree root.  Root splits are frequent while the
+ * filesystem is being provisioned, and each one moves the root to a
+ * fresh LBA; the superblock written at format time is stale by the end
+ * of boot (observed: a reboot mounted a tree whose "root" node had long
+ * been demoted to a leaf, so every lookup failed). */
+void
+mkrn_yafs_dev_set_root(uint64_t root)
+{
+    if (dev_drive < 0)
+        return;
+
+    static uint8_t blk[YAFS_BTREE_BLOCK_SIZE];
+    if (mkrn_yafs_dev_read(0, blk) != 0)
+        return;
+    struct yafs_superblock *sb = (struct yafs_superblock *)blk;
+    if (sb->magic != YAFS_MAGIC)
+        return;
+    sb->root_tree_addr = root;
+    sb->blocks_used = next_free_block;
+    mkrn_yafs_dev_write(0, blk);
+    mkrn_yafs_dev_write(1, blk);
+    (void)mkrn_ata_flush();
+}
+
+/* ── Device-level read/write round-trip test ──
+ *
+ * Runs before the filesystem exists, so an ATA fault is reported as
+ * "the disk is broken" instead of surfacing later as a mysterious
+ * B+tree corruption.  Uses a high block range that provisioning will
+ * never reach on a small image. */
+int
+mkrn_yafs_dev_selftest(void)
+{
+    static uint8_t wbuf[YAFS_BTREE_BLOCK_SIZE];
+    static uint8_t rbuf[YAFS_BTREE_BLOCK_SIZE];
+
+    if (dev_drive < 0) {
+        mkrn_console_write("YAFS DEV: ramdisk (no persistence)\n");
+        return 0;
+    }
+
+    uint64_t base = 64;   /* first 64 blocks: provisioning never runs here */
+    int fails = 0;
+
+    for (uint32_t i = 0; i < 32; i++) {
+        mkrn_memset(wbuf, 0, sizeof(wbuf));
+        for (uint32_t k = 0; k < sizeof(wbuf); k += 4) {
+            uint32_t v = 0xA5000000u | (i << 8) | k;
+            mkrn_memcpy(wbuf + k, &v, 4);
+        }
+        if (mkrn_yafs_dev_write(base + i, wbuf) != 0) {
+            mkrn_console_write("YAFS DEV: write failed at ");
+            mkrn_console_write_dec((uint32_t)(base + i));
+            mkrn_console_write("\n");
+            fails++;
+            break;
+        }
+    }
+
+    for (uint32_t i = 0; i < 32 && fails == 0; i++) {
+        if (mkrn_yafs_dev_read(base + i, rbuf) != 0) {
+            mkrn_console_write("YAFS DEV: read failed at ");
+            mkrn_console_write_dec((uint32_t)(base + i));
+            mkrn_console_write("\n");
+            fails++;
+            break;
+        }
+        for (uint32_t k = 0; k < sizeof(rbuf); k += 4) {
+            uint32_t v = 0xA5000000u | (i << 8) | k;
+            uint32_t got;
+            mkrn_memcpy(&got, rbuf + k, 4);
+            if (got != v) {
+                mkrn_console_write("YAFS DEV: mismatch blk=");
+                mkrn_console_write_dec(i);
+                mkrn_console_write(" off=");
+                mkrn_console_write_dec(k);
+                mkrn_console_write("\n");
+                fails++;
+                break;
+            }
+        }
+    }
+
+    mkrn_console_write(fails == 0 ? "YAFS DEV: 32-block round-trip OK\n"
+                                  : "YAFS DEV: round-trip FAILED\n");
+    return fails;
+}
+
 int
 mkrn_yafs_dev_read(uint64_t u64Lba, void *pBuf)
 {
-    if (u64Lba >= RAMDISK_BLOCKS)
+    if (u64Lba >= dev_blocks)
         return -1;
-    mkrn_memcpy(pBuf,
-           ramdisk + u64Lba * YAFS_BTREE_BLOCK_SIZE,
+
+    if (dev_drive >= 0) {
+        uint32_t sec = dev_base + (uint32_t)u64Lba * SECTORS_PER_BLOCK;
+        return mkrn_ata_read_sectors((uint8_t)dev_drive, sec,
+                                     SECTORS_PER_BLOCK, pBuf) == 0 ? 0 : -1;
+    }
+
+    mkrn_memcpy(pBuf, ramdisk + u64Lba * YAFS_BTREE_BLOCK_SIZE,
            YAFS_BTREE_BLOCK_SIZE);
     return 0;
 }
@@ -48,8 +236,33 @@ mkrn_yafs_dev_read(uint64_t u64Lba, void *pBuf)
 int
 mkrn_yafs_dev_write(uint64_t u64Lba, const void *pBuf)
 {
-    if (u64Lba >= RAMDISK_BLOCKS)
+    if (u64Lba >= dev_blocks)
         return -1;
+
+    if (dev_drive >= 0) {
+        uint32_t sec = dev_base + (uint32_t)u64Lba * SECTORS_PER_BLOCK;
+        int rc = mkrn_ata_write_sectors((uint8_t)dev_drive, sec,
+                                        SECTORS_PER_BLOCK, pBuf);
+        if (rc != 0) {
+            /* One ATA error is enough to leave the B+tree half-written:
+             * surface the failing LBA instead of letting every later
+             * VFS call fail with no clue. */
+            static int shown;
+            if (shown < 3) {
+                shown++;
+                mkrn_console_write("YAFS: ATA write failed blk=");
+                mkrn_console_write_dec((uint32_t)u64Lba);
+                mkrn_console_write(" sec=");
+                mkrn_console_write_dec(sec);
+                mkrn_console_write(" rc=");
+                mkrn_console_write_dec((uint32_t)(-rc));
+                mkrn_console_write("\n");
+            }
+            return -1;
+        }
+        return 0;
+    }
+
     mkrn_memcpy(ramdisk + u64Lba * YAFS_BTREE_BLOCK_SIZE,
            pBuf, YAFS_BTREE_BLOCK_SIZE);
     return 0;
@@ -58,13 +271,24 @@ mkrn_yafs_dev_write(uint64_t u64Lba, const void *pBuf)
 uint64_t
 mkrn_yafs_dev_alloc_block(void)
 {
-    if (next_free_block >= RAMDISK_BLOCKS)
+    if (next_free_block >= dev_blocks)
         return 0;
     uint64_t u64Blk = next_free_block++;
-    /* lazy zeroing: fresh blocks are handed out clean (format
-     * only zeroes the metadata head) */
-    mkrn_memset(ramdisk + u64Blk * YAFS_BTREE_BLOCK_SIZE, 0,
-               YAFS_BTREE_BLOCK_SIZE);
+
+    if (dev_drive < 0) {
+        /* lazy zeroing: fresh blocks are handed out clean (format
+         * only zeroes the metadata head) */
+        mkrn_memset(ramdisk + u64Blk * YAFS_BTREE_BLOCK_SIZE, 0,
+                   YAFS_BTREE_BLOCK_SIZE);
+    } else if ((u64Blk & 7u) == 0u) {
+        /* Disk: the partition is zero-filled by mkdisk.sh / format and
+         * blocks are allocated monotonically, so a zero-write per block
+         * buys nothing and cost 8 of every 10 sectors on first boot.
+         * Journal the watermark every 8 blocks; mkrn_yafs_dev_sync()
+         * closes the gap at every write() and at the end of boot. */
+        persist_alloc_state();
+    }
+
     total_allocated++;
     return u64Blk;
 }
@@ -83,14 +307,20 @@ yafs_test_format(void)
     /* Zero only the metadata head (superblocks + first b-tree
      * blocks).  Data blocks are zeroed on first allocation in
      * mkrn_yafs_dev_alloc_block(), so no 16MB memset at boot. */
-    mkrn_memset(ramdisk, 0, 4 * YAFS_BTREE_BLOCK_SIZE);
+    if (dev_drive < 0)
+        mkrn_memset(ramdisk, 0, 4 * YAFS_BTREE_BLOCK_SIZE);
+    else {
+        static uint8_t zero[YAFS_BTREE_BLOCK_SIZE];
+        for (uint64_t b = 0; b < 4; b++)
+            mkrn_yafs_dev_write(b, zero);
+    }
 
     struct yafs_superblock sb;
     mkrn_memset(&sb, 0, sizeof(sb));
     sb.magic = YAFS_MAGIC;
     sb.version = YAFS_SUPERBLOCK_VERSION;
     sb.block_size = YAFS_BTREE_BLOCK_SIZE;
-    sb.total_blocks = RAMDISK_BLOCKS;
+    sb.total_blocks = dev_blocks;
     sb.blocks_used = 3;
     sb.root_tree_addr = 0;
     sb.snapshot_tree_addr = 0;
@@ -98,14 +328,21 @@ yafs_test_format(void)
     sb.sb_backup_addr = 1;
     sb.state_flags = YAFS_STATE_CLEAN;
 
-    mkrn_yafs_dev_write(0, &sb);
-    mkrn_yafs_dev_write(1, &sb);
+    /* Write through a full-block buffer: the struct is smaller than a
+     * block, so passing &sb directly made the device layer read 4 KiB
+     * from beyond it (stack garbage landed in the on-disk padding). */
+    static uint8_t blk[YAFS_BTREE_BLOCK_SIZE];
+    mkrn_memset(blk, 0, sizeof(blk));
+    mkrn_memcpy(blk, &sb, sizeof(sb));
+    mkrn_yafs_dev_write(0, blk);
+    mkrn_yafs_dev_write(1, blk);
 
     mkrn_console_write("  YAFS formatted: ");
-    mkrn_console_write_dec(RAMDISK_BLOCKS);
+    mkrn_console_write_dec(dev_blocks);
     mkrn_console_write(" blocks, ");
-    mkrn_console_write_dec(RAMDISK_SIZE / 1024);
-    mkrn_console_write(" KB ramdisk\n");
+    mkrn_console_write_dec(dev_blocks * YAFS_BTREE_BLOCK_SIZE / 1024);
+    mkrn_console_write(dev_drive >= 0 ? " KB on ATA disk\n"
+                                      : " KB ramdisk\n");
 }
 
 struct walk_print_ctx {
@@ -343,10 +580,14 @@ mkrn_yafs_test(void)
                                &bDummy);
     }
 
-    struct yafs_superblock sb;
-    mkrn_yafs_dev_read(0, &sb);
-    sb.root_tree_addr = u64Root;
-    mkrn_yafs_dev_write(0, &sb);
+    /* Full-block buffer: the struct is smaller than 4 KiB, so reading
+     * straight into it smashes the stack (observed: #TS right here). */
+    static uint8_t blk[YAFS_BTREE_BLOCK_SIZE];
+    mkrn_yafs_dev_read(0, blk);
+    struct yafs_superblock *sb = (struct yafs_superblock *)blk;
+    sb->root_tree_addr = u64Root;
+    mkrn_yafs_dev_write(0, blk);
+    mkrn_yafs_dev_write(1, blk);
 
     mkrn_console_write(
         "=== YAFS Test Complete ===\n");

@@ -183,6 +183,9 @@ const char *m4k_syscall_get_name(uint32_t num)
         case M4K_SYS_SETRLIMIT: return "m4k_setrlimit";
         case M4K_SYS_GETRLIMIT: return "m4k_getrlimit";
         case M4K_SYS_BRK: return "m4k_brk";
+        case M4K_SYS_SETPRIORITY: return "m4k_setpriority";
+        case M4K_SYS_GETPRIORITY: return "m4k_getpriority";
+        case M4K_SYS_SPAWN_PROC: return "m4k_spawn_proc";
         case M4K_SYS_REGISTER_SESSION: return "m4k_register_session";
         case M4K_SYS_GET_SESSION_LIST: return "m4k_get_session_list";
         case M4K_SYS_YIELD: return "m4k_yield";
@@ -457,9 +460,66 @@ static uint32_t m4k_syscall_getprocs_impl(uint32_t arg1, uint32_t arg2, uint32_t
 static uint32_t m4k_syscall_brk_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
                                       uint32_t arg4, uint32_t arg5)
 {
-    (void)arg1; (void)arg2; (void)arg3; (void)arg4; (void)arg5;
-    /* FIXME: implement brk */
-    return (uint32_t)-1;
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+
+    /* All policy lives in mkrn_process_brk() so the kernel self-test
+     * exercises the same code path the syscall does. */
+    return mkrn_process_brk(arg1);
+}
+
+/* ── Scheduling class (nice) ──
+ * arg1 = pid (0 = self), arg2 = M4K_PRIO_HIGH/NORMAL/LOW.
+ * Only root may reclassify another process. */
+static uint32_t m4k_syscall_setpriority_impl(uint32_t arg1, uint32_t arg2,
+                                             uint32_t arg3, uint32_t arg4,
+                                             uint32_t arg5)
+{
+    (void)arg3; (void)arg4; (void)arg5;
+
+    mkrn_process_t *cur = mkrn_process_get_current();
+    if (!cur)
+        return (uint32_t)-M4K_EINVAL;
+
+    pid_t pid = (pid_t)(arg1 == 0 ? cur->pid : arg1);
+    if (pid != (pid_t)cur->pid && cur->euid != 0)
+        return (uint32_t)-M4K_EPERM;
+
+    if (mkrn_process_set_priority(pid, arg2) != 0)
+        return (uint32_t)-M4K_EINVAL;
+    return 0;
+}
+
+static uint32_t m4k_syscall_getpriority_impl(uint32_t arg1, uint32_t arg2,
+                                             uint32_t arg3, uint32_t arg4,
+                                             uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+
+    mkrn_process_t *cur = mkrn_process_get_current();
+    if (!cur)
+        return (uint32_t)-M4K_EINVAL;
+
+    pid_t pid = (pid_t)(arg1 == 0 ? cur->pid : arg1);
+    int prio = mkrn_process_get_priority(pid);
+    if (prio < 0)
+        return (uint32_t)-M4K_EINVAL;
+    return (uint32_t)prio;
+}
+
+/* ── spawn_proc: create a NEW process (unlike SYS_SPAWN, which execs) ── */
+static uint32_t m4k_syscall_spawn_proc_impl(uint32_t arg1, uint32_t arg2,
+                                            uint32_t arg3, uint32_t arg4,
+                                            uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    const char *path = (const char *)arg1;
+    if (!path)
+        return (uint32_t)-M4K_EINVAL;
+
+    pid_t pid = mkrn_spawn(path, NULL, NULL, 0);
+    if (pid < 0)
+        return (uint32_t)-M4K_EAGAIN;
+    return (uint32_t)pid;
 }
 
 static uint32_t m4k_syscall_getuid_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
@@ -699,6 +759,9 @@ void m4k_syscall_init_handlers(void)
     m4k_syscall_register(M4K_SYS_SETRLIMIT, m4k_syscall_setrlimit_impl);
     m4k_syscall_register(M4K_SYS_GETRLIMIT, m4k_syscall_getrlimit_impl);
     m4k_syscall_register(M4K_SYS_BRK, m4k_syscall_brk_impl);
+    m4k_syscall_register(M4K_SYS_SETPRIORITY, m4k_syscall_setpriority_impl);
+    m4k_syscall_register(M4K_SYS_GETPRIORITY, m4k_syscall_getpriority_impl);
+    m4k_syscall_register(M4K_SYS_SPAWN_PROC, m4k_syscall_spawn_proc_impl);
     m4k_syscall_register(M4K_SYS_REGISTER_SESSION, m4k_syscall_register_session_impl);
     m4k_syscall_register(M4K_SYS_GET_SESSION_LIST, m4k_syscall_get_session_list_impl);
 #ifdef M4K_FULL

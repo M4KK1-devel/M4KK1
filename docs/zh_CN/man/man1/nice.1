@@ -1,12 +1,39 @@
 .\" M4KK1 4P1 - nice.1
-.TH NICE 1 "2026-09-05" "M4KK1 1.0" "M4KK1 用户命令"
+.TH NICE 1 "2026-11-21" "M4KK1 1.0" "M4KK1 用户命令"
 .SH 名称
-nice \- 设置进程优先级（未实现）
+nice \- 查看或设置进程调度优先级
 .SH 概要
 .B nice
-[\fI参数\fR]
+.br
+.B nice
+\fIpid\fR
+.br
+.B nice
+\fIpid\fR \fIhigh\fR|\fInormal\fR|\fIlow\fR|\fI0\fR|\fI1\fR|\fI2\fR
 .SH 描述
-当前版本为占位实现，执行时输出 "nice: not implemented"。
+不带参数时，打印当前进程的 pid 与优先级。带 \fIpid\fR 时打印该进程的优先级；
+再带一个优先级名（或数字）时设置该进程的优先级。
+
+优先级取值：
+.TP
+.B high (2)
+每次系统调用让出 CPU 后获得 4 倍时间片，调度器优先选中。
+.TP
+.B normal (1)
+默认值。
+.TP
+.B low (0)
+在就绪队列的一次扫描中被跳过一次，只有其他进程无事可做时才运行。
+.SH 退出状态
+成功返回 0；参数非法或 pid 不存在时返回非零并打印错误。
+.SH 实例
+.nf
+$ nice
+pid=120 prio=normal(1)
+$ nice 120 high
+pid=120 prio=high(2)
+.fi
 .SH 参见
 .BR m4sh (1),
+.BR ps (1),
 .BR man (1)

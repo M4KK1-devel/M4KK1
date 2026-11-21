@@ -3,16 +3,21 @@
 ## 1. 项目概述
 M4KK1 是一个遵循 **4P1 独立标准** 的类 UNIX 操作系统，内核为单体内核，采用 GRUB 引导。
 
-- **唯一真实架构：i386（32 位 x86，保护模式）**。
-- `arch/{arm,arm64,powerpc,riscv,x86,x86_64}/` 是**占位模板**，不可引导，详见 `arch/README.md`。
-- 真实内核源码在 `sys/src/`，构建入口是 `tools/build/build_krn.sh`。
+- **出货架构：i386（32 位 x86，保护模式）**，含完整 32 位用户态。
+- **amd64（S4）**：`sys/src/arch/amd64/` 是真实的长模式内核后端，
+  构建入口 `tools/build/build_amd64.sh`。**仅内核**——用户态 ABI 是
+  `int 0x80` / `int 0x4D` + 固定链接地址，64 位下不成立，故不链接用户态。
+- `arch/` 现在**只有文档**；历史上的 `arch/{arm,arm64,powerpc,riscv,x86,x86_64}`
+  占位树已在 S0 删除（它们从未可引导）。ARM/ARM64/RISC-V 后端**尚未实现**，
+  见 `arch/README.md`。
+- 真实内核源码在 `sys/src/`。
 - 当前阶段目标：自托管（PCC 编译器） + 图形桌面环境（Copland/Sprach），均已具备实质实现。
 
 ## 2. 开发环境与测试
 
 ### 2.1 推荐主机环境
 - **Linux**（原生或 WSL 2）；CI 使用 Ubuntu + `gcc-multilib`。
-- **宿主机工具链**：`gcc`（需支持 `-m32`）、`nasm`、`ld`（i386）、`grub-mkrescue`、`xorriso`、`mtools`、`xxd`、`python3`、`make`、`qemu-system-i386`（≥ 7.0）、`libncurses`（TUI 工具）。
+- **宿主机工具链**：`gcc`（需支持 `-m32` 与 `-m64`）、`nasm`、`ld`（i386 + x86_64）、`grub-mkrescue`、`xorriso`、`mtools`、`xxd`、`python3`、`make`、`qemu-system-i386` / `qemu-system-x86_64`（≥ 7.0）、`libncurses`（TUI 工具）。
 - Windows 原生环境缺少上述工具链，**不能**直接构建；请使用 WSL/Linux 或 CI。
 
 ### 2.2 QEMU 测试命令（标准）
@@ -29,9 +34,11 @@ make iso                              # 完整桌面（默认）
 make iso ISO_MODE_ARGS=--cmd-only     # 串口命令行
 make iso ISO_MODE_ARGS=--minimal      # 启动冒烟
 make iso ISO_MODE_ARGS=--recovery     # 恢复模式
+make kernel-amd64                     # S4：amd64 长模式内核 + ISO
 ./tools/build/build_krn.sh --help     # 直接调用（五种模式，含 --full-test）
 ```
-> `--full-test` 会编入固定测试口令（`M4K_TEST_AUTOLOGIN`），**仅供无头测试，禁止发布**。
+> `--full-test` 会编入固定测试口令（`M4K_TEST_AUTOLOGIN`）并开启
+> `-DM4K_SELFTEST` 白箱断言，**仅供无头测试，禁止发布**。
 
 ### 2.4 测试覆盖范围（提交前必须执行）
 - 构建：`make iso`（或 `build_krn.sh --full`）无错误
@@ -42,6 +49,15 @@ make iso ISO_MODE_ARGS=--recovery     # 恢复模式
   - QEMU 启动 + **panic 断言**（无 QEMU 时记为 SKIP，不记为 PASS）
   - Copland 协议层 / 合成器 host 单元测试
   - PCC 产物与命令表完整性
+- **白箱验收（S4/S5/S6，改动相关模块时必跑）**：
+
+  | 命令 | 断言 |
+  | :--- | :--- |
+  | `make test-selftest` | `SELFTEST SUMMARY pass=15 fail=0`；无 panic / `[EXC]`；`YAFS DEV: 32-block round-trip OK` |
+  | `make test-persist` | 同一磁盘两次启动：boot1 `PERSIST boot=1 (disk)`，boot2 `Existing YAFS found` + `boot=2 (disk)`，两次均 `fail=0` |
+  | `make test-amd64` | `AMD64 SELFTEST SUMMARY pass=20 fail=0` |
+  | `make check-arch` | 架构无关层无新增裸 x86 构造（基线 44 处 / 7 文件，只减不增） |
+
 - **需要交互的检查**（`pcc -v` 运行时版本、`cat /etc/passwd`、`who`、图形帧率）在无头套件中标记为 **SKIP**；发布前须在 QEMU 中手动验证。
 
 ## 3. 提交与分支规则
@@ -113,6 +129,10 @@ int main(int argc, char **argv) {
 - [ ] 执行 `ls /`, `cat /etc/passwd`, `who`
 - [ ] 若涉及 PCC，验证 `pcc -v` 输出
 - [ ] 若涉及网络，验证 `ping` / `ifconfig`（静态 IP 10.0.2.15）
+- [ ] 若涉及进程模型（`spawn` / `brk` / `nice` / 调度）：`make test-selftest`
+- [ ] 若涉及 ATA / YAFS / VFS：`make test-persist`（两次启动）
+- [ ] 若涉及 `sys/src/arch/amd64/`：`make test-amd64`
+- [ ] 若在架构无关层动了内联汇编：`make check-arch`
 
 ### 5.2 性能基准
 - 图形帧率 ≥ 20 FPS（光标平滑）
@@ -162,7 +182,16 @@ int main(int argc, char **argv) {
 - `sys/src/security/selinux.c` —— 未编译/未链接（见该目录 `README.md`）
 - `sys/src/lib/stubs.c` —— 未编译（`USE_STUB_*` 兜底实现）
 - `sys/src/mm/swap2/` —— 有源码与设计文档，未接入链接
-- `arch/*`（除 i386 真实内核树外）—— 占位模板
+- `arch/` —— 只剩文档；占位树已在 S0 删除，ARM/ARM64/RISC-V 后端尚未实现
+
+## 已交付阶段（勿再当作待办）
+
+| 阶段 | 内容 | 不可回退的约束 |
+| :--- | :--- | :--- |
+| **S0** | 占位 arch 树删除；`usr/bin/`、`init/*_elf.c` 移出版本库；`check_arch_purity.sh` 闸门 | 新增裸 x86 构造必须走 HAL 或加豁免；基线只能减 |
+| **S4** | `sys/src/arch/amd64/` 长模式内核 | 必须保留 `-mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only`，否则 GRUB 交接后立即 `#UD` |
+| **S5** | `spawn`（新进程）/ 真 `brk` / `nice` | **PCB 新字段只能追加在 `mkrn_process_t` 末尾**——`idt.asm` 硬编码 `user_frame` 在偏移 204，`process.c` 有 `_Static_assert` 守着 |
+| **S6** | YAFS 落在 ATA 真实分区上，跨重启持久 | 每次 VFS 写后必须 `mkrn_yafs_dev_set_root()`；btree 分裂后 superblock 不更新会导致下次启动"能挂载但 open 全失败" |
 
 **最后更新**：2026-11-21
 **维护者**：项目负责人

@@ -147,6 +147,17 @@ typedef struct mkrn_process {
     struct mkrn_process *children;
     struct mkrn_process *sibling;
     struct mkrn_process *wait_next;
+
+    /* ── Flat-address bookkeeping (added 2026-11-21) ──
+     * Deliberately appended at the END of the PCB: the syscall ISRs in
+     * idt.asm address `user_frame` by hardcoded byte offset, and
+     * process.c has a _Static_assert pinning it to 204.  Anything
+     * inserted before user_frame silently breaks every syscall. */
+    uint32_t image_lo;      /* lowest LOAD vaddr of the current image   */
+    uint32_t image_hi;      /* first byte past the current image        */
+    uint32_t brk_cur;       /* current program break                    */
+    uint32_t brk_end;       /* hard ceiling: next 1 MiB slot - 64 KiB   */
+    uint32_t sched_skip;    /* LOW-priority pick skipping (see sched)   */
 } mkrn_process_t;
 
 typedef struct {
@@ -211,6 +222,17 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags);
 void mkrn_fork_child_restore(void);
 extern uint32_t g_syscall_user_frame[6];
 pid_t mkrn_spawn(const char *path, char *const argv[], char *const envp[], uint32_t flags);
+/* Scheduling class control (nice).  priority: M4K_PRIO_HIGH/NORMAL/LOW.
+ * Returns 0 on success, -1 for an unknown pid or out-of-range class. */
+int mkrn_process_set_priority(pid_t pid, uint32_t prio);
+int mkrn_process_get_priority(pid_t pid);
+/* Program break for the current process.  addr == 0 queries.  Returns
+ * the resulting break, or (uint32_t)-1 when outside the window. */
+uint32_t mkrn_process_brk(uint32_t addr);
+/* Load an ELF image into an existing PCB (shared by execve and spawn).
+ * Keeps the caller's process scheduled; does not switch stacks. */
+int mkrn_elf_load_into(mkrn_process_t *proc, u8 *elf_data, u32 size,
+                       const char *proc_name);
 pid_t mkrn_waitpid(pid_t pid, int *status, int options);
 int mkrn_kill(pid_t pid, int sig);
 void mkrn_process_terminate(pid_t pid);

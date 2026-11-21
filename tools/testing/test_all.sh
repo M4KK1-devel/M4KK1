@@ -191,17 +191,28 @@ else
     # to be a real tty — piped/redirected stdin stalls or muxes the
     # monitor in.  A log file behaves identically in cron/CI/interactive.
     rm -f /tmp/qemu_test.log
-    timeout 20 qemu-system-i386 -cdrom "$TEST_ISO" \
+    # Poll instead of sleeping a fixed 15 s.  Boot time on a loaded host
+    # (WSL2, shared CI runner, TCG without KVM) easily exceeds 15 s once the
+    # ATA probe and YAFS provisioning are in the path, which made this check
+    # fail intermittently rather than deterministically.  We now wait for the
+    # markers themselves, with a hard cap.
+    BOOT_DEADLINE=${M4KK1_BOOT_DEADLINE:-90}
+    timeout $((BOOT_DEADLINE + 15)) qemu-system-i386 -cdrom "$TEST_ISO" \
         -m "$QEMU_MEMORY" -vga "$QEMU_VGA" \
         -display none -serial file:/tmp/qemu_test.log -no-reboot &
     QEMU_PID=$!
-    ( for i in $(seq 1 40); do
-        [ -f /tmp/qemu_test.log ] && cat /tmp/qemu_test.log 2>/dev/null
-        sleep 0.5
-      done ) &
-    TAIL_PID=$!
 
-    sleep 15
+    waited=0
+    while [ "$waited" -lt "$BOOT_DEADLINE" ]; do
+        if grep -q "Starting M4KK1 Display Manager" /tmp/qemu_test.log 2>/dev/null; then
+            break
+        fi
+        if grep -qiE 'kernel panic|panic:|triple fault|BUG:' /tmp/qemu_test.log 2>/dev/null; then
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
 
     if grep -q "Init process started" /tmp/qemu_test.log; then
         check_pass "Init进程成功启动"
@@ -231,9 +242,7 @@ else
     fi
 
     kill $QEMU_PID 2>/dev/null || true
-    kill $TAIL_PID 2>/dev/null || true
     wait $QEMU_PID 2>/dev/null || true
-    wait $TAIL_PID 2>/dev/null || true
 fi
 
 # 测试6: 检查关键文件

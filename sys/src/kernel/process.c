@@ -14,6 +14,7 @@
 #include "console.h"
 #include "syscall.h"
 #include "signal.h"
+#include "vfs.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -422,10 +423,22 @@ void mkrn_process_syscall_yield(void)
 {
     if (!scheduler_enabled || !current)
         return;
+    /* Scheduling class decides how long a task may keep the CPU
+     * between voluntary yields.  NORMAL keeps the tuned 1 ms quantum;
+     * HIGH gets 4× that; LOW yields on every syscall (and additionally
+     * sits out every other pick in switch_pick).  Only an explicit
+     * setpriority() can reach the HIGH/LOW paths, so the default
+     * desktop behaviour is byte-for-byte the tuned one. */
+    uint32_t quantum = SYSCALL_YIELD_QUANTUM_MS;
+    if (current->priority == M4K_PRIO_HIGH)
+        quantum = 4 * SYSCALL_YIELD_QUANTUM_MS;
+    else if (current->priority == M4K_PRIO_LOW)
+        quantum = 0;
+
     uint32_t now = mkrn_timer_get_uptime();
     if (current->last_resume_ms == 0)
         current->last_resume_ms = now;   /* first touch */
-    if (now - current->last_resume_ms < SYSCALL_YIELD_QUANTUM_MS)
+    if (now - current->last_resume_ms < quantum)
         return;                          /* inside quantum: keep CPU */
     current->last_resume_ms = now;
     mkrn_process_yield();
@@ -480,6 +493,18 @@ mkrn_process_t *mkrn_process_switch_pick(void)
         }
         if (!(cand->state_tags & M4K_STOPPED) &&
             (cand->state_tags & M4K_SCHED_READY)) {
+            /* Weighted round-robin (nice): a LOW-priority process sits
+             * out every other pick while peers are runnable.  It can
+             * never starve — when it is the only queued task,
+             * ready_queue_count is 0 and it is selected below. */
+            if (cand->priority == M4K_PRIO_LOW &&
+                cand->sched_skip == 0 &&
+                ready_queue_count > 0) {
+                cand->sched_skip = 1;
+                ready_enqueue(cand);
+                continue;
+            }
+            cand->sched_skip = 0;
             next = cand;
             exhausted = 0;
             break;
@@ -1309,17 +1334,191 @@ int mkrn_setns(const char *path, const char *target, uint32_t flags)
     return mkrn_ns_set(&current->ns, path, target, flags);
 }
 
-/* ── 4P1 spawn (minimal stub) ── */
-
+/* ── 4P1 spawn: create a NEW process from an ELF (not an image swap) ──
+ *
+ * The old implementation was a stub returning -1, and the M4K_SYS_SPAWN
+ * syscall was actually execve() — it replaced the caller's image, which
+ * is why "spawn a second app" never produced a second PID.
+ *
+ * Without an MMU a process's link address is its physical address, so
+ * two live copies of the same binary cannot coexist.  Rather than
+ * silently scribbling over the first copy, mkrn_elf_load_into() compares
+ * the new image window against every live process and fails the spawn.
+ * That is a documented limitation of the flat model, not a bug in this
+ * path; paging removes it.
+ */
 pid_t mkrn_spawn(const char *path, char *const argv[],
                  char *const envp[], uint32_t flags)
 {
-    /* FIXME: implement full ELF loading for new process */
-    (void)path;
-    (void)argv;
-    (void)envp;
     (void)flags;
-    return -1;
+
+    if (!path || !current)
+        return -1;
+
+    int fd = mkrn_vfs_open(path, M4K_O_RDONLY);
+    if (fd < 0) {
+        M4K_LOG_ERROR("spawn: open failed");
+        return -1;
+    }
+
+    const uint32_t cap = 1u << 20;      /* largest known ELF ~363 KB */
+    u8 *elf_buf = (u8 *)mkrn_memory_alloc_page(cap >> 12);
+    if (!elf_buf) {
+        M4K_LOG_ERROR("spawn: staging alloc failed");
+        mkrn_vfs_close(fd);
+        return -1;
+    }
+
+    u32 total = 0;
+    for (;;) {
+        int n = mkrn_vfs_read(fd, elf_buf + total, cap - total);
+        if (n < 0)
+            break;
+        if (n == 0)
+            break;
+        total += (u32)n;
+        if (total >= cap)
+            break;
+    }
+    mkrn_vfs_close(fd);
+
+    if (total == 0 || total >= cap) {
+        M4K_LOG_ERROR("spawn: read failed or ELF too large");
+        mkrn_memory_free_page(elf_buf, cap >> 12);
+        return -1;
+    }
+
+    mkrn_process_t *child =
+        (mkrn_process_t *)mkrn_alloc(sizeof(mkrn_process_t));
+    if (!child) {
+        M4K_LOG_ERROR("spawn: pcb alloc failed");
+        mkrn_memory_free_page(elf_buf, cap >> 12);
+        return -1;
+    }
+    mkrn_memset(child, 0, sizeof(mkrn_process_t));
+
+    child->pid = next_pid();
+    child->ppid = current->pid;
+    child->uid = current->uid;
+    child->euid = current->euid;
+    child->gid = current->gid;
+    child->egid = current->egid;
+    child->priority = M4K_PRIO_NORMAL;
+    mkrn_strncpy(child->cwd, current->cwd, sizeof(child->cwd) - 1);
+    child->cwd[sizeof(child->cwd) - 1] = '\0';
+    for (int ri = 0; ri < M4K_RLIMIT_NLIMITS; ri++) {
+        child->rlimits[ri].rlim_cur = current->rlimits[ri].rlim_cur;
+        child->rlimits[ri].rlim_max = current->rlimits[ri].rlim_max;
+    }
+    child->argv = (char **)argv;
+    child->envp = (char **)envp;
+    mkrn_ns_init(&child->ns);
+
+    /* Private kernel stack (TSS esp0 is per process). */
+    void *kstack = mkrn_memory_alloc_page((M4K_STACK_SIZE + 0xFFF) >> 12);
+    if (!kstack) {
+        M4K_LOG_ERROR("spawn: kernel stack alloc failed");
+        mkrn_free(child);
+        mkrn_memory_free_page(elf_buf, cap >> 12);
+        return -1;
+    }
+    child->kernel_stack = (uint32_t)kstack + M4K_STACK_SIZE;
+
+    const char *base = path;
+    for (const char *s = path; *s; s++)
+        if (*s == '/')
+            base = s + 1;
+
+    if (mkrn_elf_load_into(child, elf_buf, total, base) != 0) {
+        M4K_LOG_ERROR("spawn: ELF load refused");
+        mkrn_memory_free_page(kstack, (M4K_STACK_SIZE + 0xFFF) >> 12);
+        mkrn_free(child);
+        mkrn_memory_free_page(elf_buf, cap >> 12);
+        return -1;
+    }
+    mkrn_memory_free_page(elf_buf, cap >> 12);
+
+    /* The loader marks its target RUNNING because execve() hands control
+     * straight back to it.  A spawned child has never run: it must be
+     * READY or the scheduler will never pick it up. */
+    child->state_tags = M4K_SCHED_READY;
+
+    process_ctrl.process_count++;
+    proc_registry_add(child);
+
+    if (ready_enqueue(child) != 0) {
+        M4K_LOG_ERROR("spawn: ready queue full");
+        proc_registry_remove(child);
+        process_ctrl.process_count--;
+        if (child->user_stack_base)
+            mkrn_memory_free_page((void *)child->user_stack_base,
+                                  (M4K_STACK_SIZE + 0xFFF) >> 12);
+        mkrn_memory_free_page((void *)(child->kernel_stack - M4K_STACK_SIZE),
+                              (M4K_STACK_SIZE + 0xFFF) >> 12);
+        mkrn_free(child);
+        return -1;
+    }
+
+    M4K_LOG_INFO("spawn: child ready");
+    mkrn_console_write("spawn: pid ");
+    mkrn_console_write_dec(child->pid);
+    mkrn_console_write(" <- ");
+    mkrn_console_write(path);
+    mkrn_console_write("\n");
+
+    return (pid_t)child->pid;
+}
+
+/* ── Scheduling class (nice) ── */
+
+int mkrn_process_set_priority(pid_t pid, uint32_t prio)
+{
+    if (prio > M4K_PRIO_LOW)
+        return -1;
+
+    mkrn_process_t *p = mkrn_process_find(pid);
+    if (!p)
+        return -1;
+
+    p->priority = prio;
+    p->sched_skip = 0;
+    return 0;
+}
+
+int mkrn_process_get_priority(pid_t pid)
+{
+    mkrn_process_t *p = mkrn_process_find(pid);
+    if (!p)
+        return -1;
+    return (int)p->priority;
+}
+
+/* ── Program break ──
+ *
+ * The heap lives between the loaded image and the next 1 MiB slot
+ * boundary (see execve.c), so it can never reach a neighbouring
+ * fixed-address image.  Requests outside that window are refused
+ * rather than silently granted — without an MMU there is no page fault
+ * to catch the mistake later. */
+uint32_t mkrn_process_brk(uint32_t addr)
+{
+    mkrn_process_t *p = current;
+    if (!p)
+        return (uint32_t)-1;
+
+    if (addr == 0)
+        return p->brk_cur;
+
+    if (p->brk_end <= p->image_hi)
+        return (uint32_t)-1;            /* no brk window for this image */
+    if (addr < p->image_hi || addr > p->brk_end)
+        return (uint32_t)-1;
+
+    if (addr > p->brk_cur)
+        mkrn_memset((void *)p->brk_cur, 0, addr - p->brk_cur);
+
+    p->brk_cur = addr;
+    return p->brk_cur;
 }
 
 /* ── Signal pending check ── */

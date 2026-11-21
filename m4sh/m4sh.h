@@ -478,6 +478,9 @@ struct m4k_rlimit {
 #define M4K_SYS_REGISTER_SESSION   0x4D000041
 #define M4K_SYS_GET_SESSION_LIST   0x4D000042
 #define M4K_SYS_YIELD      0x4D000043
+#define M4K_SYS_SETPRIORITY 0x4D000044
+#define M4K_SYS_GETPRIORITY 0x4D000045
+#define M4K_SYS_SPAWN_PROC 0x4D000046
 #define M4K_SYS_MMAP        0x4D00000E
 #define M4K_SYS_MUNMAP      0x4D00000F
 #define M4K_SYS_MEMINFO     0x4D000010
@@ -500,6 +503,11 @@ static inline int m4k_access(const char *p, int m) { return (int)m4k_sc2(M4K_SYS
 static inline int m4k_kill(int pid, int s) { return (int)m4k_sc2(M4K_SYS_KILL, (uint32_t)pid, (uint32_t)s); }
 static inline int m4k_waitpid(int p, int *s, int o) { return (int)m4k_sc3(M4K_SYS_WAIT, (uint32_t)p, (uint32_t)s, (uint32_t)o); }
 static inline int m4k_spawn(const char *path, uint32_t flags) { return (int)m4k_sc1(M4K_SYS_SPAWN, (uint32_t)path); }
+/* Create a second process; returns its pid (does NOT replace the caller). */
+static inline int m4k_spawn_proc(const char *path) { return (int)m4k_sc1(M4K_SYS_SPAWN_PROC, (uint32_t)path); }
+static inline int m4k_brk(uint32_t addr) { return (int)m4k_sc1(M4K_SYS_BRK, addr); }
+static inline int m4k_setpriority(int pid, int prio) { return (int)m4k_sc2(M4K_SYS_SETPRIORITY, (uint32_t)pid, (uint32_t)prio); }
+static inline int m4k_getpriority(int pid) { return (int)m4k_sc1(M4K_SYS_GETPRIORITY, (uint32_t)pid); }
 static inline int m4k_setns(const char *p, const char *t, uint32_t f) { return (int)m4k_sc3(M4K_SYS_SETNS, (uint32_t)p, (uint32_t)t, f); }
 static inline int m4k_get_memory_usage(uint32_t *t, uint32_t *u, uint32_t *f) { return (int)m4k_sc3(M4K_SYS_MEMINFO, (uint32_t)t, (uint32_t)u, (uint32_t)f); }
 static inline int m4k_setrlimit(int r, const struct m4k_rlimit *l) { return (int)m4k_sc2(M4K_SYS_SETRLIMIT, (uint32_t)r, (uint32_t)l); }

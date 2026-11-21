@@ -94,7 +94,7 @@ case "$BUILD_MODE" in
     cmd-only)  MODE_DEFINES="-DM4K_CMD_ONLY";  NEED_USER=1; NEED_GRAPHICS=0; NEED_RECOVERY=0 ;;
     recovery)  MODE_DEFINES="-DM4K_RECOVERY -DM4K_CMD_ONLY"; NEED_USER=1; NEED_GRAPHICS=0; NEED_RECOVERY=1 ;;
     full)      MODE_DEFINES="-DM4K_FULL";      NEED_USER=1; NEED_GRAPHICS=1; NEED_RECOVERY=0 ;;
-    full-test) MODE_DEFINES="-DM4K_FULL -DM4K_TEST_AUTOLOGIN -DM4SH_NO_LOGIN_GATE"; NEED_USER=1; NEED_GRAPHICS=1; NEED_RECOVERY=0 ;;
+    full-test) MODE_DEFINES="-DM4K_FULL -DM4K_TEST_AUTOLOGIN -DM4SH_NO_LOGIN_GATE -DM4K_SELFTEST"; NEED_USER=1; NEED_GRAPHICS=1; NEED_RECOVERY=0 ;;
     *) echo "ERROR: Invalid build mode '$BUILD_MODE'" >&2; exit 1 ;;
 esac
 echo "=== Build mode: $BUILD_MODE ==="
@@ -217,6 +217,8 @@ $KCC $CFLAGS -c sys/src/kernel/syscall_m4k.c -o $OBJDIR/syscall_m4k.o
 $KCC $CFLAGS -c sys/src/kernel/m4k_syscall.c -o $OBJDIR/m4k_syscall.o 2>/dev/null || true
 # Note: m4k_syscall.c may not exist; that's OK
 $KCC $CFLAGS -c sys/src/kernel/signal.c -o $OBJDIR/signal.o
+# White-box self-tests: body is empty unless -DM4K_SELFTEST (full-test).
+$KCC $CFLAGS -c sys/src/kernel/selftest.c -o $OBJDIR/selftest.o
 $KCC $CFLAGS -c sys/src/kernel/namespace.c -o $OBJDIR/namespace.o
 $KCC $CFLAGS -c sys/src/kernel/syscall/mkrn_syscall.c -o $OBJDIR/mkrn_syscall.o
 $KCC $CFLAGS -c sys/src/kernel/session.c -o $OBJDIR/session.o
@@ -828,6 +830,7 @@ KRN_OBJS="$OBJDIR/entry.o \
     $OBJDIR/yafs_vfs.o \
     $OBJDIR/vfs.o \
     $OBJDIR/signal.o \
+    $OBJDIR/selftest.o \
     $OBJDIR/namespace.o \
     $OBJDIR/mkrn_syscall.o \
     $OBJDIR/session.o \

@@ -213,6 +213,7 @@ void *mkrn_memset(void *dest, int value, size_t n);
 #define M4K_EROFS       0x4D000012
 #define M4K_ETIMEOUT    0x4D000013
 #define M4K_ECHILD      0x4D000014
+#define M4K_EAGAIN      0x4D000015
 #define M4K_ESRCH       0x4D000015
 #define M4K_EEXEC       0x4D000016
 #define M4K_EMFILEPROC  0x4D000017

@@ -36,6 +36,15 @@
 int yafs_dev_read(u64 lba, void *buf);
 int yafs_dev_write(u64 lba, const void *buf);
 
+/* Allocation watermark owned by the YAFS device layer; restored from
+ * the superblock when mounting an existing filesystem so new blocks
+ * never overwrite live ones. */
+extern uint64_t next_free_block;
+
+/* Live YAFS btree root (vfs.c).  Written back to the superblock after
+ * provisioning and after every file write. */
+extern uint64_t root_yafs_tree;
+
 void m4k_syscall_init(void);
 void mkrn_shell_main(void);
 
@@ -318,36 +327,67 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
     mkrn_console_write(" KB\n");
 
     mkrn_console_write("8. Initializing YAFS filesystem...\n");
-    mkrn_yafs_test();
+
+    /* Attach the backing store first: ATA partition if a disk is
+     * present, otherwise the legacy RAM window. */
+    if (mkrn_yafs_dev_init() != 0)
+        mkrn_console_write("   No disk partition: using RAM backing store"
+                           " (changes will NOT survive reboot)\n");
+#ifdef M4K_SELFTEST
+    /* Prove the raw block device before the filesystem depends on it. */
+    (void)mkrn_yafs_dev_selftest();
+#endif
 
     static u8 sb_buf[4096];
     mkrn_yafs_dev_read(0, sb_buf);
     struct yafs_superblock *yafs_sb =
         (struct yafs_superblock *)sb_buf;
     u64 yafs_root = yafs_sb->root_tree_addr;
-    mkrn_console_write("   YAFS root tree LBA: 0x");
-    mkrn_console_write_hex(yafs_root);
-    mkrn_console_write("\n");
 
-    mkrn_console_write(
-        "   Creating FHS directory tree (yafs_root=0x");
-    mkrn_console_write_hex(yafs_root);
-    mkrn_console_write(")...\n");
-    if (mkrn_yafs_create_fhs(&yafs_root) == 0) {
+    int yafs_fresh = 1;     /* needs format + /bin provisioning */
+    int yafs_ready = 0;
+
+    if (yafs_sb->magic == (u64)YAFS_MAGIC &&
+        yafs_sb->block_size == 4096 &&
+        yafs_sb->total_blocks > 0) {
+        /* Existing filesystem: never reformat, never reinstall /bin.
+         * Reinstalling would rewrite ~1 MB of ELFs on every boot and
+         * leak the old blocks (YAFS insert allocates new ones). */
+        next_free_block = yafs_sb->blocks_used;
+        yafs_fresh = 0;
+        yafs_ready = 1;
+        mkrn_console_write("   Existing YAFS found: root=0x");
+        mkrn_console_write_hex(yafs_root);
+        mkrn_console_write(" used=");
+        mkrn_console_write_dec((u32)yafs_sb->blocks_used);
+        mkrn_console_write(" blocks\n");
+    } else {
+        /* Unformatted (or an older layout): format, then build the
+         * FHS tree.  mkrn_yafs_test() also formats. */
+        mkrn_yafs_test();
+        mkrn_yafs_dev_read(0, sb_buf);
+        yafs_sb = (struct yafs_superblock *)sb_buf;
+        yafs_root = yafs_sb->root_tree_addr;
+
         mkrn_console_write(
-            "   FHS directory tree created.\n");
+            "   Creating FHS directory tree (yafs_root=0x");
+        mkrn_console_write_hex(yafs_root);
+        mkrn_console_write(")...\n");
+        if (mkrn_yafs_create_fhs(&yafs_root) == 0) {
+            mkrn_console_write("   FHS directory tree created.\n");
+            yafs_sb->root_tree_addr = yafs_root;
+            mkrn_yafs_dev_write(0, sb_buf);
+            mkrn_yafs_dev_write(1, sb_buf);
+            yafs_ready = 1;
+        }
+    }
 
-        yafs_sb->root_tree_addr = yafs_root;
-        mkrn_yafs_dev_write(0, sb_buf);
-        mkrn_yafs_dev_write(1, sb_buf);
-
+    if (yafs_ready) {
         mkrn_vfs_set_root_yafs(NULL, yafs_root);
         mkrn_vfs_mount("/dev/yafs0", "/", "yafs");
-        mkrn_console_write(
-            "   YAFS mounted as root filesystem.\n");
+        mkrn_console_write("   YAFS mounted as root filesystem.\n");
 
-        mkrn_console_write(
-            "   Root dir listing (kernel):\n");
+        mkrn_console_write("   Root dir listing (kernel):\n");
         static struct mkrn_vfs_dirent root_entries[40];
         int n_entries = mkrn_yafs_readdir(
             yafs_root, 1, root_entries, 40);
@@ -368,6 +408,12 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
             "   WARNING: FHS tree creation failed, using "
             "ramfs fallback.\n");
     }
+
+    /* Provisioning is a first-boot job only.  On every later boot the
+     * images are already on disk and re-writing them would both slow
+     * startup and leak blocks. */
+    if (!yafs_fresh)
+        goto after_userspace_install;
 
     mkrn_console_write("9. Writing userspace ELFs and user DB to YAFS...\n");
 #ifndef M4K_MINIMAL
@@ -827,7 +873,14 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
     }
 #endif /* M4K_FULL */
 
+after_userspace_install:
+    /* Persist the LIVE root: provisioning splits the btree root many
+     * times, so the LBA written at format time is not the one a reboot
+     * must mount.  Also flushes the allocation watermark. */
+    mkrn_yafs_dev_set_root(root_yafs_tree);
+
     mkrn_console_write("10. Loading init...\n");
+
 #ifndef M4K_MINIMAL
     int exec_ret = mkrn_execve(
         init_init_elf, init_init_elf_len, "init");
@@ -846,6 +899,17 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
     }
 
     mkrn_console_write("   Init loaded.\n");
+
+#ifdef M4K_SELFTEST
+    /* White-box tests must run while we are still on the boot stack
+     * (after init's image is mapped, before the first task switch), so
+     * they can inspect the live PCB and spawn a real child. */
+    {
+        extern void m4k_selftest_run(void);
+        m4k_selftest_run();
+    }
+#endif
+
     mkrn_console_write("=====================================\n");
     mkrn_console_write("Starting Scheduler...\n");
     mkrn_console_write("=====================================\n");

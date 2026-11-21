@@ -8,13 +8,26 @@ build_objs/
 *.iso
 *.krn
 
-# Generated files
-init/init_elf.c
+# Generated files — build outputs are products, not sources.
+# Keeping them tracked meant every `make iso` dirtied the tree and every
+# code review had to skip hundreds of binary/generated diffs.
+usr/bin/
+init/*_elf*.c
+init/man_pages.c
 init/init.elf
 init/init.o
 m4sh/m4sh.elf
 m4sh/**/*.o
 pkg/**/*.o
+# Compiled binaries that sit next to their own source.  They are rebuilt by
+# build_krn.sh / usr/src/sprach/Makefile / pkg/Makefile, never edited by hand.
+pkg/pkgmgr
+usr/src/sprach/sprach_stack
+usr/src/sprach/sprach_tiling
+usr/src/sprach/sprach_scroll
+tools/testing/test_pcc
+tools/testing/test_selfhost
+tools/testing/tui_testc
 
 # IDE
 .vscode/

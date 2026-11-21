@@ -35,11 +35,12 @@ __attribute__((naked)) void mkrn_process_entry_iret(void)
     __builtin_unreachable();
 }
 
-int mkrn_execve(u8 *elf_data, u32 size, const char *proc_name)
+int mkrn_elf_load_into(mkrn_process_t *proc, u8 *elf_data, u32 size,
+                       const char *proc_name)
 {
-    mkrn_process_t *init = mkrn_process_get_current();
+    mkrn_process_t *init = proc;
     if (!init) {
-        M4K_LOG_ERROR("execve: no current process");
+        M4K_LOG_ERROR("execve: no target process");
         return -1;
     }
 
@@ -47,6 +48,14 @@ int mkrn_execve(u8 *elf_data, u32 size, const char *proc_name)
                  sizeof(init->name) - 1);
     init->name[sizeof(init->name) - 1] = '\0';
     mkrn_strcpy(init->cwd, "/");
+
+    /* A loaded image is a normal task.  The idle PCB starts at
+     * M4K_PRIO_LOW, and fork inherits it, so without this every user
+     * process would inherit the idle scheduling class and — now that
+     * LOW actually means something — yield on every syscall.  nice(1)
+     * is the only thing that should ever move a task off NORMAL. */
+    init->priority = M4K_PRIO_NORMAL;
+    init->sched_skip = 0;
 
     mkrn_elf32_ehdr_t *ehdr = (mkrn_elf32_ehdr_t *)elf_data;
     mkrn_elf32_phdr_t *phdr;
@@ -85,6 +94,68 @@ int mkrn_execve(u8 *elf_data, u32 size, const char *proc_name)
         || ehdr->e_phnum == 0) {
         M4K_LOG_ERROR("execve: no program headers");
         return -1;
+    }
+
+    /* ── Address-space reservation (no MMU: the link address IS the
+     * physical address) ──
+     *
+     * Compute the image window first, refuse any overlap with a live
+     * process, and only then copy segments.  Without this, `spawn` of
+     * a second copy of a running binary would silently overwrite the
+     * first one's .text — the flat-address analogue of a missing page
+     * fault. */
+    u32 img_lo = 0xFFFFFFFFu, img_hi = 0;
+    for (i = 0; i < ehdr->e_phnum; i++) {
+        phdr = (mkrn_elf32_phdr_t *)(
+            elf_data + ehdr->e_phoff + i * ehdr->e_phentsize);
+        if (phdr->p_type != M4K_PT_LOAD || phdr->p_memsz == 0)
+            continue;
+        if (phdr->p_vaddr < img_lo)
+            img_lo = phdr->p_vaddr;
+        if (phdr->p_vaddr + phdr->p_memsz > img_hi)
+            img_hi = phdr->p_vaddr + phdr->p_memsz;
+    }
+    if (img_hi == 0 || img_lo >= img_hi) {
+        M4K_LOG_ERROR("execve: no LOAD segment");
+        return -1;
+    }
+
+    {
+        uint32_t pids[256];
+        uint32_t np = mkrn_process_get_pids(pids, 256);
+        for (uint32_t k = 0; k < np; k++) {
+            if (pids[k] == init->pid)
+                continue;
+            mkrn_process_t *other = mkrn_process_find(pids[k]);
+            if (!other || other->image_hi <= other->image_lo)
+                continue;
+            if (img_lo < other->image_hi && other->image_lo < img_hi) {
+                M4K_LOG_ERROR("execve: image 0x");
+                mkrn_console_write_hex(img_lo);
+                mkrn_console_write("..0x");
+                mkrn_console_write_hex(img_hi);
+                mkrn_console_write(" collides with pid ");
+                mkrn_console_write_dec((uint32_t)other->pid);
+                mkrn_console_write("\n");
+                return -1;
+            }
+        }
+    }
+    init->image_lo = img_lo;
+    init->image_hi = img_hi;
+
+    /* Program break: image end up to the next 1 MiB boundary, less a
+     * 64 KiB guard.  Fixed-address images live on 1 MiB slots
+     * (0x600000, 0x800000, 0xC00000, ...), so this is the largest
+     * heap that provably cannot reach the next image. */
+    {
+        u32 brk_lo = (img_hi + 0xFu) & ~0xFu;
+        u32 slot_next = (img_hi + 0xFFFFFu) & ~0xFFFFFu;
+        u32 brk_hi = (slot_next > 0x10000u) ? (slot_next - 0x10000u) : brk_lo;
+        if (brk_hi < brk_lo)
+            brk_hi = brk_lo;
+        init->brk_cur = brk_lo;
+        init->brk_end = brk_hi;
     }
 
     M4K_LOG_INFO("execve: loading ELF");
@@ -254,6 +325,19 @@ int mkrn_execve(u8 *elf_data, u32 size, const char *proc_name)
     mkrn_console_write("\n");
 
     return 0;
+}
+
+/* Replace the calling process's image (the original execve semantic).
+ * spawn() goes through mkrn_elf_load_into() with a different PCB and
+ * deliberately does NOT come here: it must not touch the caller. */
+int mkrn_execve(u8 *elf_data, u32 size, const char *proc_name)
+{
+    mkrn_process_t *cur = mkrn_process_get_current();
+    if (!cur) {
+        M4K_LOG_ERROR("execve: no current process");
+        return -1;
+    }
+    return mkrn_elf_load_into(cur, elf_data, size, proc_name);
 }
 
 static int setup_idle_stack(mkrn_process_t *proc)

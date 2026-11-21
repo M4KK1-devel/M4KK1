@@ -14,6 +14,7 @@
 
 static mkrn_ata_drive_t ata_drives[M4K_ATA_MAX_DRIVES];
 static bool ata_initialized = false;
+static uint32_t ata_write_batches;   /* for batched FLUSH CACHE */
 
 /* ── I/O port helpers ── */
 
@@ -83,6 +84,11 @@ mkrn_ata_wait_bsy(uint32_t u32Timeout)
     while (u32Timeout > 0) {
         if (!(ata_read_altstatus() & M4K_ATA_SR_BSY))
             return 0;
+        /* Give the device ~400 ns per poll: a zero-delay loop can
+         * observe a transient state and then issue a command into a
+         * drive that is still busy (seen as sporadic write failures
+         * after a few megabytes of sustained I/O). */
+        ata_delay_400ns();
         u32Timeout--;
     }
     return -1;
@@ -100,9 +106,28 @@ mkrn_ata_wait_drq(uint32_t u32Timeout)
         if (!(u8Status & M4K_ATA_SR_BSY)
             && (u8Status & M4K_ATA_SR_DRQ))
             return 0;
+        ata_delay_400ns();
         u32Timeout--;
     }
     return -1;
+}
+
+/**
+ * ata_soft_reset - SRST pulse, then wait for the channel to settle
+ *
+ * A single failed PIO handshake leaves the drive expecting (or
+ * delivering) sector data; every later command then fails.  Resetting
+ * and retrying the batch is what turns that into a recoverable event.
+ */
+static void
+ata_soft_reset(void)
+{
+    outb(M4K_ATA_PRIMARY_CONTROL, 0x04);      /* SRST */
+    ata_delay_400ns();
+    ata_delay_400ns();
+    outb(M4K_ATA_PRIMARY_CONTROL, 0x00);      /* release */
+    ata_delay_400ns();
+    (void)mkrn_ata_wait_bsy(1000000);
 }
 
 /**
@@ -197,8 +222,14 @@ mkrn_ata_read_sectors(uint8_t u8Drive, uint32_t u32Lba,
 
     /* Single-sector fast path (MBR probe, RMW partials). */
     if (u32Count == 1) {
-        if (mkrn_ata_wait_bsy(100000) != 0)
+        int tries = 0;
+    retry_one:
+        if (++tries > 3)
             return -1;
+        if (mkrn_ata_wait_bsy(1000000) != 0) {
+            ata_soft_reset();
+            goto retry_one;
+        }
         outb(M4K_ATA_PRIMARY_SECCOUNT, 1);
         outb(M4K_ATA_PRIMARY_LBA_LO, (uint8_t)(u32Lba & 0xFF));
         outb(M4K_ATA_PRIMARY_LBA_MID,
@@ -210,8 +241,10 @@ mkrn_ata_read_sectors(uint8_t u8Drive, uint32_t u32Lba,
                        | ((u32Lba >> 24) & 0x0F)));
         outb(M4K_ATA_PRIMARY_COMMAND, M4K_ATA_CMD_READ_PIO);
         ata_delay_400ns();
-        if (mkrn_ata_wait_drq(100000) != 0)
-            return -1;
+        if (mkrn_ata_wait_drq(1000000) != 0) {
+            ata_soft_reset();
+            goto retry_one;
+        }
         insw(M4K_ATA_PRIMARY_DATA, pBuf, 256);
         return 0;
     }
@@ -224,9 +257,15 @@ mkrn_ata_read_sectors(uint8_t u8Drive, uint32_t u32Lba,
         if (u32Batch > 256)
             u32Batch = 256;
         uint32_t u32BatchLba = u32Lba + u32Done;
+        int tries = 0;
 
-        if (mkrn_ata_wait_bsy(100000) != 0)
+    retry_batch:
+        if (++tries > 3)
             return -1;
+        if (mkrn_ata_wait_bsy(1000000) != 0) {
+            ata_soft_reset();
+            goto retry_batch;
+        }
         outb(M4K_ATA_PRIMARY_SECCOUNT,
              (uint8_t)((u32Batch == 256) ? 0 : u32Batch));
         outb(M4K_ATA_PRIMARY_LBA_LO,
@@ -242,8 +281,10 @@ mkrn_ata_read_sectors(uint8_t u8Drive, uint32_t u32Lba,
         ata_delay_400ns();
 
         for (uint32_t i = 0; i < u32Batch; i++) {
-            if (mkrn_ata_wait_drq(100000) != 0)
-                return -1;
+            if (mkrn_ata_wait_drq(1000000) != 0) {
+                ata_soft_reset();
+                goto retry_batch;
+            }
             insw(M4K_ATA_PRIMARY_DATA,
                  pOut + u32Done * M4K_ATA_SECTOR_SIZE
                      + i * M4K_ATA_SECTOR_SIZE,
@@ -283,9 +324,15 @@ mkrn_ata_write_sectors(uint8_t u8Drive, uint32_t u32Lba,
         if (u32Batch > 256)
             u32Batch = 256;
         uint32_t u32BatchLba = u32Lba + u32Done;
+        int tries = 0;
 
-        if (mkrn_ata_wait_bsy(100000) != 0)
+    retry_write:
+        if (++tries > 3)
             return -1;
+        if (mkrn_ata_wait_bsy(1000000) != 0) {
+            ata_soft_reset();
+            goto retry_write;
+        }
         outb(M4K_ATA_PRIMARY_SECCOUNT,
              (uint8_t)((u32Batch == 256) ? 0 : u32Batch));
         outb(M4K_ATA_PRIMARY_LBA_LO,
@@ -301,22 +348,64 @@ mkrn_ata_write_sectors(uint8_t u8Drive, uint32_t u32Lba,
         ata_delay_400ns();
 
         for (uint32_t i = 0; i < u32Batch; i++) {
-            if (mkrn_ata_wait_drq(100000) != 0)
-                return -1;
+            if (mkrn_ata_wait_drq(1000000) != 0) {
+                /* One-shot diagnostic: err vs timeout is the difference
+                 * between "media problem" and "drive needs a reset". */
+                static int shown;
+                if (!shown) {
+                    shown = 1;
+                    uint8_t st = inb(M4K_ATA_PRIMARY_STATUS);
+                    uint8_t er = inb(M4K_ATA_PRIMARY_ERROR);
+                    mkrn_console_write("[ATA] write DRQ fail lba=");
+                    mkrn_console_write_dec(u32BatchLba + i);
+                    mkrn_console_write(" st=0x");
+                    mkrn_console_write_hex(st);
+                    mkrn_console_write(" err=0x");
+                    mkrn_console_write_hex(er);
+                    mkrn_console_write("\n");
+                }
+                ata_soft_reset();
+                goto retry_write;
+            }
             outsw(M4K_ATA_PRIMARY_DATA,
                   pIn + (u32Done + i) * M4K_ATA_SECTOR_SIZE, 256);
         }
-        /* Flush: wait for BSY to clear after the batch */
-        if (mkrn_ata_wait_bsy(100000) != 0)
-            return -1;
+        /* Flush less aggressively: one FLUSH CACHE per 16 batches.
+         * Flushing every 4 KiB block made provisioning (≈2700 blocks)
+         * take longer than the boot timeout, and the soft-reset retry
+         * above is what actually fixed the handshake failures.
+         * mkrn_ata_flush() is called by the filesystem at real
+         * durability points (write() return, end of boot). */
+        ata_write_batches++;
+        if ((ata_write_batches & 0x0F) == 0) {
+            outb(M4K_ATA_PRIMARY_COMMAND, 0xE7);   /* FLUSH CACHE */
+            if (mkrn_ata_wait_bsy(1000000) != 0) {
+                ata_soft_reset();
+                goto retry_write;
+            }
+        }
         u32Done += u32Batch;
     }
     return 0;
 }
 
-const mkrn_ata_drive_t *
-mkrn_ata_get_drive(uint8_t u8Drive)
+/* Force the drive to commit its write cache.  Called by the YAFS
+ * device layer at durability points rather than once per block. */
+int
+mkrn_ata_flush(void)
 {
+    if (!ata_initialized)
+        return -1;
+    outb(M4K_ATA_PRIMARY_COMMAND, 0xE7);       /* FLUSH CACHE */
+    if (mkrn_ata_wait_bsy(1000000) != 0) {
+        ata_soft_reset();
+        return -1;
+    }
+    return 0;
+}
+
+const mkrn_ata_drive_t *
+mkrn_ata_get_drive(uint8_t u8Drive){
     if (u8Drive >= M4K_ATA_MAX_DRIVES)
         return NULL;
     return &ata_drives[u8Drive];

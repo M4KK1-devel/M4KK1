@@ -1,17 +1,25 @@
-# M4KK1 CI — build all ISO modes, run the regression suite, best-effort boot.
+# M4KK1 CI — build every ISO mode, gate on white-box tests, boot the products.
 #
 # Copyright (c) 2026 Yaku Makki
 # SPDX-License-Identifier: 4P1-Custom
 #
-# This replaces the previously out-of-repo WSL cron "pipeline" that had
-# gone silent after 2026-09-24.  Everything here runs from the repo, so
-# the build/test gates are auditable and reproducible.
+# Gates, in order of authority:
+#   test      regression suite (static + build + host unit tests)   BLOCKING
+#   amd64     S4: build long-mode kernel and boot it, fail=0        BLOCKING
+#   selftest  S5/S6: in-kernel white-box assertions, fail=0         BLOCKING
+#   persist   S6: two boots on one disk, filesystem must survive    BLOCKING
+#   build     the four shipping ISO modes + artifacts               BLOCKING
+#   boot-smoke  full ISO desktop boot (TCG, flaky)                  best effort
 #
 # Notes:
-#  - Only i386 is a real target; the other arch/* trees are placeholders.
-#  - The guest boot (boot-smoke) is best-effort: GitHub runners have no
-#    KVM, so TCG boot can be slow/flaky; it is non-blocking on purpose.
-#  - The static+build+unit job (test) is the actual merge gate.
+#  - i386 is the shipping target; amd64 is the S4 long-mode backend and
+#    deliberately does NOT link the 32-bit userland.  ARM/ARM64/RISC-V
+#    backends do not exist yet (the placeholder arch/* trees were deleted
+#    in S0); tools/testing/host/check_arch_purity.sh keeps the
+#    arch-independent layers free of new raw x86 constructs.
+#  - Guest boots run under TCG (no KVM on hosted runners) and are slow but
+#    deterministic: every test script stops QEMU as soon as the expected
+#    summary line reaches the serial port.
 
 name: CI
 
@@ -25,6 +33,11 @@ on:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  DEPS_BASE: >-
+    gcc-multilib libc6-dev-i386 nasm binutils
+    grub-pc-bin grub-common xorriso mtools vim-common python3
 
 jobs:
   build:
@@ -48,10 +61,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-multilib libc6-dev-i386 nasm binutils \
-            grub-pc-bin grub-common xorriso mtools \
-            vim-common python3
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE
 
       - name: Build ${{ matrix.tag }}
         run: bash tools/build/build_krn.sh ${{ matrix.mode }} --output output-${{ matrix.tag }}
@@ -77,10 +87,10 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-multilib libc6-dev-i386 nasm binutils \
-            grub-pc-bin grub-common xorriso mtools \
-            qemu-system-x86 vim-common python3
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE qemu-system-x86
+
+      - name: Arch purity gate (S0)
+        run: bash tools/testing/host/check_arch_purity.sh
 
       - name: Build full (seeds output/ ISO for test 1)
         run: bash tools/build/build_krn.sh --full
@@ -94,8 +104,70 @@ jobs:
         continue-on-error: true
         run: bash tools/testing/host/check_style.sh || true
 
+  amd64:
+    name: S4 amd64 (build + boot, fail=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE qemu-system-x86
+
+      - name: Build long-mode kernel
+        run: bash tools/build/build_amd64.sh
+
+      - name: Boot and assert AMD64 SELFTEST SUMMARY fail=0
+        timeout-minutes: 15
+        run: bash tools/testing/test_amd64.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amd64-kernel
+          path: |
+            output/*amd64*.krn
+            output/*amd64*.iso
+          if-no-files-found: error
+
+  selftest:
+    name: S5/S6 in-kernel self-test (fail=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE qemu-system-x86
+
+      - name: Build full-test ISO
+        run: bash tools/build/build_krn.sh --full-test
+
+      - name: Boot with a scratch disk, assert SELFTEST SUMMARY fail=0
+        timeout-minutes: 15
+        run: bash tools/testing/test_selftest.sh
+
+  persist:
+    name: S6 persistence across reboot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE qemu-system-x86
+
+      - name: Build full-test ISO
+        run: bash tools/build/build_krn.sh --full-test
+
+      - name: Two boots on one disk image
+        timeout-minutes: 20
+        run: bash tools/testing/test_persist.sh
+
   boot-smoke:
-    name: QEMU boot smoke (best effort)
+    name: QEMU desktop boot smoke (best effort)
     runs-on: ubuntu-latest
     needs: test
     continue-on-error: true
@@ -105,10 +177,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-multilib libc6-dev-i386 nasm binutils \
-            grub-pc-bin grub-common xorriso mtools \
-            qemu-system-x86 vim-common python3
+          sudo apt-get install -y --no-install-recommends $DEPS_BASE qemu-system-x86
 
       - name: Boot smoke (full ISO, QEMU enabled)
         timeout-minutes: 15

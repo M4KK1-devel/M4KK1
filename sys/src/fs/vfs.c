@@ -804,6 +804,11 @@ mkrn_vfs_write(int fd, const void *pBuf, size_t count)
             != 0)
             return -1;
         pFdp->offset += u32Actual;
+        /* Durable before returning, including the (possibly moved)
+         * btree root: the block allocator only journals its watermark
+         * every few blocks, and a root split changes the LBA the
+         * superblock must point at. */
+        mkrn_yafs_dev_set_root(root_yafs_tree);
         return (int)u32Actual;
     }
 

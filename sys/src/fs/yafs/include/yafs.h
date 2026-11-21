@@ -329,3 +329,20 @@ uint32_t mkrn_yafs_crc32c(const void *pData,
                           uint32_t u32Len);
 uint64_t mkrn_yafs_block_checksum(
     const void *pBlock, uint32_t u32BlockSize);
+
+/* ── Backing store (yafs_test.c) ──
+ * Attaches the root filesystem to an ATA partition when one exists,
+ * otherwise keeps the legacy RAM window.  mkrn_yafs_dev_init() returns
+ * 0 when a disk is in use. */
+int mkrn_yafs_dev_init(void);
+int mkrn_yafs_dev_is_persistent(void);
+uint32_t mkrn_yafs_dev_block_count(void);
+/* Flush the allocation watermark to both superblock copies. */
+void mkrn_yafs_dev_sync(void);
+/* Persist the *current* btree root.  A root split moves the root to a
+ * new LBA; without this the superblock keeps pointing at the old node
+ * and a reboot sees a tree whose root is now an ordinary leaf. */
+void mkrn_yafs_dev_set_root(uint64_t root);
+/* Write/read 32 blocks and verify the pattern; returns failure count. */
+int mkrn_yafs_dev_selftest(void);
+extern uint64_t next_free_block;

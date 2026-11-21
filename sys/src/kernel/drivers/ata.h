@@ -138,6 +138,13 @@ const mkrn_ata_drive_t *mkrn_ata_get_drive(uint8_t drive);
 uint64_t mkrn_ata_get_sectors(uint8_t drive);
 
 /**
+ * mkrn_ata_flush - Commit the drive write cache
+ *
+ * Return: 0 on success, -1 if the channel had to be reset
+ */
+int mkrn_ata_flush(void);
+
+/**
  * mkrn_ata_read_mbr - Read and parse the MBR of a drive
  * @drive: Drive index
  * @parts: Output array of M4K_MBR_MAX_PARTS partitions

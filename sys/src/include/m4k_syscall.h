@@ -57,6 +57,12 @@
 #define M4K_SYS_REGISTER_SESSION      0x4D000041
 #define M4K_SYS_GET_SESSION_LIST      0x4D000042
 #define M4K_SYS_YIELD                 0x4D000043
+/* Scheduling class (nice) and true process creation. */
+#define M4K_SYS_SETPRIORITY           0x4D000044
+#define M4K_SYS_GETPRIORITY           0x4D000045
+/* Unlike M4K_SYS_SPAWN (which execs and replaces the caller), this
+ * creates a second process and returns its pid. */
+#define M4K_SYS_SPAWN_PROC            0x4D000046
 #define M4K_SYS_SETRLIMIT   0x4D000030
 #define M4K_SYS_GETRLIMIT   0x4D000031
 
