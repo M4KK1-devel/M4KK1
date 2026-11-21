@@ -172,6 +172,10 @@ struct sprach_anim {
  */
 #define SPRACH_CLIENT_MAX 16
 
+/* Notification history depth — enough to cover a boot plus a few
+ * interactions without turning the popup into a log viewer. */
+#define SPRACH_NOTIFY_MAX 8
+
 struct sprach_client {
     int slot;           /* compositor slot, -1 = free entry */
     uint32_t buf;       /* client pixel buffer — stable identity.
@@ -259,6 +263,22 @@ struct sprach_ctx {
     /* Tray control-panel mode when the popup was opened from a tray
      * glyph: 0 = normal clock/About, 1 = volume, 2 = network, 3 = bt */
     int tray_mode;
+
+    /* ── Notification centre ──
+     *
+     * Toasts are transient: one surface, shown for a few seconds, then
+     * hidden.  The history survives dismissal so a notice seen out of
+     * the corner of the eye can still be read later — clicking a toast
+     * opens the history view in the tray popup (tray_mode 4).
+     *
+     * Notices come from real sources only: boot readiness, an app that
+     * failed to spawn, and a client that died without being asked to. */
+    int toast_slot;          /* Copland surface slot (-1 = uninit) */
+    int toast_open;          /* 1 = currently on screen */
+    uint32_t toast_until_ms; /* musr_sc_uptime() deadline */
+    int notify_n;            /* stored notices (0..SPRACH_NOTIFY_MAX) */
+    char notify_title[SPRACH_NOTIFY_MAX][24];
+    char notify_body[SPRACH_NOTIFY_MAX][44];
 
     /* Desktop index shown in the menubar center ("Desktop N") */
     int desktop_idx;

@@ -62,6 +62,28 @@ class QMP:
         ev = self.key_events(keys, True) + self.key_events(list(reversed(keys)), False)
         return self.cmd("input-send-event", {"events": ev})
 
+    def chord_slow(self, chord, gap=0.15):
+        """Same chord, paced event by event.
+
+        The guest samples keyboard modifier state when the CONSUMER pops
+        the event, not when the IRQ lands (see
+        mkrn_keyboard_get_modifiers()).  A single batched
+        input-send-event therefore delivers Ctrl+Q with modifiers == 0:
+        by the time the WM reads the 'q' event, the ctrl up has already
+        been processed.  Pacing the four events lets the guest drain the
+        queue in between, which is what a human typist does naturally.
+        """
+        keys = chord.split("-")
+        for k in keys:
+            self.cmd("input-send-event",
+                     {"events": self.key_events([k], True)})
+            time.sleep(gap)
+        for k in reversed(keys):
+            self.cmd("input-send-event",
+                     {"events": self.key_events([k], False)})
+            time.sleep(gap)
+        return {"return": "ok"}
+
     # Characters that need Shift or a non-obvious qcode.  The old
     # implementation only knew spc/ret/slash/minus/dot, so an underscore
     # was silently dropped: `uikit_demo` arrived as `uikitdemo` and every

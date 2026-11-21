@@ -64,8 +64,16 @@ typedef struct {
     uint8_t  led_status;
     bool     extended_mode;
     uint8_t  buffer[KEYBOARD_BUFFER_SIZE];
+    /* Modifier state AT THE MOMENT THE KEY WAS DECODED, one byte per
+     * queued character.  Sampling the live state at dequeue time was
+     * wrong: an injected chord or a fast typist releases Ctrl before
+     * the consumer ever pops the event, so Ctrl+Q arrived with
+     * modifiers == 0 and every Ctrl shortcut in the desktop looked
+     * dead.  The state has to travel with the key. */
+    uint8_t  buffer_mods[KEYBOARD_BUFFER_SIZE];
     uint32_t buffer_head;
     uint32_t buffer_tail;
+    uint8_t  last_mods;      /* mods of the last char dequeued */
     bool     shift_pressed;
     bool     ctrl_pressed;
     bool     alt_pressed;
@@ -344,26 +352,26 @@ mkrn_keyboard_handler(void)
             else
                 ch = 0;      /* no Super+<x> typing leaks */
         }
-        /* Ctrl+letter → classic control code, translated HERE because
-         * m4k_get_keyboard_event() samples the modifier state at
-         * dequeue time — a sendkey chord (or fast typing) has already
-         * released Ctrl by then, and the WM-side translation missed
-         * it.  Only the letters the desktop actually consumes as
-         * control codes: t/w/l/h (fm tabs + address bar + hidden).
-         * c/d/e are deliberately EXCLUDED — their codes 0x03/0x04/0x05
-         * collide with the Alt+Tab / Super+D / Super+E chord codes
-         * and Ctrl+C must stay a raw 'c' for the terminal SIGINT. */
+        /* Ctrl+letter is NOT translated here any more.
+         *
+         * The old note claimed m4k_get_keyboard_event() samples the
+         * modifier state at dequeue time, so the driver "had to"
+         * translate Ctrl into control codes at IRQ time — and it
+         * translated only t/w/l/h, mapping every other Ctrl+<letter>
+         * to 0 (thrown away, never queued).  Net effect: Ctrl+S,
+         * Ctrl+Q, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+B, Ctrl+P, Ctrl+M in the
+         * editor, Ctrl+C in the shell, and every other chord in the
+         * desktop were dead — they could not even reach the WM.
+         *
+         * The modifier byte now rides along with each queued character
+         * (buffer_mods[]), so consumers get the real state and every
+         * one of them already translates it: sprach_ga_key(), the
+         * terminal forward path and the fm forward path all do
+         * `if (mods & CTRL) ch = ch - 'a' + 1`.  Raw letters therefore
+         * preserve Ctrl+C as SIGINT and Ctrl+Q as 0x11 simultaneously.
+         */
         else if (keyboard_state.ctrl_pressed && ch >= 'a' && ch <= 'z') {
-            if (ch == 't')
-                ch = 0x14;   /* Ctrl+T */
-            else if (ch == 'w')
-                ch = 0x17;   /* Ctrl+W */
-            else if (ch == 'l')
-                ch = 0x0C;   /* Ctrl+L */
-            else if (ch == 'h')
-                ch = 0x08;   /* Ctrl+H */
-            else
-                ch = 0;      /* other Ctrl+<x>: nothing consumes it */
+            /* leave ch as typed; mods carries CTRL */
         }
     }
     if (ch != 0 && bPressed) {
@@ -375,6 +383,9 @@ mkrn_keyboard_handler(void)
         {
             keyboard_state.buffer
                 [keyboard_state.buffer_tail] = ch;
+            keyboard_state.buffer_mods
+                [keyboard_state.buffer_tail] =
+                (uint8_t)(mkrn_keyboard_get_modifiers() & 0xFFu);
             keyboard_state.buffer_tail =
                 u32NextTail;
         }
@@ -391,10 +402,25 @@ mkrn_keyboard_get_char(void)
     char ch =
         keyboard_state.buffer
             [keyboard_state.buffer_head];
+    /* Remember the modifier state that was captured when this key was
+     * decoded; the consumer reads it right after this call. */
+    keyboard_state.last_mods =
+        keyboard_state.buffer_mods
+            [keyboard_state.buffer_head];
     keyboard_state.buffer_head =
         (keyboard_state.buffer_head + 1)
         % KEYBOARD_BUFFER_SIZE;
     return ch;
+}
+
+/* Modifier byte of the character most recently returned by
+ * mkrn_keyboard_get_char().  Paired with it by design: the state has to
+ * be the one captured at decode time, not whatever the keys look like
+ * now. */
+uint32_t
+mkrn_keyboard_last_mods(void)
+{
+    return keyboard_state.last_mods;
 }
 
 bool

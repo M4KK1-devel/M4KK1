@@ -237,10 +237,13 @@ static uint32_t m4k_syscall_keyboard_event_impl(
         char ch = mkrn_keyboard_get_char();
         ev->ascii_char = (uint8_t)ch;
         ev->keycode = 0;
-        /* Expose the live shift/ctrl/alt state so window managers can
-         * detect chord shortcuts (e.g. Ctrl+Alt+T).  The low byte
+        /* Modifier state captured when this key was DECODED.  Sampling
+         * the live state here was wrong: a fast typist (or an injected
+         * chord) releases Ctrl before the WM pops the event, so every
+         * Ctrl shortcut arrived with modifiers == 0.  The low byte
          * carries SHIFT=1, CTRL=2, ALT=4. */
-        ev->modifiers = (uint8_t)(mkrn_keyboard_get_modifiers() & 0xFFu);
+        ev->modifiers =
+            (uint8_t)(mkrn_keyboard_last_mods() & 0xFFu);
         ev->reserved = 0;
         return 1;
     }

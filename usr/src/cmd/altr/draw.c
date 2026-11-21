@@ -299,8 +299,36 @@ void draw_frame(void)
                            : (S.focus == FOC_TREE) ? " FILES "
                            : " NORMAL ";
         al_str(6, sy + 5, mode, 0x00FFFFFF);
-        /* branch placeholder (decorative, VSCode-like) */
-        al_str(70, sy + 5, "ahead*", 0x00B0D0B0);
+        /* Real document facts where a decorative "ahead*" (a git branch
+         * that this system does not have) used to sit: line count and
+         * whether the buffer differs from disk. */
+        {
+            char info[28];
+            char num[12];
+            int o = 0;
+            if (d) {
+                al_itoa(d->nlines, num);
+                for (int k = 0; num[k] && o < 8; k++) info[o++] = num[k];
+                for (const char *s = " lines"; *s && o < 20; s++)
+                    info[o++] = *s;
+                /* "1 lines" was the first thing the new status segment
+                 * said; singular/plural is cheap here. */
+                if (d->nlines == 1) {
+                    o -= 1;
+                    info[o++] = 'e';
+                }
+                if (d->dirty) {
+                    info[o++] = ' ';
+                    info[o++] = ' ';
+                    for (const char *s = "modified"; *s && o < 26; s++)
+                        info[o++] = *s;
+                }
+            } else {
+                for (const char *s = "no buffer"; *s; s++) info[o++] = *s;
+            }
+            info[o] = 0;
+            al_str(70, sy + 5, info, d && d->dirty ? 0x00E0C060 : 0x00B0D0B0);
+        }
         char pos[40];
         int o = 0;
         for (const char *s = "Ln "; *s; s++) pos[o++] = *s;
@@ -390,4 +418,72 @@ void draw_all(void)
 {
     draw_frame();
     draw_text_area();
+    if (S.confirm_kind)
+        draw_confirm();
+}
+
+/* ── Unsaved-changes prompt ──
+ * Modal, keyboard-driven, drawn last so it sits above the whole editor.
+ * Kept deliberately small and text-explicit: this editor takes no
+ * pointer input anywhere else, so pretending the buttons are clickable
+ * would be a lie — the key letter is printed on each one instead. */
+void draw_confirm(void)
+{
+    const int pw = 392, ph = 108;
+    const int px = (AL2_W - pw) / 2;
+    const int py = (AL2_H - ph) / 2;
+    struct al_doc *d = &S.docs[S.confirm_doc];
+    const char *nm = (d->path[0]) ? path_tail(d->path) : "Untitled";
+    char line[80];
+    int k = 0;
+
+    /* Scrim: darken the 2-px frame around the panel so it separates from
+     * the editor without needing alpha blending (which Copland has no
+     * support for on this path). */
+    al_rect(px - 3, py - 3, pw + 6, ph + 6, 0x00080808);
+    /* Panel body is darker than the buttons on purpose: with the panel
+     * at C_TITLE_BG the two secondary buttons (also C_TITLE_BG) were
+     * invisible — only their 1-px edges showed, so the dialog looked
+     * like one blue button and two stray underlines. */
+    al_rect(px, py, pw, ph, C_PANEL_BG);
+    al_rect(px, py, pw, 1, C_ACCENT);
+    al_vline(px, py, py + ph - 1, C_ACCENT);
+    al_vline(px + pw - 1, py, py + ph - 1, C_ACCENT);
+    al_hline(py + ph - 1, px, px + pw - 1, C_ACCENT);
+
+    al_str(px + 12, py + 10, "Unsaved changes", 0x00FFFFFF);
+    al_hline(py + 24, px + 10, px + pw - 11, C_BORDER);
+
+    /* "Save changes to foo.c?" — that file name is the whole point of
+     * the dialog, so it is built explicitly rather than left implicit. */
+    for (const char *p = "Save changes to "; *p && k < 60; p++)
+        line[k++] = *p;
+    for (int i = 0; nm[i] && k < 74; i++)
+        line[k++] = nm[i];
+    line[k++] = '?';
+    line[k] = '\0';
+    al_str(px + 12, py + 36, line, C_FG);
+
+    al_str(px + 12, py + 52,
+           S.confirm_kind == 2 ? "Closing this tab discards them."
+                               : "Quitting discards them.",
+           C_LINENO);
+
+    /* Buttons: [S] Save  [D] Discard  [Esc] Cancel */
+    {
+        int by = py + ph - 26;
+        int bx = px + 12;
+        struct { const char *lbl; uint32_t bg; uint32_t fg; int w; } bt[3];
+        bt[0].lbl = "S  Save";     bt[0].bg = C_ACCENT;    bt[0].fg = 0x00FFFFFF; bt[0].w = 76;
+        bt[1].lbl = "D  Discard";  bt[1].bg = 0x004A4A4A;  bt[1].fg = C_FG;       bt[1].w = 92;
+        bt[2].lbl = "Esc  Cancel"; bt[2].bg = 0x004A4A4A;  bt[2].fg = C_FG;       bt[2].w = 100;
+        for (int i = 0; i < 3; i++) {
+            al_rect(bx, by, bt[i].w, 16, bt[i].bg);
+            al_rect(bx, by, bt[i].w, 1, 0x006A6A6A);
+            al_rect(bx, by + 15, bt[i].w, 1, 0x00202020);
+            al_rect(bx + bt[i].w - 1, by, 1, 16, 0x00202020);
+            al_str(bx + 6, by + 5, bt[i].lbl, bt[i].fg);
+            bx += bt[i].w + 8;
+        }
+    }
 }

@@ -158,6 +158,14 @@ struct al_state {
     enum al_mode mode;
     char status[96];
     uint32_t status_col;
+
+    /* Unsaved-changes prompt.  Before this existed, Ctrl+Q and Ctrl+W
+     * threw the buffer away without a word — the WM never asks either
+     * (altr deliberately has no close box, see the `has_close = 0`
+     * carve-out in sprach.c), so there was no path that cared.  kind:
+     * 0 = none, 1 = quit, 2 = close tab.  doc = which buffer asked. */
+    int confirm_kind;
+    int confirm_doc;
 };
 
 extern struct al_state S;
@@ -225,5 +233,11 @@ void al_do_find(int dir);        /* dir: +1 next, -1 prev */
 void altr_load(const char *path);
 void altr_save_cur(void);
 void altr_quit(void);
+
+/* ── unsaved-changes prompt (main.c) ── */
+int  altr_any_dirty(void);
+void altr_confirm_open(int kind, int doc);
+int  altr_confirm_key(unsigned char ch);   /* 1 = key consumed */
+void draw_confirm(void);
 
 #endif /* _M4KK1_CMD_ALTR_ALTR_H_ */

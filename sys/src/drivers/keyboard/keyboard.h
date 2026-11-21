@@ -117,3 +117,6 @@ char mkrn_keyboard_get_char(void);
 bool mkrn_keyboard_has_char(void);
 bool mkrn_keyboard_is_initialized(void);
 uint32_t mkrn_keyboard_get_modifiers(void);
+/* Modifier byte captured when the last char dequeued by
+ * mkrn_keyboard_get_char() was DECODED (not when it was read). */
+uint32_t mkrn_keyboard_last_mods(void);

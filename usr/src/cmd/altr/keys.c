@@ -336,6 +336,13 @@ static void key_ctrl(unsigned char ch)
         S.minimap_on = !S.minimap_on;
         break;
     case 0x17:                        /* Ctrl+W close tab */
+        /* Closing the last tab of a modified buffer is the same data
+         * loss as quitting, so it goes through the same prompt. */
+        if (S.cur_doc >= 0 && S.docs[S.cur_doc].in_use &&
+            S.docs[S.cur_doc].dirty) {
+            altr_confirm_open(2, S.cur_doc);
+            break;
+        }
         al_doc_close(S.cur_doc);
         d = al_cur();
         break;
@@ -359,6 +366,11 @@ static void key_ctrl(unsigned char ch)
 
 void al_key(unsigned char ch)
 {
+    /* The unsaved-changes prompt is modal: it owns every key while it
+     * is up, otherwise Ctrl+Q would race past it and exit anyway. */
+    if (S.confirm_kind)
+        { altr_confirm_key(ch); return; }
+
     /* Ctrl codes first (work in any focus) */
     if (ch == 0x11 || ch == 0x13 || ch == 0x0F || ch == 0x06 ||
         ch == 0x02 || ch == 0x0D || ch == 0x17 || ch == 0x09 ||

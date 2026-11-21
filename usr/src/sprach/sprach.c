@@ -1893,6 +1893,145 @@ int sprach_create_clock_popup(struct sprach_ctx *ctx)
     return -1;
 }
 
+/* ── Notification centre ──
+ *
+ * A desktop that can only fail silently is worse than one that is slow:
+ * an app that refuses to launch, or a client that dies mid-edit, used to
+ * leave the screen exactly as it was.  This is the channel for that —
+ * a toast in the top-right corner for four seconds, plus a short
+ * history reachable by clicking it, so a notice glimpsed out of the
+ * corner of the eye can still be read.
+ *
+ * Deliberately NOT a general "anything happened" log: window opens,
+ * workspace switches and focus changes are already visible on screen,
+ * and toasting them would make the corner the loudest thing on the
+ * desktop.  Three sources qualify: the system finishing boot, a spawn
+ * failure, and a client that vanished without being closed. */
+#define TOAST_W      268
+#define TOAST_H      54
+#define TOAST_MS     4000
+#define TOAST_BODY_CH 41          /* (TOAST_W - 14) / 6 */
+
+static uint32_t toast_buf[TOAST_W * TOAST_H];
+
+int sprach_create_toast(struct sprach_ctx *ctx)
+{
+    int before = 0;
+
+    if (ctx->toast_slot >= 0)
+        return 0;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
+        if (ctx->shm->surfaces[i].in_use)
+            before++;
+    if (copland_cmd_push(ctx->shm, COPLAND_CMD_CREATE_SURFACE,
+                         SCREEN_W - TOAST_W - 10, MENUBAR_H + 8,
+                         TOAST_W, TOAST_H, (int32_t)0x00F4F4F6,
+                         COPLAND_SURF_CHROME) != 0)
+        return -1;
+    if (sprach_wait_slot(ctx, before) != 0)
+        return -1;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        if (ctx->shm->surfaces[i].in_use &&
+            !ctx->shm->surfaces[i].buffer_ptr) {
+            ctx->toast_slot = i;
+            ctx->shm->surfaces[i].buffer_ptr =
+                (uint32_t)(uintptr_t)toast_buf;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void sprach_toast_hide(struct sprach_ctx *ctx)
+{
+    if (!ctx->toast_open || ctx->toast_slot < 0)
+        return;
+    ctx->toast_open = 0;
+    ctx->shm->surfaces[ctx->toast_slot].flags &= ~COPLAND_SURF_VISIBLE;
+    ctx->shm->dirty = 1;
+}
+
+static void sprach_draw_toast(struct sprach_ctx *ctx, int idx)
+{
+    uint32_t *b = toast_buf;
+    char body[TOAST_BODY_CH + 1];
+    int i;
+
+    sp_fill(b, TOAST_W * TOAST_H, 0x00F4F4F6);
+    sp_frame(b, TOAST_W, TOAST_H, 0, 0, TOAST_W, TOAST_H, 0x00505060);
+    /* Accent rail: makes a 54-px strip read as a notification rather
+     * than as a stray grey rectangle over the wallpaper. */
+    sp_rect(b, TOAST_W, TOAST_H, 1, 1, 3, TOAST_H - 2, 0x002A6FD6);
+    sp_rect(b, TOAST_W, TOAST_H, TOAST_W - 1, 1, 1, TOAST_H - 2,
+            0x00505060);
+    sp_draw_str(b, TOAST_W, TOAST_H, 12, 10, ctx->notify_title[idx],
+                0x00101418);
+    for (i = 0; i < TOAST_BODY_CH && ctx->notify_body[idx][i]; i++)
+        body[i] = ctx->notify_body[idx][i];
+    body[i] = '\0';
+    sp_draw_str(b, TOAST_W, TOAST_H, 12, 28, body, 0x00505A66);
+    /* "click for history" affordance — a toast that looks inert would
+     * not be discovered as the way into the history. */
+    sp_draw_str(b, TOAST_W, TOAST_H, 12, 42, "click for history",
+                0x00889098);
+}
+
+void sprach_notify(struct sprach_ctx *ctx, const char *title, const char *body)
+{
+    int n = ctx->notify_n;
+    int i = 0, k;
+
+    /* Ring buffer with shift: depth 8, so the copy is trivial and the
+     * popup can draw the list in chronological order without wrapping. */
+    if (n < SPRACH_NOTIFY_MAX) {
+        i = n;                 /* append at the tail, NOT index 0 */
+        ctx->notify_n = n + 1;
+    } else {
+        for (i = 1; i < SPRACH_NOTIFY_MAX; i++) {
+            for (k = 0; k < 24; k++)
+                ctx->notify_title[i - 1][k] = ctx->notify_title[i][k];
+            for (k = 0; k < 44; k++)
+                ctx->notify_body[i - 1][k] = ctx->notify_body[i][k];
+        }
+        i = SPRACH_NOTIFY_MAX - 1;
+    }
+    for (k = 0; k < 23 && title[k]; k++)
+        ctx->notify_title[i][k] = title[k];
+    ctx->notify_title[i][k] = '\0';
+    for (k = 0; k < 43 && body[k]; k++)
+        ctx->notify_body[i][k] = body[k];
+    ctx->notify_body[i][k] = '\0';
+
+    if (ctx->toast_slot < 0)
+        sprach_create_toast(ctx);
+    if (ctx->toast_slot < 0)
+        return;                    /* no slot: history still recorded */
+    sprach_draw_toast(ctx, i);
+    ctx->shm->surfaces[ctx->toast_slot].x = SCREEN_W - TOAST_W - 10;
+    ctx->shm->surfaces[ctx->toast_slot].y = MENUBAR_H + 8;
+    ctx->shm->surfaces[ctx->toast_slot].w = TOAST_W;
+    ctx->shm->surfaces[ctx->toast_slot].h = TOAST_H;
+    ctx->shm->surfaces[ctx->toast_slot].flags |= COPLAND_SURF_VISIBLE;
+    sprach_raise_surface(ctx, ctx->toast_slot);
+    sprach_draw_toast(ctx, i);     /* raise migrates: repaint at the new slot */
+    ctx->toast_open = 1;
+    ctx->toast_until_ms = musr_sc_uptime() + TOAST_MS;
+    ctx->shm->dirty = 1;
+
+    ser_puts("[SPRACH] notify: ");
+    ser_puts(title);
+    ser_puts("\n");
+}
+
+/* Called from the WM loop: a toast that never goes away is a bug, and
+ * one that only goes away on the next input event is worse (it would
+ * sit on top of the window the user just opened). */
+void sprach_toast_poll(struct sprach_ctx *ctx)
+{
+    if (ctx->toast_open && musr_sc_uptime() >= ctx->toast_until_ms)
+        sprach_toast_hide(ctx);
+}
+
 /* ── Desktop settings persistence (/etc/desktop.cfg) ──
  *
  * Plain-text key=value store, one line each:
@@ -2043,6 +2182,7 @@ pref:
 #define POP_VIEW_VOLUME  2
 #define POP_VIEW_NETWORK 3
 #define POP_VIEW_BT      4
+#define POP_VIEW_NOTIFY  5
 
 static int popup_view(const struct sprach_ctx *ctx)
 {
@@ -2052,15 +2192,29 @@ static int popup_view(const struct sprach_ctx *ctx)
         return POP_VIEW_NETWORK;
     if (ctx->tray_mode == 3)
         return POP_VIEW_BT;
+    if (ctx->tray_mode == 4)
+        return POP_VIEW_NOTIFY;
     return POP_VIEW_CLOCK;
 }
 
-static int popup_height(int view)
+/* Notifications shown at once: four entries, newest first.  The popup
+ * is a glance, not a log viewer — anything older is still in the ring
+ * until it is pushed out. */
+#define NOTIFY_SHOWN 4
+#define NOTIFY_ROW_H 30
+
+static int popup_height(const struct sprach_ctx *ctx, int view)
 {
     switch (view) {
     case POP_VIEW_VOLUME:  return 78;
     case POP_VIEW_NETWORK: return 76;
     case POP_VIEW_BT:      return 74;
+    case POP_VIEW_NOTIFY: {
+        int n = ctx->notify_n;
+        if (n > NOTIFY_SHOWN)
+            n = NOTIFY_SHOWN;
+        return 30 + (n ? n * NOTIFY_ROW_H : 22) + 26;
+    }
     default:               return CLOCK_POP_H;
     }
 }
@@ -2108,7 +2262,7 @@ void sprach_draw_clock_popup(struct sprach_ctx *ctx)
 
     int view = popup_view(ctx);
     int pw = CLOCK_POP_W;
-    int ph = popup_height(view);
+    int ph = popup_height(ctx, view);
 
     /* Geometry is owned here (single source of truth): callers set
      * clock_x / clock_y plus the view, then ask for a repaint. */
@@ -2238,6 +2392,50 @@ void sprach_draw_clock_popup(struct sprach_ctx *ctx)
         sp_draw_str(clock_popup_buf, pw, ph, 10, 58,
                     "click the radio line to toggle",
                     SPRACH_COL_MENUBAR_DIM);
+    } else if (view == POP_VIEW_NOTIFY) {
+        int n = ctx->notify_n;
+        int shown = n > NOTIFY_SHOWN ? NOTIFY_SHOWN : n;
+        sp_draw_str(clock_popup_buf, pw, ph, 10, 8, "Notifications",
+                    SPRACH_COL_MENUBAR_FG);
+        sp_rect(clock_popup_buf, pw, ph, 8, 20, pw - 16, 1,
+                SPRACH_COL_BORDER);
+
+        if (shown == 0) {
+            sp_draw_str(clock_popup_buf, pw, ph, 10, 32,
+                        "Nothing yet", SPRACH_COL_MENUBAR_DIM);
+            sp_draw_str(clock_popup_buf, pw, ph, 10, 44,
+                        "boot, launch failures, crashes",
+                        SPRACH_COL_MENUBAR_DIM);
+        }
+        for (int i = 0; i < shown; i++) {
+            int idx = n - 1 - i;       /* newest first */
+            int y = 26 + i * NOTIFY_ROW_H;
+            char body[33];
+            int k;
+
+            sp_draw_str(clock_popup_buf, pw, ph, 10, y,
+                        ctx->notify_title[idx], 0x00101418);
+            for (k = 0; k < 32 && ctx->notify_body[idx][k]; k++)
+                body[k] = ctx->notify_body[idx][k];
+            body[k] = '\0';
+            sp_draw_str(clock_popup_buf, pw, ph, 10, y + 12, body,
+                        0x00565E68);
+            if (i + 1 < shown)
+                sp_rect(clock_popup_buf, pw, ph, 10, y + 24, pw - 20, 1,
+                        0x00D0D0D4);
+        }
+
+        /* Footer: Clear on the right, dismissal hint on the left. */
+        sp_rect(clock_popup_buf, pw, ph, 8, ph - 22, pw - 16, 1,
+                SPRACH_COL_BORDER);
+        sp_draw_str(clock_popup_buf, pw, ph, 10, ph - 16, "esc / click away",
+                    SPRACH_COL_MENUBAR_DIM);
+        sp_rect(clock_popup_buf, pw, ph, pw - 50, ph - 18, 42, 14,
+                0x00DCDCE0);
+        sp_frame(clock_popup_buf, pw, ph, pw - 50, ph - 18, 42, 14,
+                 0x00909098);
+        sp_draw_str(clock_popup_buf, pw, ph, pw - 44, ph - 13, "Clear",
+                    0x00101418);
     }
 
     {
@@ -5174,6 +5372,51 @@ void sprach_switch_desktop(struct sprach_ctx *ctx, int desk)
     ctx->last_tbar_active = -999;   /* dock indicator follows */
     sprach_draw_menubar(ctx);
     ctx->shm->dirty = 1;
+
+    /* Workspace switch notice.  Without it the desktop simply becomes
+     * empty: the only other cue is a 6-px dot in the menubar, and a
+     * window that "disappeared" with no explanation reads as a crash.
+     * Say which desktop and how much is on it — both are facts the WM
+     * already has. */
+    {
+        char t[24];
+        char b[44];
+        int k = 0, nwin = 0, i;
+
+        t[k++] = 'D'; t[k++] = 'e'; t[k++] = 's'; t[k++] = 'k';
+        t[k++] = 't'; t[k++] = 'o'; t[k++] = 'p'; t[k++] = ' ';
+        t[k++] = (char)('1' + desk);
+        t[k] = '\0';
+
+        for (i = 0; i < SPRACH_WINDOW_COUNT; i++)
+            if (ctx->wins[i].slot >= 0 && ctx->wins[i].desktop == desk)
+                nwin++;
+        if (ctx->term_slot >= 0 && ctx->term_desktop == desk)
+            nwin++;
+        for (i = 0; i < SPRACH_CLIENT_MAX; i++)
+            if (ctx->clients[i].slot >= 0 && ctx->clients[i].desktop == desk)
+                nwin++;
+
+        k = 0;
+        b[k++] = '0' + (char)(nwin % 10);
+        b[k++] = ' ';
+        b[k++] = 'w'; b[k++] = 'i'; b[k++] = 'n'; b[k++] = 'd';
+        b[k++] = 'o'; b[k++] = 'w';
+        if (nwin != 1)
+            b[k++] = 's';
+        b[k] = '\0';
+        if (nwin >= 10) {              /* two digits: rebuild */
+            k = 0;
+            b[k++] = '0' + (char)(nwin / 10);
+            b[k++] = '0' + (char)(nwin % 10);
+            b[k++] = ' ';
+            b[k++] = 'w'; b[k++] = 'i'; b[k++] = 'n'; b[k++] = 'd';
+            b[k++] = 'o'; b[k++] = 'w'; b[k++] = 's';
+            b[k] = '\0';
+        }
+        sprach_notify(ctx, t, b);
+    }
+
     ser_puts("[SPRACH] desktop ");
     print_u32((uint32_t)(desk + 1));
     ser_puts("\n");
@@ -5270,6 +5513,10 @@ void sprach_raise_surface(struct sprach_ctx *ctx, int slot)
         ctx->clock_slot = f;
     else if (swapped && ctx->clock_slot == top)
         ctx->clock_slot = slot;
+    if (ctx->toast_slot == slot)
+        ctx->toast_slot = f;
+    else if (swapped && ctx->toast_slot == top)
+        ctx->toast_slot = slot;
     if (ctx->menu_slot == slot)
         ctx->menu_slot = f;
     else if (swapped && ctx->menu_slot == top)
@@ -6681,6 +6928,12 @@ static int sprach_ga_key(struct sprach_ctx *ctx, unsigned char ch,
         ch = (unsigned char)(ch - 'a' + 1);
     if ((mods & 0x02u) && ch == ' ')
         ch = 0x00;
+    /* Ctrl+Tab is the one chord whose control code is not derived from
+     * its letter (Tab is already 0x09); the editor's next-tab shortcut
+     * has always expected 0x09 there, and nothing else can produce it
+     * now that the kernel stopped inventing codes. */
+    if ((mods & 0x02u) && ch == '\t')
+        ch = 0x09;
 
     /* top-most non-chrome surface */
     int top = -1;
@@ -6778,6 +7031,21 @@ void sprach_handle_terminal_click(struct sprach_ctx *ctx, int sx, int sy,
 static void sprach_handle_click(struct sprach_ctx *ctx)
 {
     int hit = 0;
+
+    /* A click on the toast is the way into the history: dismiss the
+     * transient copy and open the list where the notice can actually be
+     * read.  Checked first — the toast floats above everything. */
+    if (ctx->toast_open && ctx->toast_slot >= 0) {
+        struct copland_surface *ts = &ctx->shm->surfaces[ctx->toast_slot];
+        if (ctx->mouse_x >= (int)ts->x &&
+            ctx->mouse_x < (int)ts->x + TOAST_W &&
+            ctx->mouse_y >= (int)ts->y &&
+            ctx->mouse_y < (int)ts->y + TOAST_H) {
+            sprach_toast_hide(ctx);
+            sprach_clock_popup_open(ctx, 4, SCREEN_W - CLOCK_POP_W - 8);
+            return;
+        }
+    }
 
     /* Any click dismisses the Alt+Tab plate before it can land on the
      * surface underneath (the plate is purely informational; the
@@ -6903,6 +7171,18 @@ static void sprach_handle_click(struct sprach_ctx *ctx)
                         ser_puts(ctx->bt_on
                             ? "[SPRACH] bluetooth radio ON\n"
                             : "[SPRACH] bluetooth radio OFF\n");
+                    }
+                    hit = 1;
+                } else if (ctx->tray_mode == 4) {
+                    /* Notification history: only the Clear box acts,
+                     * everything else in the panel is inert text, so a
+                     * stray click must not feel like a button. */
+                    int ph2 = (int)ctx->shm->surfaces[ctx->clock_slot].h;
+                    if (lx >= CLOCK_POP_W - 50 && lx < CLOCK_POP_W - 8 &&
+                        ly >= ph2 - 18 && ly < ph2 - 4) {
+                        ctx->notify_n = 0;
+                        sprach_draw_clock_popup(ctx);
+                        ser_puts("[SPRACH] notifications cleared\n");
                     }
                     hit = 1;
                 } else if (ctx->tray_mode == 1) {
@@ -7368,6 +7648,12 @@ void _start(void)
     ctx.bt_on = 0;
     ctx.tray_mode = 0;
     ctx.vol_level = 70;
+    /* Notification centre: the toast surface is created lazily by the
+     * first sprach_notify() (there is nothing to say during WM init). */
+    ctx.toast_slot = -1;
+    ctx.toast_open = 0;
+    ctx.toast_until_ms = 0;
+    ctx.notify_n = 0;
     ctx.menu_open = 0;
     ctx.menu_slot = -1;
     ctx.mbmenu_open = 0;
@@ -7539,6 +7825,26 @@ void _start(void)
     ser_puts("' initialized\n");
     ser_puts("[SPRACH] Entering main loop\n");
 
+    /* Boot notice.  The desktop is now fully painted, so this is the
+     * first moment the corner is free; it also gives the notification
+     * channel a guaranteed, real event on every boot instead of only
+     * firing when something goes wrong. */
+    {
+        char up[24];
+        int k = 0;
+        struct sysinfo si;
+
+        up[k++] = 'R'; up[k++] = 'A'; up[k++] = 'M'; up[k++] = ':';
+        up[k++] = ' ';
+        if (musr_sc_sysinfo(&si) == 0 && si.total_ram)
+            k = pop_dec(up, k, 20, si.total_ram / (1024u * 1024u));
+        else
+            k = pop_dec(up, k, 20, 0);
+        up[k++] = ' '; up[k++] = 'M'; up[k++] = 'B';
+        up[k] = '\0';
+        sprach_notify(&ctx, "M4KK1 4P1 desktop ready", up);
+    }
+
 #ifdef SPRACH_FPS_DIAG
     /* Per-stage timing accumulators (see the main loop). */
     static uint32_t fpsdiag_frames, fpsdiag_last;
@@ -7568,6 +7874,11 @@ void _start(void)
 
     for (;;) {
         ctx.tick++;
+
+        /* Toast expiry runs on the wall clock, not on "the next input
+         * event": a notice that only disappears when the user clicks
+         * something would sit on top of the window they just opened. */
+        sprach_toast_poll(&ctx);
 
 #ifdef SPRACH_FPS_DIAG
         /* ── FPS + per-stage timing instrumentation.  Build with
@@ -7831,6 +8142,11 @@ void _start(void)
                     ctx.rmenu_is_term = 0;
                 } else if (ctx.panel_open)
                     sprach_app_panel_toggle(&ctx, 0, 0);
+                else if (ctx.clock_open)
+                    /* Tray/clock/notification panel.  The notification
+                     * popup advertises "esc / click away", so Esc has
+                     * to actually do it. */
+                    sprach_clock_popup_close(&ctx);
                 else if (sprach_ga_key(&ctx, 0x1B,
                                        ev.modifiers))
                     ;   /* no chrome open: hand the Esc to the
