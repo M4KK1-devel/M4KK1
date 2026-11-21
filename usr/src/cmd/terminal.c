@@ -63,6 +63,12 @@ char cwd[256] = "/";
 #define TCOL_PROMPT     0x0000E060
 #define TCOL_ERR        0x000040E0
 
+/* Scrollbar: track a shade lighter than the body so the margin reads as
+ * a gutter, thumb light enough to see against it at 10 px wide. */
+#define TCOL_SB_TRACK   0x00181C26
+#define TCOL_SB_THUMB   0x00707888
+#define TCOL_SB_EDGE    0x00C8D4E4
+
 /* ── Mac OS 9 window controls (must mirror Sprach's chrome) ── */
 
 #define CTRL_SIZE       10
@@ -167,6 +173,7 @@ static int term_top = 0;   /* first visible row; history accumulates
 static int term_row = 0;                 /* cursor row (screen space) */
 static int term_col = 0;                 /* cursor column */
 static int term_scrollback = 0;          /* >0: viewport raised rows */
+static int last_scrollback = 0;          /* damage: viewport moved? */
 
 /* ── Row-granular damage tracking ──
  * Which viewport rows changed since the last render.  -1 = none.
@@ -188,6 +195,162 @@ static void dmg_all_rows(void)
 {
     dmg_lo = 0;
     dmg_hi = TERM_ROWS - 1;
+}
+
+/* ── Scrollbar ──
+ * There are 500 rows of scrollback, but until now nothing on screen said
+ * so: the only affordances were PageUp/PageDown (undiscoverable) and a
+ * "N up" hint that appeared only AFTER you were already scrolled.  The
+ * bar lives in the right margin — text occupies 20..660 of a 680-px
+ * window, so a 10-px track at 666..676 never touches a glyph.
+ *
+ * Semantics match every other scrollbar: scrollback 0 is the LIVE
+ * bottom, so the thumb rests at the bottom of the track and travels up
+ * as history is reviewed.  The thumb is sized by the ratio of viewport
+ * to total rows, with a 24-px floor so it stays grabbable when the
+ * history is long. */
+#define SB_W            10
+#define SB_X            (TERM_W - SB_W - 4)
+#define SB_Y            (TERM_ORIGIN_Y)
+#define SB_H            (TERM_ROWS * TERM_CHAR_H)
+#define SB_MIN_THUMB    24
+
+/* term_rect() lives further down (low-level drawing section); the
+ * scrollbar needs it, and PCC is single-pass. */
+static void term_rect(int x, int y, int w, int h, uint32_t c);
+
+static int sb_drag = 0;       /* 1 while the thumb is held */
+static int sb_grab = 0;       /* grab offset inside the thumb */
+
+static int sb_thumb_h(void)
+{
+    int total = term_top + TERM_ROWS;
+    int h;
+    if (total <= 0)
+        return SB_H;
+    h = SB_H * TERM_ROWS / total;
+    return h < SB_MIN_THUMB ? SB_MIN_THUMB : h;
+}
+
+static int sb_travel(void)
+{
+    return SB_H - sb_thumb_h();
+}
+
+/* Thumb offset from the top of the track, derived from scrollback. */
+static int sb_thumb_top(void)
+{
+    int travel = sb_travel();
+    if (travel <= 0 || term_top <= 0)
+        return 0;
+    return travel - (travel * term_scrollback + term_top / 2) / term_top;
+}
+
+/* Inverse: set scrollback from a desired thumb offset (drag/jump). */
+static void sb_set_thumb_top(int top)
+{
+    int travel = sb_travel();
+
+    if (top < 0)
+        top = 0;
+    if (top > travel)
+        top = travel;
+    if (travel <= 0 || term_top <= 0) {
+        term_scrollback = 0;
+        return;
+    }
+    term_scrollback = term_top - (term_top * top + travel / 2) / travel;
+    if (term_scrollback < 0)
+        term_scrollback = 0;
+    if (term_scrollback > term_top)
+        term_scrollback = term_top;
+}
+
+static void sb_draw(void)
+{
+    int th, ty;
+
+    if (term_top <= 0)
+        return;               /* no history yet: no bar at all */
+    term_rect(SB_X, SB_Y, SB_W, SB_H, TCOL_SB_TRACK);
+    th = sb_thumb_h();
+    ty = SB_Y + sb_thumb_top();
+    term_rect(SB_X + 1, ty, SB_W - 2, th, TCOL_SB_THUMB);
+    /* Bright cap while held: the only feedback that the drag took. */
+    term_rect(SB_X + 1, ty, SB_W - 2, 1,
+              sb_drag ? TCOL_SB_EDGE : TCOL_SB_THUMB);
+} 
+
+/* ── Pointer cell ──
+ * Mirrors struct ga_mouse_ev in guiapp.h (and sprach_ga_mouse in
+ * sprach.c): same 16 bytes, one shared cell at a fixed address, seq
+ * bumped per delivered event.  The terminal cannot include guiapp.h —
+ * that header drags in the whole app scaffolding (surface claim loop,
+ * clipped draw stack, font table) which this file already has its own
+ * version of — so the struct is restated here.  Keep the layout in
+ * step with guiapp.h if it ever changes. */
+#define TERM_PTR_ADDR 0x006F0000u
+
+struct term_ptr_ev {
+    volatile uint32_t seq;
+    volatile int32_t  x, y;
+    volatile uint32_t buttons;
+};
+
+static int term_mouse(int32_t *x, int32_t *y, uint32_t *buttons)
+{
+    static uint32_t seen;
+    volatile struct term_ptr_ev *m =
+        (volatile struct term_ptr_ev *)TERM_PTR_ADDR;
+
+    if (m->seq == seen)
+        return 0;
+    seen = m->seq;
+    *x = m->x;
+    *y = m->y;
+    *buttons = m->buttons;
+    return 1;
+}
+
+/* Returns 1 when the viewport or the thumb moved and a repaint is due. */
+static int term_poll_pointer(void)
+{
+    int32_t mx, my;
+    uint32_t btns;
+    int was = term_scrollback;
+    int was_drag = sb_drag;
+
+    if (!term_mouse(&mx, &my, &btns))
+        return 0;
+
+    if (btns & 1u) {
+        if (!sb_drag) {
+            if (term_top <= 0)
+                return 0;
+            if (mx < SB_X || mx >= SB_X + SB_W ||
+                my < SB_Y || my >= SB_Y + SB_H)
+                return 0;
+            {
+                int th = sb_thumb_h();
+                int top = sb_thumb_top();
+                /* Grabbed the thumb, or clicked the track?  A track
+                 * click centres the thumb on the pointer and keeps
+                 * dragging, so one gesture works either way. */
+                if (my >= SB_Y + top && my < SB_Y + top + th)
+                    sb_grab = my - (SB_Y + top);
+                else
+                    sb_grab = th / 2;
+            }
+            sb_drag = 1;
+        }
+        sb_set_thumb_top(my - SB_Y - sb_grab);
+    } else {
+        sb_drag = 0;
+    }
+
+    if (term_scrollback != was || sb_drag != was_drag)
+        return 1;
+    return 0;
 }
 
 /* Defined further down (debug evidence section) but needed by
@@ -826,28 +989,35 @@ static void term_render(void)
         }
     }
 
-    /* Scrollback indicator */
+    /* Scrollback badge.  Two defects lived here: the glyphs were placed
+     * right-to-left (`TERM_W - 8 - i * FONT_W` with ind[i]), so "-77 up"
+     * actually rendered as "pu 77-"; and it sat on the first text row at
+     * TERM_TITLE_H + 4, where it collided with the text and — once the
+     * scrollbar existed — with the bar itself.  It now lives in the
+     * title bar, right-aligned against the scrollbar gutter. */
     if (term_scrollback > 0) {
         char ind[16];
-        int n = 0;
-        ind[n++] = '-';
-        int v = term_scrollback;
         char tmp[8];
-        int t = 0;
-        do { tmp[t++] = '0' + v % 10; v /= 10; } while (v);
-        while (t) ind[n++] = tmp[--t];
+        int n = 0, t = 0, tx;
+        int v = term_scrollback;
+
+        ind[n++] = '-';
+        do { tmp[t++] = (char)('0' + v % 10); v /= 10; } while (v);
+        while (t)
+            ind[n++] = tmp[--t];
         ind[n++] = ' ';
         ind[n++] = 'u';
         ind[n++] = 'p';
-        ind[n] = '\0';
-        /* Draw at the WINDOW's right edge (TERM_W), not the buffer's
-         * (TERM_BUF_W = 800 for the maximize geometry): at the normal
-         * 680-px window width x=792 is off-screen and the indicator
-         * was invisible outside maximize mode. */
-        for (int i = 0; ind[i]; i++)
-            term_glyph(TERM_W - 8 - i * FONT_W, TERM_TITLE_H + 4,
-                       ind[i], TCOL_PROMPT);
+
+        tx = SB_X - 6 - n * FONT_W;
+        if (tx < 8)
+            tx = 8;
+        for (int i = 0; i < n; i++)
+            term_glyph(tx + i * FONT_W, 1, ind[i], TCOL_PROMPT);
     }
+
+    /* Scrollbar (last, so it is never overpainted by a text row's bg) */
+    sb_draw();
 
     /* Cursor block, drawn only when the viewport is at the live bottom.
      * Clamp: term_col can legitimately equal TERM_COLS in the
@@ -1006,14 +1176,27 @@ void _start(void)
             }
             if (term_poll_output() > 0)
                 need_render = 1;
+            /* Pointer: the scrollbar is the only mouse target this
+             * window has (Sprach owns the chrome), so any movement
+             * that changes scrollback or drag state repaints. */
+            if (term_poll_pointer()) {
+                dmg_all_rows();      /* bar sits beside the text rows */
+                need_render = 1;
+            }
             if (need_render) {
                 term_render();
                 /* Row-granular damage: only the text rows that actually
                  * changed since the last render are re-composited (one
                  * 16-px row per keystroke instead of the whole window).
                  * Falls back to the full window when the damage tracker
-                 * is empty (first frame) or the viewport scrolled. */
-                if (dmg_lo >= 0 && term_scrollback == 0) {
+                 * is empty (first frame), the viewport scrolled, or the
+                 * scroll position changed at all — the "-N up" badge
+                 * lives in the title bar, which is OUTSIDE this band, so
+                 * row damage would leave it behind after scrolling back
+                 * to the live bottom. */
+                int sb_changed = (term_scrollback != last_scrollback);
+                last_scrollback = term_scrollback;
+                if (dmg_lo >= 0 && term_scrollback == 0 && !sb_changed) {
                     shm->surfaces[my_slot].dmg_x =
                         shm->surfaces[my_slot].x;
                     shm->surfaces[my_slot].dmg_y =

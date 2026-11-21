@@ -5493,6 +5493,36 @@ void sprach_handle_mouse(struct sprach_ctx *ctx)
             }
             ga_lb = lb;
         }
+
+        /* Same cell, second recipient: the terminal.  It is not a
+         * guiapp client (Sprach owns its chrome and posts keystrokes
+         * through its own mailbox), but it owns a scrollbar in the
+         * right margin and Sprach owns the pointer — without this the
+         * bar would be decoration.  Gated on `active < 0`, which is
+         * how the rest of this file spells "the terminal has focus"
+         * (see the wheel handling above): posting while a client
+         * window is focused would scroll a terminal nobody touched. */
+        if (ctx->active < 0 && ctx->term_slot >= 0) {
+            static uint32_t term_lb;
+            uint32_t lb = (ev.buttons & 1) ? 1u : 0u;
+            struct copland_surface *ts =
+                &ctx->shm->surfaces[ctx->term_slot];
+
+            if (ts->in_use) {
+                int tlx, tly;
+                m4k_get_mouse_pos(&ctx->mouse_x, &ctx->mouse_y);
+                tlx = ctx->mouse_x - (int)ts->x;
+                tly = ctx->mouse_y - (int)ts->y;
+                if (tlx >= 0 && tlx < (int)ts->w &&
+                    tly >= 0 && tly < (int)ts->h) {
+                    if (lb != term_lb || (lb && (ev.dx || ev.dy)))
+                        sprach_ga_mouse_post(tlx, tly, lb);
+                } else if (term_lb && !lb) {
+                    sprach_ga_mouse_post(tlx, tly, 0);
+                }
+            }
+            term_lb = lb;
+        }
     }
 
     /* Keep the cached absolute position fresh for painting/hover even
