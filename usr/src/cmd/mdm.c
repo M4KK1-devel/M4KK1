@@ -246,7 +246,16 @@ static void handle_keyboard(void) {
                 draw_login_form();
             }
         } else if (ch >= 0x20 && ch < 0x7F) {
-            /* Printable character: add to current field */
+            /* Printable character: add to current field.
+             *
+             * But NOT when a modifier chord produced it: the keyboard
+             * driver stopped rewriting Ctrl+<letter> into control codes
+             * (it used to drop them entirely, which broke every Ctrl
+             * shortcut in the desktop), so Ctrl+C now arrives as 'c'
+             * with MOD_CTRL set.  A login field must ignore those
+             * instead of quietly inserting the letter. */
+            if (ev.modifiers & (0x02u | 0x04u))
+                return;
             login_failed = 0;
             char *field = (current_field == FIELD_USERNAME) ? username : password;
             int len = musr_strlen(field);
