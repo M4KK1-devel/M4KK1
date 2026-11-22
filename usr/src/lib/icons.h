@@ -30,6 +30,15 @@ extern uint32_t icon_disk[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_media[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_sysmon[ICON_SIZE * ICON_SIZE];
 
+/* App-identity icons: the procedural replacements for the old PNG
+ * assets of the same programs, so dock / launchpad / desktop / file
+ * manager all show one art set. */
+extern uint32_t icon_clock[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_info[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_list[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_editor[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_net[ICON_SIZE * ICON_SIZE];
+
 void icons_init(void);
 
 #endif /* ICONS_H */

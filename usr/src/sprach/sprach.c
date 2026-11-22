@@ -528,102 +528,6 @@ static void sp_brand_mark(uint32_t *buf, int bw, int bh, int x, int y,
     sp_draw_char(buf, bw, bh, x + 4, y + 3, '4', UA_LABEL_ON_BLUE);
 }
 
-/* ── Dock icons (32x32, pixel-drawn) ── */
-
-/* Blit a real 32x32 RGBA bitmap (from icons_data.c) with transparency;
- * falls back to nothing when the named asset is missing.  The lookup
- * result is cached per name (taskbar repaints hit the same handful of
- * names every second — the old per-call linear scan walked the whole
- * table for every icon on every repaint). */
-static uint32_t *sp_icon_lookup(const char *name)
-{
-    /* tiny 8-entry direct-mapped cache: key = name pointer identity +
-     * strcmp fallback (callers pass static literals, so pointer hits
-     * are the common case and strcmp only validates first miss). */
-    static const char *nk[8];
-    static uint32_t *nv[8];
-    static uint8_t init;
-    if (!init) {
-        for (int i = 0; i < 8; i++)
-            nv[i] = (uint32_t *)0;
-        init = 1;
-    }
-    uint8_t h = (uint8_t)(((uintptr_t)name >> 4) & 7);
-    if (nk[h] == name && name)
-        return nv[h];
-    uint32_t *ic = icons_data_find(name);
-    nk[h] = name;
-    nv[h] = ic;
-    return ic;
-}
-
-static void sp_icon_blit32(uint32_t *buf, int bw, int bh, int x, int y,
-                           const char *name)
-{
-    uint32_t *ic = sp_icon_lookup(name);
-    if (!ic)
-        return;
-#ifdef USE_ZIG_DRAW
-    zsp_icon_blit(buf, bw, bh, x, y, ic);
-#else
-    for (int yy = 0; yy < 32; yy++)
-        for (int xx = 0; xx < 32; xx++) {
-            uint32_t px = ic[yy * 32 + xx];
-            if (!(px >> 24))
-                continue;
-            if (x + xx < 0 || x + xx >= bw || y + yy < 0 || y + yy >= bh)
-                continue;
-            buf[(y + yy) * bw + x + xx] = px;
-        }
-#endif
-}
-
-/* Terminal icon: dark screen with a ">_" prompt, Mac-ish rounded top. */
-static void sp_icon_terminal(uint32_t *buf, int bw, int bh, int x, int y,
-                             uint32_t body_col)
-{
-    int s = DOCK_ICON_SIZE;
-    /* Frame */
-    sp_rect(buf, bw, bh, x, y, s, s, 0x00202020);
-    sp_rect(buf, bw, bh, x + 1, y + 1, s - 2, s - 2, body_col);
-    /* Screen inset */
-    sp_rect(buf, bw, bh, x + 4, y + 8, s - 8, s - 14, 0x00080818);
-    /* Prompt glyph "> " + "_" */
-    sp_draw_char(buf, bw, bh, x + 6, y + 12, '>', 0x0030E070);
-    sp_draw_char(buf, bw, bh, x + 14, y + 12, '_', 0x00E0E0E0);
-    /* Title-bar dots row */
-    sp_rect(buf, bw, bh, x + 4, y + 3, 4, 3, 0x00E05050);
-    sp_rect(buf, bw, bh, x + 10, y + 3, 4, 3, 0x00E0C040);
-    sp_rect(buf, bw, bh, x + 16, y + 3, 4, 3, 0x0040C040);
-}
-
-/* Generic app-window icon: colored title bar over a doc body. */
-static void sp_icon_window(uint32_t *buf, int bw, int bh, int x, int y,
-                           uint32_t title_col)
-{
-    int s = DOCK_ICON_SIZE;
-    sp_rect(buf, bw, bh, x, y, s, s, 0x00202020);
-    sp_rect(buf, bw, bh, x + 1, y + 1, s - 2, s - 2, 0x00E8E8E8);
-    sp_rect(buf, bw, bh, x + 3, y + 3, s - 6, 8, title_col);
-    /* fake text lines */
-    for (int l = 0; l < 3; l++)
-        sp_rect(buf, bw, bh, x + 5, y + 16 + l * 4,
-                s - 10 - l * 4, 2, 0x00808080);
-}
-
-/* Clock icon for the menubar popup: simple analog face. */
-static void sp_icon_clock(uint32_t *buf, int bw, int bh, int x, int y,
-                          uint32_t face_col)
-{
-    int s = DOCK_ICON_SIZE;
-    sp_rect(buf, bw, bh, x, y, s, s, 0x00202020);
-    sp_rect(buf, bw, bh, x + 1, y + 1, s - 2, s - 2, face_col);
-    /* hands at 10:09-ish */
-    sp_rect(buf, bw, bh, x + 15, y + 8, 2, 9, 0x00101010);
-    sp_rect(buf, bw, bh, x + 17, y + 15, 8, 2, 0x00101010);
-    sp_rect(buf, bw, bh, x + 14, y + 14, 4, 4, 0x00101010);
-}
-
 /* ── Wait helper: poll keyboard until Copland creates a surface ── */
 
 /* System tray glyphs: 16x16 hand-drawn shapes for the menubar.
@@ -1231,96 +1135,113 @@ static int sprach_app_running(struct sprach_ctx *ctx, int cat)
     return 0;
 }
 
-/* ── Pixel app icons (fallback when no PNG asset matches) ──
- * One meaning per icon is the rule the U4 guidelines set: folder =
- * files, page = document, gear = settings, bars = monitor, grid =
- * calculator, lines = list. */
+/* ── App icons: blitted from the procedural squircle set (icons.c) ──
+ * One art source for dock, launchpad, desktop and the file manager.
+ * The old per-kind pixel painters (and the PNG asset set behind
+ * icons_data) predated the design language: square plates, hard 90s
+ * palettes, glyphs that did not match the windows they launch. */
 
-static void sp_icon_folder(uint32_t *buf, int bw, int bh, int x, int y)
+/* Raw 32x32 ARGB blit with clipping; alpha-0 pixels are transparent. */
+static void sp_blit_bitmap(uint32_t *buf, int bw, int bh, int x, int y,
+                           const uint32_t *ic)
 {
-    uint32_t body = 0x00E8C370, edge = 0x00946A20;
-
-    sp_rect(buf, bw, bh, x + 1, y + 6, DOCK_ICON_SIZE - 2, 1, edge);
-    sp_rect(buf, bw, bh, x + 1, y + 6, 1, DOCK_ICON_SIZE - 8, edge);
-    sp_rect(buf, bw, bh, x + 2, y + 7, DOCK_ICON_SIZE - 4,
-            DOCK_ICON_SIZE - 10, body);
-    sp_rect(buf, bw, bh, x + 1, y + 3, 12, 5, edge);
-    sp_rect(buf, bw, bh, x + 2, y + 4, 10, 3, body);
+    if (!ic)
+        return;
+#ifdef USE_ZIG_DRAW
+    zsp_icon_blit(buf, bw, bh, x, y, ic);
+#else
+    for (int yy = 0; yy < 32; yy++)
+        for (int xx = 0; xx < 32; xx++) {
+            uint32_t px = ic[yy * 32 + xx];
+            if (!(px >> 24))
+                continue;
+            if (x + xx < 0 || x + xx >= bw || y + yy < 0 || y + yy >= bh)
+                continue;
+            buf[(y + yy) * bw + x + xx] = px;
+        }
+#endif
 }
 
-static void sp_icon_doc(uint32_t *buf, int bw, int bh, int x, int y)
+/* Exact name match over tiny lowercase literals; asset names are
+ * path basenames from the static catalog, so short strings only. */
+static int sp_name_is(const char *a, const char *b)
 {
-    sp_rect(buf, bw, bh, x + 6, y + 2, 20, 28, 0x00FFFFFF);
-    sp_rect(buf, bw, bh, x + 6, y + 2, 20, 1, 0x00808890);
-    sp_rect(buf, bw, bh, x + 25, y + 2, 1, 28, 0x00808890);
-    sp_rect(buf, bw, bh, x + 6, y + 29, 20, 1, 0x00808890);
-    sp_rect(buf, bw, bh, x + 6, y + 2, 1, 28, 0x00808890);
-    for (int i = 0; i < 5; i++)
-        sp_rect(buf, bw, bh, x + 10, y + 8 + i * 4, 12, 1, 0x009AA2AC);
+    int i;
+    for (i = 0; a[i] && b[i]; i++)
+        if (a[i] != b[i])
+            return 0;
+    return a[i] == b[i];
 }
 
-static void sp_icon_gear(uint32_t *buf, int bw, int bh, int x, int y)
+/* Basename override: the dock catalog and the launchpad /bin scan
+ * name the same programs, so a program gets one face everywhere.
+ * NULL when the name is not in the table. */
+static uint32_t *sp_icon_for_name(const char *asset)
 {
-    uint32_t c = 0x00586068;
-
-    sp_rect(buf, bw, bh, x + 13, y + 3, 6, 26, c);
-    sp_rect(buf, bw, bh, x + 3, y + 13, 26, 6, c);
-    sp_rect(buf, bw, bh, x + 8, y + 8, 16, 16, c);
+    if (!asset || !asset[0])
+        return (uint32_t *)0;
+    if (sp_name_is(asset, "altr"))
+        return icon_editor;
+    if (sp_name_is(asset, "clock"))
+        return icon_clock;
+    if (sp_name_is(asset, "info"))
+        return icon_info;
+    if (sp_name_is(asset, "logview"))
+        return icon_list;
+    if (sp_name_is(asset, "backup") || sp_name_is(asset, "automission") ||
+        sp_name_is(asset, "uikit_demo"))
+        return icon_file;
+    if (sp_name_is(asset, "terminal") || sp_name_is(asset, "m4sh") ||
+        sp_name_is(asset, "m4shg"))
+        return icon_terminal;
+    if (sp_name_is(asset, "fm"))
+        return icon_folder;
+    if (sp_name_is(asset, "pref"))
+        return icon_gear;
+    if (sp_name_is(asset, "sysmon"))
+        return icon_sysmon;
+    if (sp_name_is(asset, "calcg"))
+        return icon_calc;
+    if (sp_name_is(asset, "cal"))
+        return icon_cal;
+    if (sp_name_is(asset, "disk"))
+        return icon_disk;
+    if (sp_name_is(asset, "mpl4yer"))
+        return icon_media;
+    if (sp_name_is(asset, "pcc") || sp_name_is(asset, "m4as") ||
+        sp_name_is(asset, "m4ld"))
+        return icon_code;
+    return (uint32_t *)0;
 }
 
-static void sp_icon_bars(uint32_t *buf, int bw, int bh, int x, int y)
+/* Resolve one app icon: basename override first (so "altr" gets the
+ * editor plate and "clock" the clock face even when the generic
+ * kind is DOC), then the kind table, then the generic window.  NOTE:
+ * kind is an SP_ICON_* value; LP_ICON_* has different numbering and
+ * must be translated before it reaches this switch. */
+static uint32_t *sp_icon_for(const char *asset, int kind)
 {
-    sp_rect(buf, bw, bh, x + 5, y + 18, 4, 10, 0x0030A060);
-    sp_rect(buf, bw, bh, x + 12, y + 12, 4, 16, 0x0030A060);
-    sp_rect(buf, bw, bh, x + 19, y + 6, 4, 22, 0x0030A060);
-    sp_rect(buf, bw, bh, x + 4, y + 29, 24, 1, 0x00586068);
-}
-
-static void sp_icon_calc(uint32_t *buf, int bw, int bh, int x, int y)
-{
-    sp_rect(buf, bw, bh, x + 5, y + 3, 22, 26, 0x00384048);
-    sp_rect(buf, bw, bh, x + 7, y + 5, 18, 6, 0x00B8C4A0);
-    for (int r = 0; r < 3; r++)
-        for (int cix = 0; cix < 3; cix++)
-            sp_rect(buf, bw, bh, x + 7 + cix * 6, y + 13 + r * 5,
-                    5, 4, 0x00C8D0D8);
-}
-
-static void sp_icon_list(uint32_t *buf, int bw, int bh, int x, int y)
-{
-    for (int i = 0; i < 4; i++) {
-        sp_rect(buf, bw, bh, x + 6, y + 7 + i * 6, 3, 3, 0x00347BC2);
-        sp_rect(buf, bw, bh, x + 11, y + 8 + i * 6, 15, 1, 0x00586068);
+    uint32_t *named = sp_icon_for_name(asset);
+    if (named)
+        return named;
+    switch (kind) {
+    case SP_ICON_TERM:   return icon_terminal;
+    case SP_ICON_FOLDER: return icon_folder;
+    case SP_ICON_DOC:    return icon_file;
+    case SP_ICON_GEAR:   return icon_gear;
+    case SP_ICON_CHART:  return icon_sysmon;
+    case SP_ICON_CALC:   return icon_calc;
+    case SP_ICON_CLOCK:  return icon_clock;
+    case SP_ICON_LIST:   return icon_list;
+    case SP_ICON_INFO:   return icon_info;
+    default:             return icon_window;
     }
-}
-
-static void sp_icon_info(uint32_t *buf, int bw, int bh, int x, int y)
-{
-    sp_rect(buf, bw, bh, x + 12, y + 4, 8, 8, 0x00347BC2);
-    sp_rect(buf, bw, bh, x + 11, y + 5, 2, 2, 0x00FFFFFF);
-    sp_rect(buf, bw, bh, x + 14, y + 14, 4, 14, 0x00347BC2);
-    sp_rect(buf, bw, bh, x + 11, y + 27, 10, 2, 0x00347BC2);
 }
 
 static void sp_icon_kind(uint32_t *buf, int bw, int bh, int x, int y,
                          int kind, const char *asset)
 {
-    if (asset && icons_data_find(asset)) {
-        sp_icon_blit32(buf, bw, bh, x, y, asset);
-        return;
-    }
-    switch (kind) {
-    case SP_ICON_TERM:   sp_icon_terminal(buf, bw, bh, x, y, 0x00306030); return;
-    case SP_ICON_FOLDER: sp_icon_folder(buf, bw, bh, x, y); return;
-    case SP_ICON_DOC:    sp_icon_doc(buf, bw, bh, x, y); return;
-    case SP_ICON_GEAR:   sp_icon_gear(buf, bw, bh, x, y); return;
-    case SP_ICON_CHART:  sp_icon_bars(buf, bw, bh, x, y); return;
-    case SP_ICON_CALC:   sp_icon_calc(buf, bw, bh, x, y); return;
-    case SP_ICON_CLOCK:  sp_icon_clock(buf, bw, bh, x, y, 0x00406080); return;
-    case SP_ICON_LIST:   sp_icon_list(buf, bw, bh, x, y); return;
-    case SP_ICON_INFO:   sp_icon_info(buf, bw, bh, x, y); return;
-    default:             sp_icon_window(buf, bw, bh, x, y, 0x00506070); return;
-    }
+    sp_blit_bitmap(buf, bw, bh, x, y, sp_icon_for(asset, kind));
 }
 
 /* ── Dock geometry ──
@@ -1427,20 +1348,8 @@ void sprach_draw_taskbar(struct sprach_ctx *ctx)
         int focused = 0;
 
         if (e[i].kind == DOCK_LP) {
-            if (icons_data_find("launchpad")) {
-                sp_icon_blit32(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                               "launchpad");
-            } else {
-                sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
-                        DOCK_ICON_SIZE, DOCK_ICON_SIZE, 0x00506070);
-                sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H, bx + 1, iy + 1,
-                        DOCK_ICON_SIZE - 2, DOCK_ICON_SIZE - 2, 0x0080A0B0);
-                for (int gy = 0; gy < 3; gy++)
-                    for (int gx = 0; gx < 3; gx++)
-                        sp_rect(taskbar_buf, SCREEN_W, TASKBAR_H,
-                                bx + 6 + gx * 8, iy + 6 + gy * 8, 5, 5,
-                                ctx->lp_open ? 0x00FFFFFF : 0x00203040);
-            }
+            sp_blit_bitmap(taskbar_buf, SCREEN_W, TASKBAR_H, bx, iy,
+                           icon_launchpad);
         } else if (e[i].kind == DOCK_PIN) {
             int cat = e[i].cat;
             running = sprach_app_running(ctx, cat);
@@ -3366,20 +3275,22 @@ static const char *lp_hidden_apps[] = {
 
 static uint32_t *lp_icon_for(struct lp_app *a)
 {
-    /* Named PNG assets first: app basename matches an icons_data
-     * entry (e.g. "clock", "altr", "logview"). */
-    uint32_t *pic = icons_data_find(a->name);
+    /* One art source: the procedural squircle set, resolved the same
+     * way the dock resolves its icons.  The old PNG asset lookup is
+     * gone -- those bitmaps predated the design language, so the
+     * launchpad showed 90s art under a modern shell. */
+    uint32_t *pic = sp_icon_for_name(a->name);
     if (pic)
-        return (uint32_t *)pic;
-    /* Network tools get the net icon set. */
+        return pic;
+    /* Network tools get the globe. */
     if (a->name[0] == 'p' && a->name[1] == 'i' && a->name[2] == 'n'
         && a->name[3] == 'g')
-        return (uint32_t *)icons_data_find("net_056");
+        return icon_net;
     if (a->name[0] == 'w' && a->name[1] == 'g' && a->name[2] == 'e'
         && a->name[3] == 't')
-        return (uint32_t *)icons_data_find("net_057");
+        return icon_net;
     if (a->name[0] == 'i' && a->name[1] == 'f')
-        return (uint32_t *)icons_data_find("net_058");
+        return icon_net;
     switch (a->icon) {
     case LP_ICON_TERMINAL: return icon_terminal;
     case LP_ICON_GEAR:     return icon_gear;
@@ -3780,6 +3691,13 @@ static void sprach_launchpad_activate(struct sprach_ctx *ctx)
 static uint32_t desk_buf[SCREEN_W * WORK_AREA_H];
 static int desk_slot = -1;
 static int desk_count = 0;
+/* Selected desktop icon, -1 = none.  The old shell selected whatever
+ * the pointer hovered, so the blue plate followed the mouse and every
+ * click launched immediately: selection and activation were the same
+ * gesture, which made the highlight meaningless.  Selection is now a
+ * click; activation is a double-click (or a click on the icon that is
+ * already selected). */
+static int desk_sel = -1;
 /* Reuse the launchpad app table: desk icons are simply the first
  * DESK_ICON_MAX launchable apps. */
 
@@ -3803,9 +3721,7 @@ static void sprach_desktop_paint(struct sprach_ctx *ctx)
         int cy = DESK_GRID_Y - MENUBAR_H + (a / DESK_ICON_COLS) * DESK_CELL_H;
         if (cy + DESK_CELL_H > WORK_AREA_H)
             break;
-        int sel = (ctx->mouse_x >= cx && ctx->mouse_x < cx + DESK_CELL_W &&
-                   ctx->mouse_y >= cy + MENUBAR_H &&
-                   ctx->mouse_y < cy + MENUBAR_H + DESK_CELL_H);
+        int sel = (a == desk_sel);
         if (sel)
             ua_fill_round_a(desk_buf, SCREEN_W, WORK_AREA_H, cx + 4, cy + 4,
                             DESK_CELL_W - 8, DESK_CELL_H - 8, UA_R_CARD,
@@ -4851,6 +4767,7 @@ static void sprach_draw_rmenu(struct sprach_ctx *ctx)
  * Returns 1 if the key was consumed.  Arrows never arrive
  * (scancodes without ASCII are dropped by the keymap). */
 static int sprach_desktop_click(struct sprach_ctx *ctx);
+static void sprach_desktop_launch(struct sprach_ctx *ctx, int a);
 static int sprach_rmenu_activate(struct sprach_ctx *ctx);
 
 static int sprach_rmenu_key_nav(struct sprach_ctx *ctx, char ch)
@@ -5166,19 +5083,14 @@ static int sprach_rmenu_activate(struct sprach_ctx *ctx)
              * only 76px, so a click near the item's right edge (and
              * every keyboard activation) would otherwise miss the
              * icon hit-test. */
-            int omx = ctx->mouse_x, omy = ctx->mouse_y;
             if (icon >= 0 && icon < desk_count) {
-                ctx->mouse_x = DESK_GRID_X
-                    + (icon % DESK_ICON_COLS) * DESK_CELL_W
-                    + DESK_CELL_W / 2;
-                ctx->mouse_y = DESK_GRID_Y
-                    + (icon / DESK_ICON_COLS) * DESK_CELL_H
-                    + DESK_CELL_H / 2;
-            }
-            if (sprach_desktop_click(ctx))
+                /* Launch directly: sprach_desktop_click would only
+                 * SELECT the icon now that selection and activation
+                 * are separate gestures. */
+                sprach_desktop_launch(ctx, icon);
+                sprach_desktop_paint(ctx);
                 ser_puts("[SPRACH] rmenu: open\n");
-            ctx->mouse_x = omx;
-            ctx->mouse_y = omy;
+            }
         } else {
             ser_puts("[SPRACH] rmenu: properties -> ");
             if (icon >= 0 && icon < desk_count)
@@ -5214,7 +5126,39 @@ static int sprach_rmenu_activate(struct sprach_ctx *ctx)
     return 1;
 }
 
-/* Launch the app under a desktop-icon click (work-area coords). */
+/* Launch desktop icon a directly.  Shared by the double-click path,
+ * the click-on-selected path and the right-click menu's "Open". */
+static void sprach_desktop_launch(struct sprach_ctx *ctx, int a)
+{
+    ser_puts("[SPRACH] desktop icon: launching ");
+    ser_puts(lp_apps[a].path);
+    ser_puts("\n");
+    if (lp_apps[a].path[5] == 't' && lp_apps[a].path[6] == 'e' &&
+        lp_apps[a].path[7] == 'r' && lp_apps[a].path[8] == 'm' &&
+        lp_apps[a].path[9] == '\0') {
+        sprach_spawn_terminal(ctx);
+    } else if (lp_apps[a].path[5] == 'm' && lp_apps[a].path[6] == '4' &&
+               lp_apps[a].path[7] == 's' && lp_apps[a].path[8] == 'h' &&
+               lp_apps[a].path[9] == '\0') {
+        int pid = musr_sc_fork();
+        if (pid == 0) {
+            m4k_spawn("/bin/m4shg", 0);
+            m4k_exit(1);
+        }
+    } else {
+        int pid = musr_sc_fork();
+        if (pid == 0) {
+            m4k_spawn(lp_apps[a].path, 0);
+            m4k_exit(1);
+        }
+    }
+    desk_sel = -1;
+}
+
+/* Click in the work area: select the icon under the pointer, launch
+ * it on a double-click or when it was already selected, deselect when
+ * the click lands on open wallpaper.  Returns 1 if a click hit an
+ * icon (wallpaper clicks keep their deselect side effect). */
 static int sprach_desktop_click(struct sprach_ctx *ctx)
 {
     if (desk_slot < 0)
@@ -5224,30 +5168,35 @@ static int sprach_desktop_click(struct sprach_ctx *ctx)
         int cy = DESK_GRID_Y + (a / DESK_ICON_COLS) * DESK_CELL_H;
         if (ctx->mouse_x >= cx && ctx->mouse_x < cx + DESK_CELL_W &&
             ctx->mouse_y >= cy && ctx->mouse_y < cy + DESK_CELL_H) {
-            ser_puts("[SPRACH] desktop icon: launching ");
-            ser_puts(lp_apps[a].path);
-            ser_puts("\n");
-            if (lp_apps[a].path[5] == 't' && lp_apps[a].path[6] == 'e' &&
-                lp_apps[a].path[7] == 'r' && lp_apps[a].path[8] == 'm' &&
-                lp_apps[a].path[9] == '\0') {
-                sprach_spawn_terminal(ctx);
-            } else if (lp_apps[a].path[5] == 'm' && lp_apps[a].path[6] == '4' &&
-                       lp_apps[a].path[7] == 's' && lp_apps[a].path[8] == 'h' &&
-                       lp_apps[a].path[9] == '\0') {
-                int pid = musr_sc_fork();
-                if (pid == 0) {
-                    m4k_spawn("/bin/m4shg", 0);
-                    m4k_exit(1);
-                }
-            } else {
-                int pid = musr_sc_fork();
-                if (pid == 0) {
-                    m4k_spawn(lp_apps[a].path, 0);
-                    m4k_exit(1);
-                }
+            /* Double-click = two presses within 25 ticks (~0.5 s) on
+             * the same icon, same detection as the FM window. */
+            static uint32_t last_tick;
+            static int last_a = -1, last_x = -99, last_y = -99;
+            int dbl = (ctx->tick - last_tick <= 25) && a == last_a &&
+                      ctx->mouse_x > last_x - 6 &&
+                      ctx->mouse_x < last_x + 6 &&
+                      ctx->mouse_y > last_y - 6 &&
+                      ctx->mouse_y < last_y + 6;
+            last_tick = ctx->tick;
+            last_a = a;
+            last_x = ctx->mouse_x;
+            last_y = ctx->mouse_y;
+            if (!dbl && a != desk_sel) {
+                desk_sel = a;
+                ser_puts("[SPRACH] desktop icon: selected ");
+                ser_puts(lp_apps[a].name);
+                ser_puts("\n");
+                sprach_desktop_paint(ctx);
+                return 1;
             }
+            sprach_desktop_launch(ctx, a);
+            sprach_desktop_paint(ctx);   /* clear the selection ring */
             return 1;
         }
+    }
+    if (desk_sel >= 0) {
+        desk_sel = -1;
+        sprach_desktop_paint(ctx);
     }
     return 0;
 }
