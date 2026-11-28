@@ -7949,6 +7949,8 @@ void _start(void)
      * surface — windows opened later always composite above it. */
     if (sprach_desktop_create(&ctx) != 0)
         ser_puts("[SPRACH] warning: desktop icon layer creation failed\n");
+    else
+        ser_puts("[SPRACH] desktop icon layer ready\n");
     if (sprach_create_clock_popup(&ctx) != 0)
         ser_puts("[SPRACH] warning: clock popup creation failed\n");
     if (sprach_create_app_menu(&ctx) != 0)

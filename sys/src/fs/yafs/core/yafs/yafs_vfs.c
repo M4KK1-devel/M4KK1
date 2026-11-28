@@ -41,23 +41,13 @@ strrchr_y(const char *pS, int c)
     return p;
 }
 
-static const char *
-strchr_y(const char *pS, int c)
-{
-    while (*pS) {
-        if (*pS == (char)c)
-            return pS;
-        pS++;
-    }
-    return NULL;
-}
-
 struct readdir_ctx {
     uint64_t           root_tree;
     uint64_t           dir_inode;
     struct mkrn_vfs_dirent *buf;
     uint32_t           max;
     uint32_t           written;
+    uint32_t           skip;      /* entries already delivered */
 };
 
 static int
@@ -78,6 +68,15 @@ readdir_cb(uint64_t u64Key, yafs_entry_t value,
 
     if (u64Parent != pR->dir_inode)
         return 0;
+
+    /* Cursor: getdents is stateful per file descriptor.  Without this
+     * every call restarted the walk, so a caller could only ever see
+     * the first bufferful of a directory and a loop over getdents
+     * never terminated. */
+    if (pR->skip > 0) {
+        pR->skip--;
+        return 0;
+    }
 
     uint64_t u64ChildInode = value;
 
@@ -159,7 +158,8 @@ int
 mkrn_yafs_readdir(uint64_t u64RootTree,
                   uint64_t u64DirInode,
                   struct mkrn_vfs_dirent *pBuf,
-                  uint32_t u32MaxEntries)
+                  uint32_t u32MaxEntries,
+                  uint32_t *pOffset)
 {
     if (u64RootTree == 0 || !pBuf)
         return -1;
@@ -170,6 +170,7 @@ mkrn_yafs_readdir(uint64_t u64RootTree,
     ctx.buf = pBuf;
     ctx.max = u32MaxEntries;
     ctx.written = 0;
+    ctx.skip = pOffset ? *pOffset : 0;
 
     /* Dir-entry keys are tag|(parent<<16)|hash — every entry
      * of one directory sits in the contiguous half-open range
@@ -188,6 +189,8 @@ mkrn_yafs_readdir(uint64_t u64RootTree,
                            (u64DirInode + 1) << 16),
         readdir_cb, &ctx);
 
+    if (pOffset)
+        *pOffset += ctx.written;
     return (int)ctx.written;
 }
 
@@ -444,58 +447,129 @@ mkrn_yafs_lookup_name(uint64_t u64RootTree,
     return 0;
 }
 
+/* Read an inode block into *pIv.  Shares g_inode_scratch: path
+ * resolution is process-context only and never nested inside a
+ * readdir walk, same non-reentrancy argument as the other users. */
+static int
+inode_value_read(uint64_t u64RootTree, uint64_t u64Inode,
+                 struct yafs_inode_value *pIv)
+{
+    yafs_entry_t lba_val;
+
+    if (u64Inode == 0 || u64RootTree == 0)
+        return -1;
+    if (mkrn_yafs_btree_lookup(
+            u64RootTree,
+            mkrn_yafs_make_key(YAFS_KS_INODE, u64Inode),
+            &lba_val)
+        != 0)
+        return -1;
+    if (mkrn_yafs_dev_read(lba_val, g_inode_scratch) != 0)
+        return -1;
+    mkrn_memcpy(pIv, g_inode_scratch, sizeof(*pIv));
+    return 0;
+}
+
+/* Symlinks in the path.
+ *
+ * The FHS table makes /bin, /home and /root links (that is what the
+ * standard says they are), but nothing resolved them: `lookup_name`
+ * merely returned the link inode and the walk descended into it as
+ * if it were a directory.  Two views of the same tree then
+ * disagreed — provisioning created /bin/m4sh as a child of the *link*
+ * inode, while a listing of /bin showed the empty target /usr/bin.
+ * Resolving links here, the way any POSIX path walk must, makes
+ * creation, lookup and readdir agree on one location.
+ *
+ * Absolute targets are resolved by restarting the walk from the root
+ * with the target substituted in front of the unresolved remainder.
+ * Every link this system creates comes from the FHS table and all of
+ * them are absolute; a relative target is reported as not found
+ * instead of being silently resolved against the wrong parent. */
+#define YAFS_LINK_HOPS 8
+#define YAFS_PATH_MAX  512
+
+/* Path scratch for link expansion.  BSS rather than a 512-byte stack
+ * frame: path resolution runs on every syscall entry and the kernel
+ * stack here is deliberately shallow. */
+static char g_link_path[YAFS_PATH_MAX];
+
 static uint64_t
 lookup_path(uint64_t u64RootTree, const char *pPath)
 {
+    const char *pWalk = pPath;
+    int iHops = 0;
+
     if (!pPath || !*pPath)
         return 1;
-    uint64_t u64Inode = 1;
-    const char *p = pPath;
-    const char *pSlash;
 
-    while ((pSlash = strchr_y(p, '/')) != NULL) {
-        int plen = (int)(pSlash - p);
-        if (plen == 0) {
-            p++;
-            continue;
-        }
-        char comp[256];
-        int j;
-        for (j = 0;
-             j < plen && j < (int)sizeof(comp) - 1;
-             j++)
-            comp[j] = p[j];
-        comp[j] = '\0';
-        if (comp[0] == '.' && comp[1] == '\0') {
-            p = pSlash + 1;
-            continue;
-        }
-        if (comp[0] == '.' && comp[1] == '.'
-            && comp[2] == '\0')
-        {
-            u64Inode =
-                lookup_parent(u64RootTree, u64Inode);
-            if (u64Inode == 0)
+restart:
+    {
+        uint64_t u64Inode = 1;
+        const char *p = pWalk;
+
+        for (;;) {
+            char comp[256];
+            struct yafs_inode_value iv;
+            uint64_t u64Next;
+            int j = 0;
+
+            while (*p == '/')
+                p++;
+            if (!*p)
+                return u64Inode;
+
+            while (*p && *p != '/'
+                   && j < (int)sizeof(comp) - 1)
+                comp[j++] = *p++;
+            comp[j] = '\0';
+
+            if (comp[0] == '.' && comp[1] == '\0')
+                continue;
+            if (comp[0] == '.' && comp[1] == '.'
+                && comp[2] == '\0') {
+                u64Inode =
+                    lookup_parent(u64RootTree, u64Inode);
+                if (u64Inode == 0)
+                    return 0;
+                continue;
+            }
+
+            u64Next = lookup_name(u64RootTree, u64Inode,
+                                  comp);
+            if (u64Next == 0)
                 return 0;
-            p = pSlash + 1;
-            continue;
+            u64Inode = u64Next;
+
+            if (inode_value_read(u64RootTree, u64Inode,
+                                 &iv)
+                != 0
+                || iv.file_type != YAFS_FT_SYMLINK)
+                continue;
+
+            /* Link: splice its target in front of what is left. */
+            if (iv.name[0] != '/' || ++iHops > YAFS_LINK_HOPS)
+                return 0;
+            {
+                int n = 0;
+                while (iv.name[n]
+                       && n < YAFS_PATH_MAX - 2) {
+                    g_link_path[n] = iv.name[n];
+                    n++;
+                }
+                while (*p == '/')
+                    p++;
+                if (*p && n < YAFS_PATH_MAX - 2) {
+                    g_link_path[n++] = '/';
+                    while (*p && n < YAFS_PATH_MAX - 1)
+                        g_link_path[n++] = *p++;
+                }
+                g_link_path[n] = '\0';
+            }
+            pWalk = g_link_path;
+            goto restart;
         }
-        u64Inode =
-            lookup_name(u64RootTree, u64Inode, comp);
-        if (u64Inode == 0)
-            return 0;
-        p = pSlash + 1;
     }
-    if (*p) {
-        if (p[0] == '.' && p[1] == '\0')
-            return u64Inode;
-        if (p[0] == '.' && p[1] == '.'
-            && p[2] == '\0')
-            return lookup_parent(u64RootTree, u64Inode);
-        u64Inode =
-            lookup_name(u64RootTree, u64Inode, p);
-    }
-    return u64Inode;
 }
 
 uint64_t
@@ -746,6 +820,25 @@ mkrn_yafs_read_file_data(struct yafs_mount *pM,
     *pRead = 0;
     if (u32Size == 0)
         return 0;
+
+    /* Clamp the request to the inode's recorded length.
+     *
+     * Data is stored in whole 4 KB extents, so the walk below happily
+     * returns a full block for a short file: a 520-byte passwd.db read
+     * back as 4096 bytes, `wc` counted the zero padding and `head`
+     * printed ~3.5 KB of NULs after the real content.  Every reader
+     * (cat, wc, grep, cp, the ELF loader) saw the padding because the
+     * size the inode carries was never consulted here. */
+    {
+        struct yafs_inode_value iv;
+        if (inode_value_read(root_yafs_tree, u64Inode, &iv)
+            == 0) {
+            if (u64Offset >= iv.size)
+                return 0;
+            if ((uint64_t)u32Size > iv.size - u64Offset)
+                u32Size = (uint32_t)(iv.size - u64Offset);
+        }
+    }
 
     uint8_t *pOut = (uint8_t *)pBuf;
     uint32_t u32Remaining = u32Size;

@@ -210,7 +210,8 @@ struct mkrn_vfs_dirent;
 int mkrn_yafs_readdir(uint64_t u64RootTree,
                       uint64_t u64DirInode,
                       struct mkrn_vfs_dirent *pBuf,
-                      uint32_t u32MaxEntries);
+                      uint32_t u32MaxEntries,
+                      uint32_t *pOffset);
 int mkrn_yafs_create_fhs(uint64_t *pRootLba);
 int mkrn_yafs_lookup_name(uint64_t u64RootTree,
                           uint64_t u64DirInode,

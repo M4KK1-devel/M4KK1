@@ -32,6 +32,14 @@ typedef struct {
     bool     in_use;
     bool     read_closed;
     bool     write_closed;
+    /* Open descriptors per end.  dup2() copies an fd entry, so one end
+     * can be reachable from several descriptors; without a count the
+     * first close() marked the end closed while the survivor still
+     * pointed at the same buffer.  The shell does exactly that —
+     * dup2(fds[0], 0) then close(fds[0]) — which made every pipeline
+     * read EOF immediately: "ls /bin | grep m4sh" printed nothing. */
+    uint32_t read_refs;
+    uint32_t write_refs;
 } pipe_buffer_t;
 
 static pipe_buffer_t pipe_buffers[MAX_PIPES];
@@ -71,7 +79,8 @@ static int vfs_alloc_fd(uint32_t u32MinFd)
 
 extern int mkrn_yafs_readdir(
     uint64_t u64RootTree, uint64_t u64DirInode,
-    struct mkrn_vfs_dirent *pBuf, uint32_t u32MaxEntries);
+    struct mkrn_vfs_dirent *pBuf, uint32_t u32MaxEntries,
+    uint32_t *pOffset);
 extern int mkrn_yafs_read_file_data(
     struct yafs_mount *pM, uint64_t u64Inode,
     void *pBuf, uint64_t u64Offset,
@@ -231,6 +240,8 @@ mkrn_vfs_pipe(int fd[2])
         return -1;
     mkrn_memset(&pipe_buffers[pi], 0, sizeof(pipe_buffer_t));
     pipe_buffers[pi].in_use = true;
+    pipe_buffers[pi].read_refs = 1;
+    pipe_buffers[pi].write_refs = 1;
 
     int rfd = vfs_alloc_fd(3);
     int wfd = (rfd >= 0) ? vfs_alloc_fd(3) : -1;
@@ -279,6 +290,25 @@ mkrn_vfs_dup2(int oldfd, int newfd)
         mkrn_vfs_close(newfd);
     fd_table[newfd] = fd_table[oldfd];
     fd_table[newfd].fd = newfd;
+    /* Count the new descriptor against the pipe end it shares. */
+    if (fd_table[newfd].file == &file_table[0]
+        && fd_table[newfd].yafs_inode == 0)
+    {
+        int pi = (int)fd_table[newfd].offset;
+        if (pi >= 0 && pi < MAX_PIPES
+            && pipe_buffers[pi].in_use)
+        {
+            if (fd_table[newfd].flags & M4K_O_WRONLY) {
+                pipe_buffers[pi].write_refs++;
+                /* Re-opening a write end revives the pipe: a later
+                 * close must not be mistaken for the last one. */
+                pipe_buffers[pi].write_closed = false;
+            } else {
+                pipe_buffers[pi].read_refs++;
+                pipe_buffers[pi].read_closed = false;
+            }
+        }
+    }
     return newfd;
 }
 
@@ -892,10 +922,17 @@ mkrn_vfs_close(int fd)
                 (fd_table[fd].flags & M4K_O_RDONLY) != 0;
             if (!bIsWriteEnd && !bIsReadEnd)
                 bIsReadEnd = true; /* RDWR/O_RDWR default: read end */
-            if (bIsWriteEnd)
-                pPb->write_closed = true;
-            else
-                pPb->read_closed = true;
+            if (bIsWriteEnd) {
+                if (pPb->write_refs > 0)
+                    pPb->write_refs--;
+                if (pPb->write_refs == 0)
+                    pPb->write_closed = true;
+            } else {
+                if (pPb->read_refs > 0)
+                    pPb->read_refs--;
+                if (pPb->read_refs == 0)
+                    pPb->read_closed = true;
+            }
             if (pPb->read_closed && pPb->write_closed) {
                 mkrn_memset(pPb, 0, sizeof(pipe_buffer_t));
             }
@@ -1070,6 +1107,9 @@ mkrn_vfs_get_mount_info(mkrn_mount_ent_t *pBuf, int max)
  * @param count  max entries
  * @return number of entries, or -1 on error.
  */
+static int read_inode_raw(uint64_t inode_nr,
+                         struct yafs_inode_value *iv_out);
+
 int
 mkrn_vfs_getdents(int fd, struct mkrn_vfs_dirent *pBuf,
                   uint32_t count)
@@ -1077,17 +1117,36 @@ mkrn_vfs_getdents(int fd, struct mkrn_vfs_dirent *pBuf,
     if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
         return -1;
 
-    /* Route ProcFS getdents */
-    if (mkrn_procfs_is_procfs_fd(fd))
-        return mkrn_procfs_getdents(fd, pBuf, count);
+    /* ProcFS / device tree / DevFS enumerate static tables instead of a
+     * btree and have no cursor of their own.  Rather than teaching each
+     * one to skip, the VFS treats their first call as "everything they
+     * have" and every later call as EOF: those tables are small (/dev
+     * nodes, the pid list) and never exceed one buffer in practice. */
+    if (mkrn_procfs_is_procfs_fd(fd)) {
+        int r = fd_table[fd].offset ? 0
+                                    : mkrn_procfs_getdents(fd, pBuf, count);
+        if (r > 0)
+            fd_table[fd].offset += (uint32_t)r;
+        return r;
+    }
 
     /* Route device tree getdents */
-    if (mkrn_device_tree_is_dt_fd(fd))
-        return mkrn_device_tree_getdents(fd, pBuf, count);
+    if (mkrn_device_tree_is_dt_fd(fd)) {
+        int r = fd_table[fd].offset ? 0
+                                    : mkrn_device_tree_getdents(fd, pBuf, count);
+        if (r > 0)
+            fd_table[fd].offset += (uint32_t)r;
+        return r;
+    }
 
     /* Route DevFS getdents */
-    if (mkrn_devfs_is_devfs_fd(fd))
-        return mkrn_devfs_getdents(fd, pBuf, count);
+    if (mkrn_devfs_is_devfs_fd(fd)) {
+        int r = fd_table[fd].offset ? 0
+                                    : mkrn_devfs_getdents(fd, pBuf, count);
+        if (r > 0)
+            fd_table[fd].offset += (uint32_t)r;
+        return r;
+    }
 
     if (root_yafs_tree != 0) {
         /* A pipe fd has file == root-sentinel AND yafs_inode == 0 —
@@ -1100,8 +1159,42 @@ mkrn_vfs_getdents(int fd, struct mkrn_vfs_dirent *pBuf,
         uint64_t u64DirInode = fd_table[fd].yafs_inode;
         if (u64DirInode == 0)
             u64DirInode = 1;
+
+        /* Type check, with symlink following.
+         *
+         * ENOTDIR: the walk used to run for any inode and simply find no
+         * children, so getdents on a regular file returned 0 — the same
+         * answer as an empty directory.  Any "is this a directory?"
+         * probe built on getdents therefore answered yes for every
+         * file.  Report the mismatch instead.
+         *
+         * SYMLINK: /bin, /home and /root are links (the FHS table makes
+         * them so).  Nothing in this VFS resolved them, so `ls /bin`
+         * asked the link inode for children and got nothing.  Following
+         * one level here is what opendir() is specified to do; the
+         * target lives in the inode's name field. */
+        {
+            struct yafs_inode_value iv;
+            if (read_inode_raw(u64DirInode, &iv) == 0) {
+                if (iv.file_type == YAFS_FT_SYMLINK) {
+                    uint64_t u64Target =
+                        mkrn_yafs_lookup_path(root_yafs_tree, iv.name);
+                    if (u64Target == 0
+                        || read_inode_raw(u64Target, &iv) != 0
+                        || iv.file_type != YAFS_FT_DIR)
+                        return -1;
+                    u64DirInode = u64Target;
+                } else if (iv.file_type != YAFS_FT_DIR) {
+                    return -1;
+                }
+            }
+        }
+
+        /* offset is the readdir cursor here: a directory fd never uses
+         * it for read(), so the two meanings cannot collide. */
         return mkrn_yafs_readdir(
-            root_yafs_tree, u64DirInode, pBuf, count);
+            root_yafs_tree, u64DirInode, pBuf, count,
+            &fd_table[fd].offset);
     }
 
     return -1;

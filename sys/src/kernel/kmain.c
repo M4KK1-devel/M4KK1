@@ -391,8 +391,9 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic)
 
         mkrn_console_write("   Root dir listing (kernel):\n");
         static struct mkrn_vfs_dirent root_entries[40];
+        uint32_t root_off = 0;
         int n_entries = mkrn_yafs_readdir(
-            yafs_root, 1, root_entries, 40);
+            yafs_root, 1, root_entries, 40, &root_off);
         for (int i = 0; i < n_entries; i++) {
             mkrn_console_write("     ");
             if (root_entries[i].type == 2)

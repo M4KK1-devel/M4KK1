@@ -23,7 +23,15 @@ import sys
 import time
 
 REPO = "/mnt/f/M4KK1"
-ISO = os.path.join(REPO, "output", "m4kk1_0.0.1_build16-alpha1-full-test.iso")
+# Newest full-test image, not a pinned build number: the pinned path
+# (build16) stopped resolving as soon as the build number moved on and
+# the gate reported "no full-test ISO" instead of measuring anything.
+_FT = sorted(
+    (os.path.join(REPO, "output", f)
+     for f in os.listdir(os.path.join(REPO, "output"))
+     if f.endswith("-full-test.iso")),
+    key=os.path.getmtime)
+ISO = _FT[-1] if _FT else os.path.join(REPO, "output", "missing-full-test.iso")
 SER_SOCK = "/tmp/fps_probe_serial.sock"
 MON_SOCK = "/tmp/fps_probe_mon.sock"
 

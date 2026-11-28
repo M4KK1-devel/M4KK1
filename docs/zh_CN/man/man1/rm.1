@@ -1,17 +1,32 @@
 .\" M4KK1 4P1 - rm.1
-.TH RM 1 "2026-09-05" "M4KK1 1.0" "M4KK1 用户命令"
+.TH RM 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
 .SH 名称
-rm \- 删除文件
+rm \- 删除文件与目录树
 .SH 概要
 .B rm
-[\fI参数\fR]
+[\fB-r\fR] [\fB-f\fR] \fI路径\fR...
 .SH 描述
-.B rm \fI文件\fR
+删除给定的路径。可以一次给出多个路径，单个失败不影响其余。
 .TP
-删除指定文件（经
-.I SYS_UNLINK
-实现）。不能删除目录（见
-.BR rmdir (1)）。
+.B -r
+递归删除目录及其内容。YAFS 要求目录为空才能删除，该选项负责自底向上清空。
+.TP
+.B -f
+忽略不存在的路径，不打印错误。
+.PP
+不带
+.B -r
+时删除目录会明确报错，而不是静默失败。拒绝执行
+.B rm -r /
+。
+.SH 示例
+.TP
+.B rm /tmp/a.txt
+删除一个文件
+.TP
+.B rm -rf /tmp/build
+删除整棵目录树
 .SH 参见
-.BR m4sh (1),
-.BR man (1)
+.BR rmdir (1),
+.BR mkdir (1),
+.BR cp (1)

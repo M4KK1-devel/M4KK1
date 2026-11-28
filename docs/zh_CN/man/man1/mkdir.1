@@ -1,14 +1,26 @@
 .\" M4KK1 4P1 - mkdir.1
-.TH MKDIR 1 "2026-09-05" "M4KK1 1.0" "M4KK1 用户命令"
+.TH MKDIR 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
 .SH 名称
 mkdir \- 创建目录
 .SH 概要
 .B mkdir
-[\fI参数\fR]
+[\fB-p\fR] \fI目录\fR...
 .SH 描述
-.B mkdir \fI目录\fR
+创建一个或多个目录。
 .TP
-创建一个新目录。
+.B -p
+自动创建缺失的父目录，并且已存在的目录不算错误（可重复执行）。
+.PP
+判断"已存在"时会确认该路径确实是目录：若同名的是普通文件，
+仍会报错，而不是假装成功。
+.SH 示例
+.TP
+.B mkdir /tmp/a/b/c
+父目录不存在则失败
+.TP
+.B mkdir -p /tmp/a/b/c
+逐级创建
 .SH 参见
-.BR m4sh (1),
-.BR man (1)
+.BR rmdir (1),
+.BR rm (1),
+.BR cp (1)

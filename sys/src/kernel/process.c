@@ -470,13 +470,18 @@ mkrn_process_t *mkrn_process_switch_pick(void)
     current->thread_esp = g_switch_esp;
 
     /* Re-enqueue if still running (yield) or sleeping (yield after block) */
-    if (current->state_tags & M4K_SCHED_RUNNING) {
+    int was_running = (current->state_tags & M4K_SCHED_RUNNING) != 0;
+    if (was_running) {
         current->state_tags &= ~M4K_SCHED_RUNNING;
         current->state_tags |= M4K_SCHED_READY;
         ready_enqueue(current);
     }
 
-    /* Dequeue next ready process (skip stopped, reap terminated) */
+    /* Dequeue next ready process (skip stopped, reap terminated).
+     *
+     * The idle fallback below re-runs this scan after every wakeup,
+     * hence the outer loop. */
+    for (;;) {
     mkrn_process_t *next = NULL;
     uint32_t scanned = 0;
     int exhausted = 1;   /* assume wrap-around unless a valid pick
@@ -530,8 +535,40 @@ mkrn_process_t *mkrn_process_switch_pick(void)
         next->last_resume_ms = mkrn_timer_get_uptime();
         g_switch_esp = next->thread_esp;
         mkrn_set_kernel_stack(next->kernel_stack);
+        return next;
     }
-    return next;
+
+    /* Nothing runnable.
+     *
+     * A process that yields without blocking (mkrn_process_yield from
+     * the syscall path) keeps the CPU — that is the cooperative model.
+     * A process that *blocked* must not: it has already left RUNNING,
+     * so if we returned here it would carry on as if the wait had
+     * completed.  There is no idle task to fall back on either:
+     * mkrn_process_switch_first() hands the idle PCB over to init, so
+     * the moment every process is blocked the ready queue stays empty
+     * until an interrupt requeues someone (the PIT tick decrements
+     * sleep_ticks and wakes timer waiters).
+     *
+     * Without this halt, m4k_sleep returned in 0 ms whenever the shell
+     * was the only live process — measured on the cmd-only image:
+     * "date; sleep 5; date" printed the same second twice, while the
+     * same call on the desktop (7 GUI apps always ready) slept
+     * correctly.  The leaked u32TimerWaiters counter made it visible
+     * there too: free(1) reported 215779 processes "in m4k_sleep".
+     *
+     * sti/hlt is the classic idle idiom: `sti` defers interrupt
+     * recognition by one instruction, so the maskable PIT IRQ is
+     * delivered while halted even though the syscall gate entered
+     * with IF=0.  The IRQ (and anything it wakes) completes before
+     * `cli` runs, so no other handler observes this half-finished
+     * state. */
+    if (was_running)
+        return NULL;        /* voluntary yield, no peer: keep the CPU */
+    M4K_STI();
+    M4K_HLT();
+    M4K_CLI();
+    }                       /* idle fallback: rescan after each wakeup */
 }
 
 /* Cooperative context switch.  Naked: the whole save/resume lives in

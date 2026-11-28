@@ -1,0 +1,40 @@
+.\" M4KK1 4P1 - sleep.1
+.TH SLEEP 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+sleep \- 延时指定时间
+.SH 概要
+.B sleep
+\fI时长\fR...
+.SH 描述
+延时给定的时长。默认单位是秒，也可以加后缀：
+.TP
+.B ms
+毫秒（
+.B sleep 200ms
+）
+.TP
+.B s
+秒
+.TP
+.B m
+分钟
+.TP
+.B h
+小时
+.PP
+可以给出多个时长，累加生效，与 POSIX 一致。
+.PP
+实现上按 1 秒分片调用内核
+.BR m4k_sleep ，
+避免长延时依赖调度器的取整行为。
+.SH 示例
+.TP
+.B sleep 5
+等 5 秒
+.TP
+.B sleep 200ms
+等 0.2 秒
+.SH 参见
+.BR time (1),
+.BR at (1),
+.BR date (1)

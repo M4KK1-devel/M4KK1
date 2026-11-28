@@ -101,8 +101,14 @@ void m4k_selftest_run(void)
         static struct mkrn_vfs_dirent de[40];
         extern uint64_t root_yafs_tree;
         uint64_t rt = root_yafs_tree;
+        /* lookup_path follows /bin -> /usr/bin, so `bin` is the target
+         * directory and the names below resolve against the same
+         * parent they were read from. */
         uint64_t bin = mkrn_yafs_lookup_path(rt, "/bin");
-        int n = (bin == 0) ? -1 : mkrn_yafs_readdir(rt, bin, de, 40);
+        uint32_t bin_off = 0;
+        int n = (bin == 0) ? -1
+                           : mkrn_yafs_readdir(rt, bin, de, 40,
+                                               &bin_off);
 
         if (n <= 0) {
             st_bad("dirent-dir", "cannot enumerate /bin");

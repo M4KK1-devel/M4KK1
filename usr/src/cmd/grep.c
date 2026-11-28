@@ -30,6 +30,12 @@ void musr_cmd_grep(int ac, char **av)
             c_rst();
             return;
         }
+    } else {
+        /* No operand: filter standard input, as grep always has.
+         * The old code left fd at -1 and skipped the read loop
+         * entirely, so "ls /bin | grep m4sh" printed nothing and
+         * still said "0 matches". */
+        fd = 0;
     }
     
     regex_t re;
@@ -43,10 +49,10 @@ void musr_cmd_grep(int ac, char **av)
     }
     
     int lines = 0;
-    int bi = 0, li = 0;
+    int li = 0;
     char line[512];
-    
-    if (fd >= 0) {
+
+    {
         int n;
         while ((n = musr_sc_read(fd, buf, 1024)) > 0) {
             for (int i = 0; i < n; i++) {
@@ -64,7 +70,10 @@ void musr_cmd_grep(int ac, char **av)
                 }
             }
         }
-        musr_sc_close(fd);
+        /* Leave fd 0 alone: closing standard input would break every
+         * later command in the same shell. */
+        if (fd > 0)
+            musr_sc_close(fd);
     }
     
     regex_free(&re);

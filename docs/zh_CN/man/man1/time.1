@@ -1,14 +1,21 @@
 .\" M4KK1 4P1 - time.1
-.TH TIME 1 "2026-09-05" "M4KK1 1.0" "M4KK1 用户命令"
+.TH TIME 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
 .SH 名称
 time \- 测量命令执行时间
 .SH 概要
 .B time
-[\fI参数\fR]
+\fI命令\fR [\fI参数...\fR]
 .SH 描述
-.B time \fI命令\fR [\fI参数...\fR]
+执行给定命令并报告其墙钟耗时，单位毫秒。
+.PP
+计时来自内核运行时长（1 kHz 定时器），而不是 RTC 日历时钟：在
+没有可用 RTC 的配置下日历时间不前进，用日历时钟计时会始终得到
+0 秒。命令必须是内建命令。
+.SH 示例
 .TP
-执行命令并报告 real（墙钟）时间，单位毫秒。
+.B time sleep 3
+预期输出 \fBtime: 3001 ms (3.0 sec)\fR
 .SH 参见
+.BR sleep (1),
 .BR m4sh (1),
 .BR man (1)

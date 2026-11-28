@@ -927,6 +927,61 @@ static void cwd_to_abs(const char *in, char *out, int osize)
     out[clen] = '\0';
 }
 
+/* Join dir + name with exactly one '/' between them.
+ *
+ * Returns 0 on success, -1 when the result would not fit.  Callers must
+ * treat -1 as fatal rather than truncating: a truncated path handed to
+ * rm/cp would silently operate on the wrong file. */
+static inline int musr_path_join(char *out, int osize, const char *dir,
+                                 const char *name)
+{
+    int dl = musr_strlen(dir);
+    int nl = musr_strlen(name);
+    int o = 0;
+    int i;
+
+    if (dl + 1 + nl + 1 > osize)
+        return -1;
+    for (i = 0; i < dl; i++)
+        out[o++] = dir[i];
+    if (dl > 0 && dir[dl - 1] != '/')
+        out[o++] = '/';
+    for (i = 0; i < nl; i++)
+        out[o++] = name[i];
+    out[o] = 0;
+    return 0;
+}
+
+/* Trailing path component ("/a/b/c" -> "c", "/a/b/" -> "b"). */
+static inline const char *musr_basename(const char *p)
+{
+    const char *s = p;
+    int len = musr_strlen(p);
+
+    while (len > 1 && p[len - 1] == '/')
+        len--;
+    for (int i = len - 1; i >= 0; i--)
+        if (p[i] == '/')
+            return p + i + 1;
+    return s;
+}
+
+/* Is this path a directory?  There is no stat syscall; opening and
+ * asking for a directory entry is the portable test (an empty
+ * directory returns 0, a regular file returns -1). */
+static inline int musr_is_dir(const char *p)
+{
+    struct dirent d;
+    int fd = musr_sc_open(p, O_RDONLY);
+    int r;
+
+    if (fd < 0)
+        return 0;
+    r = musr_sc_getdents(fd, &d, 1);
+    musr_sc_close(fd);
+    return r >= 0;
+}
+
 /* Command table type */
 typedef void (*musr_cmd_f)(int, char **);
 typedef struct {
@@ -1030,6 +1085,10 @@ void musr_cmd_nice(int, char **);
 void musr_cmd_time(int, char **);
 void musr_cmd_grep(int, char **);
 void musr_cmd_wc(int, char **);
+void musr_cmd_chmod(int, char **);
+void musr_cmd_head(int, char **);
+void musr_cmd_tail(int, char **);
+void musr_cmd_sleep(int, char **);
 void musr_cmd_export(int, char **);
 void musr_cmd_last(int, char **);
 void musr_cmd_date(int, char **);
