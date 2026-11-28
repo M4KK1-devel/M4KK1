@@ -17,10 +17,38 @@ static void man_emit(const char *s)
     out_puts(s);
 }
 
+/* Byte-wise output.  Goes through out_putc() rather than
+ * musr_sc_write(out_fd, ...) directly: out_putc knows that fd 1 is the
+ * serial console and uses the port directly, which is both faster than
+ * one syscall per byte and immune to fd 1 having been left pointing at
+ * a closed file by an earlier redirect.
+ *
+ * Font and dash escapes are interpreted here as well, because this is
+ * the path used for .TH names and .B arguments — pages write
+ * ".B \fIn\fR", and printing that verbatim showed the backslashes. */
 static void man_emit_n(const char *s, int n)
 {
-    for (int i = 0; i < n; i++)
-        musr_sc_write(out_fd, &s[i], 1);
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '\\' && i + 1 < n) {
+            char nx = s[i + 1];
+
+            if (nx == 'f' && i + 2 < n) {
+                c_wht();
+                i += 2;
+                continue;
+            }
+            if (nx == '-') {
+                out_putc('-');
+                i++;
+                continue;
+            }
+            if (nx == '&') {
+                i++;
+                continue;
+            }
+        }
+        out_putc(s[i]);
+    }
 }
 
 /**
@@ -66,8 +94,12 @@ static void man_print(int fd)
                 continue;                       /* .nf */
             if (le - ls >= 2 && buf[j+1] == 'f' && buf[j+2] == 'i')
                 continue;                       /* .fi */
-            if (le - ls >= 3 && buf[j+1] == 'P' && buf[j+2] == 'P')
-                continue;                       /* .PP */
+            if (le - ls >= 3 && buf[j+1] == 'P' && buf[j+2] == 'P') {
+                /* Paragraph break: without it every paragraph of a page
+                 * ran into the previous one. */
+                man_emit("\n");
+                continue;
+            }
             if (le - ls >= 3 && buf[j+1] == 'T' && buf[j+2] == 'H') {
                 /* .TH NAME sec "title" → header */
                 out_puts("\n=== ");
@@ -142,9 +174,8 @@ static void man_print(int fd)
                         continue;
                     }
                 }
-                musr_sc_write(out_fd, &buf[k], 1);
-                k++;
-            }
+                out_putc(buf[k]);
+                k++;            }
             out_puts("\n");
         }
     }

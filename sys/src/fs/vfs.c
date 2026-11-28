@@ -381,6 +381,81 @@ mkrn_vfs_mkdir(const char *pPathname)
 }
 
 /**
+ * @brief Create a symbolic link on YAFS.
+ * @param pPathname  path of the link to create
+ * @param pTarget    link contents (absolute path)
+ * @return 0 on success, -1 on error.
+ */
+int
+mkrn_vfs_symlink(const char *pPathname, const char *pTarget)
+{
+    if (!pPathname || !pTarget || !bVfsInitialized
+        || root_yafs_tree == 0)
+        return -1;
+    char parent_path[256];
+    const char *pName;
+    if (split_parent_name(
+            pPathname, parent_path,
+            sizeof(parent_path), &pName)
+        < 0)
+        return -1;
+    if (!*pName)
+        return -1;
+    uint64_t u64Parent = mkrn_yafs_lookup_path(
+        root_yafs_tree, parent_path);
+    if (u64Parent == 0)
+        return -1;
+    /* Refuse to clobber: symlink(2) returns EEXIST, and silently
+     * replacing an entry here would orphan its inode.  lookup_name
+     * rejects a NULL out-parameter, so a real variable has to be
+     * supplied — passing NULL made this guard dead code. */
+    uint64_t u64Existing = 0;
+    if (mkrn_yafs_lookup_name(root_yafs_tree, u64Parent,
+                              pName, &u64Existing) == 0)
+        return -1;
+    return mkrn_yafs_symlink(
+        &root_yafs_tree, u64Parent, pName, pTarget,
+        u64VfsNextIno++);
+}
+
+/**
+ * @brief Read the target of a symbolic link.
+ * @param pPathname  path of the link
+ * @param pBuf       output buffer
+ * @param size       buffer size
+ * @return length written (no NUL counted), or -1 on error.
+ */
+int
+mkrn_vfs_readlink(const char *pPathname, char *pBuf,
+                  uint32_t size)
+{
+    if (!pPathname || !pBuf || size == 0
+        || !bVfsInitialized || root_yafs_tree == 0)
+        return -1;
+    /* lstat semantics: the *last* component must not be resolved,
+     * otherwise lookup_path follows the link and hands back the target's
+     * inode (a directory, in the common case), and readlink then fails
+     * with "not a symlink" on a path that is one. */
+    char parent_path[256];
+    const char *pName;
+    if (split_parent_name(pPathname, parent_path,
+                          sizeof(parent_path), &pName) < 0)
+        return -1;
+    if (!*pName)
+        return -1;
+    uint64_t u64Parent = mkrn_yafs_lookup_path(
+        root_yafs_tree, parent_path);
+    if (u64Parent == 0)
+        return -1;
+    uint64_t u64Ino = 0;
+    if (mkrn_yafs_lookup_name(root_yafs_tree, u64Parent,
+                              pName, &u64Ino) != 0)
+        return -1;
+    return mkrn_yafs_readlink(root_yafs_tree, u64Ino, pBuf,
+                              size);
+}
+
+/**
  * @brief Unlink a file or directory on YAFS.
  * @param pPathname  path to unlink
  * @return 0 on success, -1 on error.
@@ -1171,14 +1246,23 @@ mkrn_vfs_getdents(int fd, struct mkrn_vfs_dirent *pBuf,
          * SYMLINK: /bin, /home and /root are links (the FHS table makes
          * them so).  Nothing in this VFS resolved them, so `ls /bin`
          * asked the link inode for children and got nothing.  Following
-         * one level here is what opendir() is specified to do; the
-         * target lives in the inode's name field. */
+         * one level here is what opendir() is specified to do.
+         *
+         * The target is read through readlink, not from inode->name:
+         * that field belongs to the entry's own name now, which is what
+         * makes a listing show "bin" instead of "->/usr/bin". */
         {
             struct yafs_inode_value iv;
             if (read_inode_raw(u64DirInode, &iv) == 0) {
                 if (iv.file_type == YAFS_FT_SYMLINK) {
+                    char tgt[256];
+                    if (mkrn_yafs_readlink(root_yafs_tree,
+                                           u64DirInode, tgt,
+                                           sizeof(tgt))
+                        <= 0)
+                        return -1;
                     uint64_t u64Target =
-                        mkrn_yafs_lookup_path(root_yafs_tree, iv.name);
+                        mkrn_yafs_lookup_path(root_yafs_tree, tgt);
                     if (u64Target == 0
                         || read_inode_raw(u64Target, &iv) != 0
                         || iv.file_type != YAFS_FT_DIR)

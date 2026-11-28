@@ -556,6 +556,24 @@ static uint32_t m4k_syscall_chmod_impl(uint32_t arg1, uint32_t arg2, uint32_t ar
     return (uint32_t)(int32_t)mkrn_vfs_chmod(path, mode);
 }
 
+static uint32_t m4k_syscall_symlink_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
+                                          uint32_t arg4, uint32_t arg5)
+{
+    (void)arg3; (void)arg4; (void)arg5;
+    const char *path = (const char *)arg1;
+    const char *target = (const char *)arg2;
+    return (uint32_t)(int32_t)mkrn_vfs_symlink(path, target);
+}
+
+static uint32_t m4k_syscall_readlink_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
+                                           uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    const char *path = (const char *)arg1;
+    char *buf = (char *)arg2;
+    return (uint32_t)(int32_t)mkrn_vfs_readlink(path, buf, arg3);
+}
+
 static uint32_t m4k_syscall_chown_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
                                         uint32_t arg4, uint32_t arg5)
 {
@@ -758,6 +776,8 @@ void m4k_syscall_init_handlers(void)
     m4k_syscall_register(M4K_SYS_SETGROUPS, m4k_syscall_setgroups_impl);
     m4k_syscall_register(M4K_SYS_CHMOD, m4k_syscall_chmod_impl);
     m4k_syscall_register(M4K_SYS_CHOWN, m4k_syscall_chown_impl);
+    m4k_syscall_register(M4K_SYS_SYMLINK, m4k_syscall_symlink_impl);
+    m4k_syscall_register(M4K_SYS_READLINK, m4k_syscall_readlink_impl);
     m4k_syscall_register(M4K_SYS_ACCESS, m4k_syscall_access_impl);
     m4k_syscall_register(M4K_SYS_SETRLIMIT, m4k_syscall_setrlimit_impl);
     m4k_syscall_register(M4K_SYS_GETRLIMIT, m4k_syscall_getrlimit_impl);

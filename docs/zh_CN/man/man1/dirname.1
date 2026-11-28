@@ -1,0 +1,39 @@
+.\" M4KK1 4P1 - dirname.1
+.TH DIRNAME 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+dirname \- 去掉路径中的最后一个分量
+.SH 概要
+.B dirname
+\fI路径\fR...
+.SH 描述
+打印
+.I 路径
+中最后一个斜杠之前的部分，尾随斜杠先被剥掉再计算。
+.PP
+路径中不含斜杠时输出
+.B .
+；路径以
+.B /
+开头且只剩一个分量时输出
+.B /
+。这两条规则让
+.B cd "$(dirname "$f")"
+在任何输入下都能落到一个真实存在的目录。
+.PP
+可以一次给出多个路径，每行一个结果。
+.SH 示例
+.TP
+.B dirname /usr/bin/m4sh
+输出
+.B /usr/bin
+.TP
+.B dirname foo.txt
+输出
+.B .
+.TP
+.B dirname /bin/
+输出
+.B /
+.SH 参见
+.BR basename (1),
+.BR cd (1)

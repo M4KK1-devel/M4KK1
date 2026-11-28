@@ -1,0 +1,64 @@
+.\" M4KK1 4P1 - find.1
+.TH FIND 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+find \- 在目录树中查找文件
+.SH 概要
+.B find
+[\fI起点\fR...] [\fB-name\fR \fI模式\fR] [\fB-type\fR \fIf\fR|\fId\fR] [\fB-maxdepth\fR \fIn\fR]
+.SH 描述
+从每个
+.I 起点
+开始递归遍历目录树，打印匹配的路径。未给出起点时使用
+.B .
+（当前目录），最多 8 个起点。
+.PP
+打印时保留起点写法的形式：起点是相对路径，输出的每个路径也相对；
+.B find . -name '*.txt'
+输出
+.B ./a.txt
+而不是绝对路径。
+.PP
+不跟随符号链接——链接本身作为一条普通条目被测试和打印，不会递归下去，
+所以不存在目录环导致的无限递归。
+.TP
+.B -name \fI模式\fR
+名字匹配
+.I 模式
+。模式用 shell 通配规则（
+.B *
+、
+.B ?
+、
+.B [a\-z]
+），由
+.B find
+自己展开，因此
+.B 必须
+用引号保护，否则 shell 会先把它们展开成当前目录里的文件名。朴素匹配同时
+测试完整路径与最后一个分量，两者任一命中即算匹配。
+.TP
+.B -type \fIf\fR|\fId\fR
+只要普通文件（
+.B f
+）或只要目录（
+.B d
+）。
+.TP
+.B -maxdepth \fIn\fR
+限制递归深度，起点自身深度为 0。缺省上限 12。
+.PP
+.B -print
+是默认动作，接受该选项只是为了兼容既有脚本。
+.SH 示例
+.TP
+.B find /usr -name '*.h'
+列出所有头文件
+.TP
+.B find . -type d
+列出所有子目录
+.TP
+.B find . -name '*.txt' -maxdepth 1
+只在当前目录找，不深入
+.SH 参见
+.BR ls (1),
+.BR which (1)

@@ -510,6 +510,10 @@ static inline int m4k_setgroups(int s, uint32_t *l) { return (int)m4k_sc2(M4K_SY
 static inline int m4k_chmod(const char *p, int m) { return (int)m4k_sc2(M4K_SYS_CHMOD, (uint32_t)p, (uint32_t)m); }
 static inline int m4k_chown(const char *p, uint32_t u, uint32_t g) { return (int)m4k_sc3(M4K_SYS_CHOWN, (uint32_t)p, u, g); }
 static inline int m4k_access(const char *p, int m) { return (int)m4k_sc2(M4K_SYS_ACCESS, (uint32_t)p, (uint32_t)m); }
+#define M4K_SYS_SYMLINK     0x4D000047
+#define M4K_SYS_READLINK    0x4D000048
+static inline int m4k_symlink(const char *t, const char *p) { return (int)m4k_sc2(M4K_SYS_SYMLINK, (uint32_t)p, (uint32_t)t); }
+static inline int m4k_readlink(const char *p, char *b, int s) { return (int)m4k_sc3(M4K_SYS_READLINK, (uint32_t)p, (uint32_t)b, (uint32_t)s); }
 static inline int m4k_kill(int pid, int s) { return (int)m4k_sc2(M4K_SYS_KILL, (uint32_t)pid, (uint32_t)s); }
 static inline int m4k_waitpid(int p, int *s, int o) { return (int)m4k_sc3(M4K_SYS_WAIT, (uint32_t)p, (uint32_t)s, (uint32_t)o); }
 static inline int m4k_spawn(const char *path, uint32_t flags) { return (int)m4k_sc1(M4K_SYS_SPAWN, (uint32_t)path); }
@@ -814,29 +818,42 @@ static int ser_getc(void)
 #define COL_CYN "\x1B[36m"
 #define COL_WHT "\x1B[37m"
 
+/* Colour escapes are for the terminal only.  When stdout has been
+ * redirected, out_fd is the file, and writing escape sequences to it
+ * used to leave \x1B[32m ... \x1B[37m smeared through redirected output
+ * (man > page.txt, ls -l > list).  ser_puts() bypasses out_fd by design
+ * — it is the raw console path — so the guard lives here. */
+extern int out_fd;
+
 static void c_grn(void)
 {
-    ser_puts("\x1B[32m");
+    if (out_fd == 1)
+        ser_puts("\x1B[32m");
 }
 static void c_red(void)
 {
-    ser_puts("\x1B[31m");
+    if (out_fd == 1)
+        ser_puts("\x1B[31m");
 }
 static void c_ylw(void)
 {
-    ser_puts("\x1B[33m");
+    if (out_fd == 1)
+        ser_puts("\x1B[33m");
 }
 static void c_cyn(void)
 {
-    ser_puts("\x1B[36m");
+    if (out_fd == 1)
+        ser_puts("\x1B[36m");
 }
 static void c_mag(void)
 {
-    ser_puts("\x1B[35m");
+    if (out_fd == 1)
+        ser_puts("\x1B[35m");
 }
 static void c_wht(void)
 {
-    ser_puts("\x1B[37m");
+    if (out_fd == 1)
+        ser_puts("\x1B[37m");
 }
 static void c_rst(void)
 {
@@ -982,6 +999,20 @@ static inline int musr_is_dir(const char *p)
     return r >= 0;
 }
 
+/* ── Pathname expansion (m4sh/core/glob.c) ──
+ * Wildcards are expanded by the shell, not by each command, so every
+ * command gets the same behaviour for free. */
+int musr_glob_match(const char *pat, const char *name);
+int musr_glob_expand(const char *word, char *out, int osize);
+int musr_glob_line(const char *in, char *out, int osize);
+
+/* Read a symlink's target into out.  Returns length, or -1 when the
+ * path is not a link (there is no lstat to ask first). */
+static inline int musr_readlink(const char *p, char *out, int osize)
+{
+    return m4k_readlink(p, out, osize);
+}
+
 /* Command table type */
 typedef void (*musr_cmd_f)(int, char **);
 typedef struct {
@@ -1089,6 +1120,23 @@ void musr_cmd_chmod(int, char **);
 void musr_cmd_head(int, char **);
 void musr_cmd_tail(int, char **);
 void musr_cmd_sleep(int, char **);
+/* Exit status of the command that just ran (see exec_one). */
+extern int musr_cmd_status;
+void musr_cmd_ln(int, char **);
+void musr_cmd_sed(int, char **);
+void musr_cmd_sort(int, char **);
+void musr_cmd_uniq(int, char **);
+void musr_cmd_tr(int, char **);
+void musr_cmd_find(int, char **);
+void musr_cmd_tee(int, char **);
+void musr_cmd_seq(int, char **);
+void musr_cmd_basename(int, char **);
+void musr_cmd_dirname(int, char **);
+void musr_cmd_which(int, char **);
+void musr_cmd_du(int, char **);
+void musr_cmd_true(int, char **);
+void musr_cmd_false(int, char **);
+void musr_cmd_printf(int, char **);
 void musr_cmd_export(int, char **);
 void musr_cmd_last(int, char **);
 void musr_cmd_date(int, char **);

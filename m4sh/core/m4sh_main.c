@@ -38,6 +38,21 @@ musr_cmd_t musr_cmd_table[] = {
     {"head",   musr_cmd_head,   "First lines (head [-n N] file)"},
     {"tail",   musr_cmd_tail,   "Last lines (tail [-n N] file)"},
     {"sleep",  musr_cmd_sleep,  "Delay (sleep 5 | 200ms | 1m)"},
+    {"ln",     musr_cmd_ln,     "Link (ln -s target link)"},
+    {"sed",    musr_cmd_sed,    "Stream edit (sed 's/old/new/g' file)"},
+    {"sort",   musr_cmd_sort,   "Sort lines (sort [-nru] [file])"},
+    {"uniq",   musr_cmd_uniq,   "Drop adjacent duplicates (uniq [-cdu])"},
+    {"tr",     musr_cmd_tr,     "Translate chars (tr a-z A-Z)"},
+    {"find",   musr_cmd_find,   "Walk tree (find . -name '*.c')"},
+    {"tee",    musr_cmd_tee,    "Copy stdin to stdout and files"},
+    {"seq",    musr_cmd_seq,    "Print a number sequence"},
+    {"basename", musr_cmd_basename, "Strip directory from a path"},
+    {"dirname",  musr_cmd_dirname,  "Strip filename from a path"},
+    {"which",  musr_cmd_which,  "Locate a command"},
+    {"du",     musr_cmd_du,     "Space used by a tree (du [-s] path)"},
+    {"true",   musr_cmd_true,   "Do nothing, successfully"},
+    {"false",  musr_cmd_false,  "Do nothing, unsuccessfully"},
+    {"printf", musr_cmd_printf, "Formatted output (printf '%s\\n' a b)"},
     {"export", musr_cmd_export, "Set env var"},
     {"last",   musr_cmd_last,   "Show uptime"},
     {"date",   musr_cmd_date,   "Show date/time"},
@@ -91,6 +106,23 @@ static int valid(const char *n)
     return 0;
 }
 
+extern int last_exit_code;
+
+/* Append an unsigned number to out[oi..]. */
+static int expand_put_num(char *out, int oi, int osize, uint32_t v)
+{
+    char d[12];
+    int n = 0;
+
+    do {
+        d[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v > 0);
+    while (n > 0 && oi < osize - 1)
+        out[oi++] = d[--n];
+    return oi;
+}
+
 static int expand_vars(char *out, const char *in, int osize)
 {
     int oi = 0;
@@ -116,6 +148,22 @@ static int expand_vars(char *out, const char *in, int osize)
             in++;
             char vname[128];
             int vi = 0;
+            /* $? and $$ are single characters, not names: handle them
+             * before the identifier scan.  Without $? there is no way
+             * to branch on a command's status, which is the one thing
+             * every shell script does. */
+            if (*in == '?') {
+                in++;
+                oi = expand_put_num(out, oi, osize,
+                                    (uint32_t)last_exit_code);
+                continue;
+            }
+            if (*in == '$') {
+                in++;
+                oi = expand_put_num(out, oi, osize,
+                                    (uint32_t)m4k_getpid());
+                continue;
+            }
             if (*in == '{') {
                 in++;
                 while (*in && *in != '}' && vi < 127)
@@ -314,10 +362,16 @@ static int m4sh_run_external(const char *name)
 static void exec_one(const char *line)
 {
     char expanded[512];
+    char globbed[1024];
     expand_vars(expanded, line, 512);
-    char copy[512], *argv[32];
-    musr_strncpy(copy, expanded, sizeof(copy)-1);
-    int ac = tokenize_quoted(copy, argv, 32);
+    /* Wildcards are expanded after $VARS (so `$DIR/*.c` works) and
+     * before tokenising (so quoting can still suppress them). */
+    if (!musr_glob_line(expanded, globbed, (int)sizeof(globbed)))
+        musr_strncpy(globbed, expanded, sizeof(globbed));
+    char copy[1024], *argv[64];
+    musr_strncpy(copy, globbed, sizeof(copy)-1);
+    copy[sizeof(copy) - 1] = '\0';
+    int ac = tokenize_quoted(copy, argv, 64);
     
     if (ac == 0)
         return;
@@ -440,19 +494,42 @@ static void exec_one(const char *line)
         i--;
     }
     
-    musr_cmd_table[cmd_idx].func(ac, argv);
+    /* Commands may report failure two ways: the legacy direct write to
+     * last_exit_code (cd, grep, …), or the newer musr_cmd_status.  Both
+     * are honoured, and the reset here stops a stale status from a
+     * previous command making this one look failed. */
     last_exit_code = 0;
+    musr_cmd_status = 0;
+    musr_cmd_table[cmd_idx].func(ac, argv);
+    if (musr_cmd_status)
+        last_exit_code = musr_cmd_status;
     
+    /* Restoring stdout/stdin has to cope with the case where fd 1 (or 0)
+     * was the *console*, not a VFS file.  dup2() refuses to read a
+     * descriptor the VFS does not own, so saved_out comes back -1 and
+     * dup2(saved_out, 1) cannot put the console back.  Without the
+     * explicit close below, fd 1 stayed marked in use pointing at a
+     * closed file, and every later write(1, ...) went into that dead
+     * entry — which silently ate the output of anything that writes one
+     * byte at a time, `man` being the visible casualty. */
     if (restore_out) {
-        musr_sc_dup2(saved_out, 1);
-        musr_sc_close(saved_out);
+        if (saved_out >= 0) {
+            musr_sc_dup2(saved_out, 1);
+            musr_sc_close(saved_out);
+        } else {
+            musr_sc_close(1);       /* fd 1 was the console */
+        }
         if (redirect_fd >= 0)
             musr_sc_close(redirect_fd);
         out_fd = 1;
     }
     if (restore_in) {
-        musr_sc_dup2(saved_in, 0);
-        musr_sc_close(saved_in);
+        if (saved_in >= 0) {
+            musr_sc_dup2(saved_in, 0);
+            musr_sc_close(saved_in);
+        } else {
+            musr_sc_close(0);       /* fd 0 was the console */
+        }
     }
 }
 
@@ -514,11 +591,16 @@ static void run_pipeline(char *cmdline)
             out_fd = 1;
         }
         exec_one(parts[i]);
-        if (!is_last)
+        if (!is_last) {
+            /* fd 1 is a dup of the pipe's write end.  Leave it marked in
+             * use and every later write(1, ...) lands in a closed entry
+             * (same failure as the redirect path in exec_one). */
+            musr_sc_close(1);
             musr_sc_close(fds[1]);
+        }
         if (prev_read >= 0) {
+            musr_sc_close(0);       /* the read end dup'd onto stdin */
             musr_sc_close(prev_read);
-            musr_sc_close(0);
         }
         prev_read = is_last ? -1 : fds[0];
         out_fd = 1;
@@ -528,6 +610,11 @@ static void run_pipeline(char *cmdline)
 static void execute_command_list(char *line);
 
 int last_exit_code = 0;   /* visible to eval/trap (was file-static) */
+/* Commands are `void (int, char **)` for historical reasons, so a
+ * failure had nowhere to go and exec_one() always stored 0.  That made
+ * `&&`/`||` decorative: `grep x f || echo missing` never took the
+ * second branch.  A command that needs to fail sets this instead. */
+int musr_cmd_status = 0;
 
 void musr_exec_line(char *line)
 {

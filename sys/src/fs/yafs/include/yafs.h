@@ -225,6 +225,15 @@ int mkrn_yafs_mkdir(uint64_t *pRoot,
                     const char *pName,
                     uint64_t u64InodeNr,
                     uint64_t *pNewInodeOut);
+int mkrn_yafs_symlink(uint64_t *pRoot,
+                      uint64_t u64ParentInode,
+                      const char *pName,
+                      const char *pTarget,
+                      uint64_t u64InodeNr);
+int mkrn_yafs_readlink(uint64_t u64RootTree,
+                       uint64_t u64Inode,
+                       char *pBuf,
+                       uint32_t u32Size);
 int mkrn_yafs_unlink(uint64_t *pRoot,
                      uint64_t u64ParentInode,
                      const char *pName);

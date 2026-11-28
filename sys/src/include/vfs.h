@@ -213,6 +213,25 @@ int mkrn_vfs_dup2(int oldfd, int newfd);
 int mkrn_vfs_mkdir(const char *pathname);
 
 /**
+ * mkrn_vfs_symlink - Create a symbolic link
+ * @pathname: Path of the link to create
+ * @target: Link contents (absolute path of the target)
+ *
+ * Return: 0 on success, -1 on failure
+ */
+int mkrn_vfs_symlink(const char *pathname, const char *target);
+
+/**
+ * mkrn_vfs_readlink - Read a symbolic link's target
+ * @pathname: Path of the link
+ * @buf: Output buffer (always NUL-terminated)
+ * @size: Buffer size
+ *
+ * Return: bytes written (excluding NUL), or -1 on failure
+ */
+int mkrn_vfs_readlink(const char *pathname, char *buf, uint32_t size);
+
+/**
  * mkrn_vfs_unlink - Remove a file
  * @pathname: Path to file
  *

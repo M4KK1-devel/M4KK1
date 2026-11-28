@@ -1,0 +1,29 @@
+.\" M4KK1 4P1 - false.1
+.TH FALSE 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+false \- 什么都不做，返回失败
+.SH 概要
+.B false
+[\fI忽略的参数\fR...]
+.SH 描述
+不产生任何输出，退出状态恒为 1。忽略全部参数。
+.PP
+Shell 内建。与
+.BR true (1)
+互为反面，用于
+.B if
+/
+.B ||
+的测试分支，或临时把一个命令「关掉」而不改脚本结构。
+.SH 示例
+.TP
+.B false || echo fallback
+输出
+.B fallback
+.TP
+.B false; echo $?
+输出
+.B 1
+.SH 参见
+.BR true (1),
+.BR m4sh (1)

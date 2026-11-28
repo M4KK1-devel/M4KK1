@@ -1,0 +1,32 @@
+.\" M4KK1 4P1 - true.1
+.TH TRUE 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+true \- 什么都不做，返回成功
+.SH 概要
+.B true
+[\fI忽略的参数\fR...]
+.SH 描述
+不产生任何输出，退出状态恒为 0。忽略全部参数，
+.B true --help
+也返回成功。
+.PP
+Shell 内建，不经过
+.BR spawn (1)。
+.PP
+它的实际用途是作为占位命令和可控退出码来源，例如
+.B while true; do ...; done
+或
+.B true || echo unreachable
+。
+.SH 示例
+.TP
+.B true && echo ok
+输出
+.B ok
+.TP
+.B true; echo $?
+输出
+.B 0
+.SH 参见
+.BR false (1),
+.BR m4sh (1)

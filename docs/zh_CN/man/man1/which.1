@@ -1,0 +1,41 @@
+.\" M4KK1 4P1 - which.1
+.TH WHICH 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+which \- 查一个命令从哪来
+.SH 概要
+.B which
+\fI命令\fR...
+.SH 描述
+对每个
+.I 命令
+报告它的来源。查找顺序是：先看它是不是 m4sh 的内建命令，再依次在
+.BR /usr/bin、
+.BR /bin、
+.B /usr/local/bin
+下找同名且以 ELF 魔数开头的文件。
+.PP
+内建命令输出
+.B 名字: shell builtin
+。这一点在本系统上尤其重要：整套命令都链接进 m4sh 这一个 ELF，磁盘上
+并没有
+.BR /bin/ls
+这个文件，所以不能像别的系统那样直接报路径。
+.PP
+找到真实 ELF 程序时只输出该路径。全都找不到时打印
+.B which: no <名字>
+并置退出状态为 1。
+.SH 示例
+.TP
+.B which ls
+输出
+.B ls: shell builtin
+.TP
+.B which pcc
+输出
+.B /bin/pcc
+.TP
+.B which nosuch
+不输出路径，退出状态为 1
+.SH 参见
+.BR m4sh (1),
+.BR find (1)

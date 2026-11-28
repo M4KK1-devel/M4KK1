@@ -11,7 +11,15 @@
 #include <stdint.h>
 
 #define REGEX_MAX_GROUPS 10
-#define REGEX_MAX_NODES 256
+/* 96 nodes, not 256.  Each node carries a 256-byte character-class
+ * table, so the arena is ~296 bytes per node: at 256 the object was
+ * 76 KB — larger than the 64 KB ring-3 stack (M4K_STACK_SIZE).  A
+ * regex_t local therefore grew the frame straight through the stack
+ * base and into whatever the allocator had put below it; for m4sh that
+ * is its own BSS, which is how `sed` ended up overwriting `cwd`.  96
+ * keeps the object near 28 KB, inside the stack, and still holds far
+ * more than any shell pattern needs. */
+#define REGEX_MAX_NODES 96
 
 typedef struct {
     int start;

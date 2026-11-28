@@ -106,19 +106,12 @@ readdir_cb(uint64_t u64Key, yafs_entry_t value,
                 (pIv->file_type == YAFS_FT_DIR) ? 2
                                                  : 1;
             if (pIv->file_type == YAFS_FT_SYMLINK) {
+                /* The name MUST stay the link's own name.  This used to
+                 * overwrite it with "->target", which made a directory
+                 * listing useless for symlinks: `ls /` showed a file
+                 * called "->/usr/bin" and no glob could ever match
+                 * "bin".  Callers that want the target ask readlink. */
                 pD->type = 3;
-                const char *pTgt = pIv->name;
-                pD->name[0] = '-';
-                pD->name[1] = '>';
-                int pos = 2;
-                while (*pTgt
-                       && pos
-                              < (int)sizeof(pD->name)
-                                    - 1)
-                    pD->name[pos++] = *pTgt++;
-                pD->name[pos] = '\0';
-                pR->written++;
-                return 0;
             }
             mkrn_strncpy(pD->name, pIv->name,
                     sizeof(pD->name) - 1);
@@ -307,10 +300,18 @@ static const struct fhs_entry fhs_tree[] = {
     { "var/tmp",             YAFS_FT_DIR,      NULL },
 };
 
+/* A block holds one inode followed by free space.  For a symlink the
+ * target string is stored in that free space, which leaves inode->name
+ * holding the link's OWN name.  readdir() reports entries from
+ * inode->name, so a link whose target sat in that field was listed
+ * under the target's name and could never be matched or opened. */
+#define YAFS_LINK_TGT_OFF ((int)sizeof(struct yafs_inode_value))
+
 static int
 create_inode(uint64_t *pRoot, uint64_t u64InodeNr,
              uint32_t u32FileType,
-             const char *pName)
+             const char *pName,
+             const char *pTarget)
 {
     uint8_t buf[4096];
     mkrn_memset(buf, 0, sizeof(buf));
@@ -320,6 +321,16 @@ create_inode(uint64_t *pRoot, uint64_t u64InodeNr,
     pIv->link_count = 1;
     mkrn_strncpy(pIv->name, pName, sizeof(pIv->name) - 1);
     pIv->name[sizeof(pIv->name) - 1] = '\0';
+    if (u32FileType == YAFS_FT_SYMLINK && pTarget) {
+        char *pT = (char *)buf + YAFS_LINK_TGT_OFF;
+        int n = 0;
+        while (pTarget[n] && n < 4096 - YAFS_LINK_TGT_OFF - 1) {
+            pT[n] = pTarget[n];
+            n++;
+        }
+        pT[n] = '\0';
+        pIv->size = (uint64_t)n;
+    }
 
     uint64_t u64Lba = mkrn_yafs_dev_alloc_block();
     if (u64Lba == 0)
@@ -547,14 +558,21 @@ restart:
                 || iv.file_type != YAFS_FT_SYMLINK)
                 continue;
 
-            /* Link: splice its target in front of what is left. */
-            if (iv.name[0] != '/' || ++iHops > YAFS_LINK_HOPS)
+            /* Link: splice its target in front of what is left.  The
+             * target lives in the inode block's tail, which
+             * inode_value_read() has just left in g_inode_scratch. */
+            if (++iHops > YAFS_LINK_HOPS)
                 return 0;
             {
+                const char *pTgt =
+                    (const char *)g_inode_scratch
+                    + YAFS_LINK_TGT_OFF;
                 int n = 0;
-                while (iv.name[n]
+                if (pTgt[0] != '/')
+                    return 0;
+                while (pTgt[n]
                        && n < YAFS_PATH_MAX - 2) {
-                    g_link_path[n] = iv.name[n];
+                    g_link_path[n] = pTgt[n];
                     n++;
                 }
                 while (*p == '/')
@@ -589,7 +607,7 @@ mkrn_yafs_mkdir(uint64_t *pRoot,
     if (!pRoot || !pName || !pNewInodeOut)
         return -1;
     if (create_inode(pRoot, u64InodeNr, YAFS_FT_DIR,
-                     pName)
+                     pName, NULL)
         != 0)
         return -1;
     if (create_link(pRoot, u64ParentInode, pName,
@@ -611,6 +629,70 @@ mkrn_yafs_mkdir(uint64_t *pRoot,
     }
     *pNewInodeOut = u64InodeNr;
     return 0;
+}
+
+/* A symlink stores its target in the inode's name field — that is the
+ * convention create_fhs() already relies on for /bin, /home and /root,
+ * and it is what the readdir/getdents follower in vfs.c reads back.
+ * Keeping both writers on the same convention is what makes a
+ * user-created link indistinguishable from an FHS one at lookup time. */
+int
+mkrn_yafs_symlink(uint64_t *pRoot,
+                  uint64_t u64ParentInode,
+                  const char *pName,
+                  const char *pTarget,
+                  uint64_t u64InodeNr)
+{
+    if (!pRoot || !pName || !pTarget)
+        return -1;
+    if (!*pName || !*pTarget)
+        return -1;
+    if (create_inode(pRoot, u64InodeNr, YAFS_FT_SYMLINK,
+                     pName, pTarget)
+        != 0)
+        return -1;
+    if (create_link(pRoot, u64ParentInode, pName,
+                    u64InodeNr)
+        != 0) {
+        bool bDeleted;
+        uint64_t u64Ik = mkrn_yafs_make_key(
+            YAFS_KS_INODE, u64InodeNr);
+        yafs_entry_t lba_val;
+        if (mkrn_yafs_btree_lookup(*pRoot, u64Ik,
+                                   &lba_val) == 0)
+            mkrn_yafs_dev_free_block(lba_val);
+        mkrn_yafs_btree_delete(pRoot, u64Ik,
+                               &bDeleted);
+        return -1;
+    }
+    return 0;
+}
+
+int
+mkrn_yafs_readlink(uint64_t u64RootTree,
+                   uint64_t u64Inode,
+                   char *pBuf,
+                   uint32_t u32Size)
+{
+    struct yafs_inode_value iv;
+
+    if (!pBuf || u32Size == 0)
+        return -1;
+    pBuf[0] = '\0';
+    if (inode_value_read(u64RootTree, u64Inode, &iv) != 0)
+        return -1;
+    if (iv.file_type != YAFS_FT_SYMLINK)
+        return -1;
+    /* Target follows the inode struct in the same block. */
+    const char *pTgt =
+        (const char *)g_inode_scratch + YAFS_LINK_TGT_OFF;
+    uint32_t n = 0;
+    while (n + 1 < u32Size && pTgt[n]) {
+        pBuf[n] = pTgt[n];
+        n++;
+    }
+    pBuf[n] = '\0';
+    return (int)n;
 }
 
 int
@@ -715,7 +797,8 @@ mkrn_yafs_create_fhs(uint64_t *pRootLba)
     int count =
         (int)(sizeof(fhs_tree) / sizeof(fhs_tree[0]));
 
-    if (create_inode(&u64RootTree, 1, YAFS_FT_DIR, "/")
+    if (create_inode(&u64RootTree, 1, YAFS_FT_DIR, "/",
+                     NULL)
         != 0)
         goto err;
 
@@ -763,14 +846,13 @@ mkrn_yafs_create_fhs(uint64_t *pRootLba)
 
         if (u32Type == YAFS_FT_SYMLINK) {
             if (create_inode(&u64RootTree, u64MyInode,
-                             YAFS_FT_SYMLINK,
-                             pTarget ? pTarget : pName)
+                             YAFS_FT_SYMLINK, pName, pTarget)
                 != 0)
                 goto err;
         } else {
             const char *pLabel = pName;
             if (create_inode(&u64RootTree, u64MyInode,
-                             u32Type, pLabel)
+                             u32Type, pLabel, NULL)
                 != 0)
                 goto err;
         }

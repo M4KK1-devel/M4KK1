@@ -63,6 +63,11 @@
 /* Unlike M4K_SYS_SPAWN (which execs and replaces the caller), this
  * creates a second process and returns its pid. */
 #define M4K_SYS_SPAWN_PROC            0x4D000046
+/* Symlink pair.  YAFS has always stored link targets, but only the
+ * built-in FHS table could write them; these two let user space create
+ * and inspect a link the same way it does for a directory. */
+#define M4K_SYS_SYMLINK               0x4D000047
+#define M4K_SYS_READLINK              0x4D000048
 #define M4K_SYS_SETRLIMIT   0x4D000030
 #define M4K_SYS_GETRLIMIT   0x4D000031
 

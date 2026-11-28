@@ -1,0 +1,51 @@
+.\" M4KK1 4P1 - basename.1
+.TH BASENAME 1 "2026-11-28" "M4KK1 1.0" "M4KK1 用户命令"
+.SH 名称
+basename \- 去掉路径中的目录部分
+.SH 概要
+.B basename
+\fI路径\fR [\fI后缀\fR]
+.br
+.B basename
+\fB-s\fR \fI后缀\fR \fI路径\fR...
+.SH 描述
+打印
+.I 路径
+的最后一个分量，即把最后一个斜杠之前的部分全部丢掉。
+.PP
+给出第二个操作数
+.I 后缀
+时，若结果以该后缀结尾，则一并去掉；结果正好等于后缀本身时不去
+（否则
+.B basename /a/.c .c
+会输出空串，POSIX 明确禁止这种行为）。
+.PP
+路径全部由斜杠组成时输出单个
+.B /
+。尾随的斜杠在取分量前已被忽略，
+所以
+.B basename /usr/bin/
+与
+.B basename /usr/bin
+结果相同。
+.TP
+.B -s \fI后缀\fR
+对每个操作数都按该后缀裁剪。与双操作数形式互斥，可以一次处理多个路径。
+.SH 示例
+.TP
+.B basename /usr/bin/m4sh
+输出
+.B m4sh
+.TP
+.B basename /etc/rc.conf .conf
+输出
+.B rc
+.TP
+.B basename -s .c a.c b.c
+输出两行：
+.B a
+与
+.B b
+.SH 参见
+.BR dirname (1),
+.BR which (1)
