@@ -31,6 +31,11 @@ typedef struct {
     uint64_t size_sectors;
     uint64_t offset;
     bool is_dir;
+    /* /dev/null: a sink.  Writes are counted and discarded, reads are
+     * EOF, seek is a no-op that keeps the offset at 0.  Without it
+     * there was no way to say "throw this output away", which is half
+     * of what redirection is for. */
+    bool is_null;
     bool in_use;
 } devfs_file_t;
 
@@ -154,6 +159,25 @@ mkrn_devfs_open(const char *path, int flags, int *out_fd)
         return 0;
     }
 
+    /* /dev/null is a character sink, not a block device: it must be
+     * openable for write by anyone, and it must not go through the
+     * drive/partition parser below. */
+    if (strcmp(p, "dev/null") == 0) {
+        devfs_file_t *df = devfs_alloc_file();
+        if (!df)
+            return -1;
+        df->is_dir = false;
+        df->is_null = true;
+        df->drive = 0;
+        df->start_lba = 0;
+        df->size_sectors = 0;
+        df->offset = 0;
+        mkrn_strncpy(df->name, path, DEVFS_MAX_NAME - 1);
+        df->name[DEVFS_MAX_NAME - 1] = '\0';
+        *out_fd = df->fd;
+        return 0;
+    }
+
     /* Raw disk nodes are block-device access — restrict writes to
      * root.  Reads stay open to all (matches the /sys,/boot policy
      * in mkrn_vfs_open).  flags was previously ignored entirely,
@@ -222,6 +246,8 @@ mkrn_devfs_lseek(int fd, int offset, int whence)
         return -1;
     if (df->is_dir)
         return -1;
+    if (df->is_null)
+        return 0;
 
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
     int64_t new_offset;
@@ -254,6 +280,8 @@ mkrn_devfs_read(int fd, void *buf, uint32_t count)
         return -1;
     if (df->is_dir)
         return -1;
+    if (df->is_null)
+        return 0;               /* /dev/null: always EOF */
 
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
     if (df->offset >= size_bytes)
@@ -314,6 +342,9 @@ mkrn_devfs_write(int fd, const void *buf, uint32_t count)
     if (df->is_dir)
         return -1;
 
+    if (df->is_null)
+        return (int)count;      /* /dev/null: accept and discard */
+
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
     if (df->offset >= size_bytes)
         return 0;
@@ -370,6 +401,14 @@ mkrn_devfs_getdents(int fd, struct mkrn_vfs_dirent *buf, uint32_t max)
         return 0;
 
     uint32_t written = 0;
+
+    if (max > 0) {
+        mkrn_strncpy(buf[written].name, "null", 5);
+        buf[written].type = 0;
+        buf[written].size = 0;
+        written++;
+    }
+
     for (uint8_t d = 0; d < DEVFS_MAX_DRIVES && written < max; d++) {
         if (mkrn_ata_get_sectors(d) == 0)
             continue;

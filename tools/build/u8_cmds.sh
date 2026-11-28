@@ -113,6 +113,22 @@ echo "iso: $ISO"
   echo 'head -n 5 /tmp/mm.txt'
   sleep 3
 
+  echo '### /dev/null and stderr' >&2
+  echo 'echo hello > /dev/null'
+  sleep 2
+  echo 'cat /dev/null'
+  sleep 2
+  echo 'ls /dev'
+  sleep 2
+  echo 'ls /nonexistent 2> /tmp/e.txt'
+  sleep 3
+  echo 'cat /tmp/e.txt'
+  sleep 3
+  echo 'ls /nonexistent > /dev/null 2>&1'
+  sleep 3
+  echo 'echo survived'
+  sleep 2
+
   echo '### cleanup' >&2
   printf 'cd /\n';                    sleep 2
   printf 'rm -rf /tmp/u8\n';          sleep 3

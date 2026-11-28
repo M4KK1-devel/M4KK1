@@ -401,7 +401,26 @@ static void exec_one(const char *line)
     int saved_in = -1, saved_out = -1;
     int restore_in = 0, restore_out = 0;
     int redirect_fd = -1;
-    
+
+    /* There is exactly one output stream here: error messages go to the
+     * same place as normal output, so "2>&1" is already true and
+     * "2>file" means the same as ">file".  Mapping them instead of
+     * ignoring them keeps scripts written elsewhere working, and is
+     * honest — nothing is being claimed that the shell does not do. */
+    for (int i = 0; i < ac; i++) {
+        if (musr_strcmp(argv[i], "2>&1") == 0) {
+            for (int j = i; j < ac - 1; j++)
+                argv[j] = argv[j + 1];
+            ac--;
+            argv[ac] = NULL;
+            i--;
+        } else if (musr_strcmp(argv[i], "2>") == 0) {
+            argv[i] = ">";
+        } else if (musr_strcmp(argv[i], "2>>") == 0) {
+            argv[i] = ">>";
+        }
+    }
+
     for (int i = 0; i < ac; i++) {
         int is_append = 0;
         if (musr_strcmp(argv[i], ">") == 0)
