@@ -16,7 +16,7 @@ if not ISO:
 subprocess.run(["rm", "-f", SER] + [f"{SHOTS}_{i}.ppm" for i in range(4)], check=False)
 
 qemu = subprocess.Popen(
-    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
      "-vga", "std", "-serial", f"file:{SER}",
      "-display", "none", "-qmp", f"tcp:127.0.0.1:{PORT},server,nowait"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -1,0 +1,9 @@
+# M4KK1 Makki (.4df) example — Note persistent schema object (Week 3, 3.jpg) #
+@<logic.4sh>
+
+object (object:schema:object) Note {
+	id: Uuid;
+	body: Text;
+	tags: Set<Text>, Set<Note>;
+	created: Timestamp;
+}

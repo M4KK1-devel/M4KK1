@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: 4P1-Custom
 #
 # Gates, in order of authority:
+#   pr-gates  Week 2/3 PR & Kanban workflow (branch/comments/maintainers/kanban/arch) BLOCKING
 #   test      regression suite (static + build + host unit tests)   BLOCKING
 #   amd64     S4: build long-mode kernel and boot it, fail=0        BLOCKING
 #   selftest  S5/S6: in-kernel white-box assertions, fail=0         BLOCKING
@@ -40,6 +41,36 @@ env:
     grub-pc-bin grub-common xorriso mtools vim-common python3
 
 jobs:
+  pr-gates:
+    name: PR Quality Gates (Week 2 workflow + arch purity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify maintainer registry (checkout_maintainer.py)
+        run: python3 tools/checkout_maintainer.py --list
+
+      - name: Self-test PR gates & arch purity (make check-arch)
+        run: python3 tools/check_pr_gates.py --self-test --run-arch-check
+
+      - name: Self-test Week 3 Kanban tags & L1-L5 rules (7.jpg)
+        run: python3 tools/check_kanban_tags.py --self-test
+
+      - name: Enforce Pull Request gates (branch, comment >=10%, maintainers, AI disclosure)
+        if: github.event_name == 'pull_request'
+        run: >-
+          python3 tools/check_pr_gates.py --pr
+          --base "${{ github.base_ref }}"
+          --branch "${{ github.head_ref }}"
+          --event-path "${{ github.event_path }}"
+          --run-arch-check
+
+      - name: Validate Pull Request Kanban labels (if present)
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_kanban_tags.py --event-path "${{ github.event_path }}"
+
   build:
     name: Build ISO (${{ matrix.tag }})
     runs-on: ubuntu-latest
@@ -129,6 +160,44 @@ jobs:
             output/*amd64*.krn
             output/*amd64*.iso
           if-no-files-found: error
+
+  aarch64:
+    name: E3 AArch64 virt (build + boot, fail=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AArch64 cross-toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu vim-common qemu-system-arm
+
+      - name: Build AArch64 kernel + EL0 userland
+        run: bash tools/build/build_aarch64.sh
+
+      - name: Boot on QEMU virt and assert AARCH64 SELFTEST SUMMARY fail=0
+        timeout-minutes: 10
+        run: bash tools/testing/test_aarch64.sh
+
+  riscv64:
+    name: E4 RISC-V 64 virt (build + boot, fail=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RISC-V 64 cross-toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu vim-common qemu-system-misc
+
+      - name: Build RISC-V 64 kernel + U-mode userland
+        run: bash tools/build/build_riscv64.sh
+
+      - name: Boot on QEMU virt and assert RISCV64 SELFTEST SUMMARY fail=0
+        timeout-minutes: 10
+        run: bash tools/testing/test_riscv64.sh
 
   selftest:
     name: S5/S6 in-kernel self-test (fail=0)

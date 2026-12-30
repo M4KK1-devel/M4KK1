@@ -12,7 +12,7 @@ DUMP = "/tmp/cp_comp.bin"
 CP_COMP = 0x60a024
 
 subprocess.run(["rm","-f",QMP,SER,DUMP],check=False)
-proc = subprocess.Popen(["qemu-system-i386","-boot","d","-cdrom",ISO,"-m","512",
+proc = subprocess.Popen(["qemu-system-i386","-boot","d","-cdrom",ISO,"-m","2048",
   "-display","none","-serial","file:"+SER,"-qmp","unix:%s,server=on,nowait"%QMP],
   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 print("booting...",flush=True)

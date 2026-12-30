@@ -1,11 +1,8 @@
 /*
  * M4KK1 4P1 - tcp.c
- * Description: Minimal TCP client-side implementation: SYN connect,
- * established send/receive with a single in-order byte stream per
- * connection, and FIN close.  Enough for HTTP GET (wget).
- *
- * No retransmission, no window scaling, no congestion control: this
- * runs over the QEMU user-mode backend where loss is not modelled.
+ * Description: TCP client + passive server implementation: SYN connect,
+ *              listen/accept passive handshake, established in-order byte
+ *              stream per connection, and FIN close.
  *
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
@@ -39,15 +36,19 @@ typedef enum {
     TS_SYN_SENT,
     TS_ESTABLISHED,
     TS_FIN_WAIT,
-    TS_CLOSE_WAIT
+    TS_CLOSE_WAIT,
+    TS_LISTEN,
+    TS_SYN_RCVD
 } tcp_state_t;
 
-#define TCP_MAX_CONNS 4
+#define TCP_MAX_CONNS 16
 #define TCP_RX_BUF    4096
 
 typedef struct {
     uint8_t  used;
     uint8_t  state;
+    int8_t   parent_listen;
+    uint8_t  accepted;
     uint32_t remote_ip;
     uint16_t local_port;
     uint16_t remote_port;
@@ -62,18 +63,15 @@ static uint16_t tcp_next_port = 1024;
 
 void mkrn_tcp_init(void)
 {
-    for (int i = 0; i < TCP_MAX_CONNS; i++)
+    for (int i = 0; i < TCP_MAX_CONNS; i++) {
         tcp_conns[i].used = 0;
+        tcp_conns[i].state = TS_CLOSED;
+        tcp_conns[i].parent_listen = -1;
+        tcp_conns[i].accepted = 0;
+    }
     tcp_next_port = 1024;
 }
 
-/* IPv4 pseudo-header checksum for TCP.
- * All additions happen in a byte-swapped domain: payload words are
- * loaded as native LE u16 from network-order bytes (a self-consistent
- * swap), so the pseudo-header fields must enter the sum swapped too
- * (htonl-passed src/dst already are; proto and len must be <<8).
- * The final ~sum stored LE lands on the wire byte-swapped back to
- * the RFC order, matching what the IP header checksum does. */
 static uint16_t tcp_checksum(uint32_t src, uint32_t dst,
                              uint8_t *payload, uint16_t len)
 {
@@ -88,7 +86,7 @@ static uint16_t tcp_checksum(uint32_t src, uint32_t dst,
     sum += (dst >> 16) & 0xFFFF;
     sum += dst & 0xFFFF;
     sum += 6U << 8;        /* protocol TCP, swapped domain */
-    sum += (uint32_t)len << 8;
+    sum += (uint32_t)htons(len);
     while (sum >> 16)
         sum = (sum & 0xFFFF) + (sum >> 16);
     return (uint16_t)(~sum);
@@ -112,8 +110,10 @@ static int tcp_emit(tcp_conn_t *c, uint8_t flags,
     h->urgent = 0;
     for (uint16_t i = 0; i < len; i++)
         pkt[20 + i] = data[i];
-    h->checksum = tcp_checksum(htonl(mkrn_net_get_ip()),
-                               htonl(c->remote_ip), pkt, 20 + len);
+    uint32_t sip = (c->remote_ip == 0x7F000001u) ? 0x7F000001u
+                                                 : mkrn_net_get_ip();
+    h->checksum = tcp_checksum(htonl(sip), htonl(c->remote_ip),
+                               pkt, 20 + len);
     /* data consumes sequence space */
     if (flags & TCP_SYN)
         c->snd_nxt++;
@@ -137,9 +137,13 @@ int mkrn_tcp_connect(uint32_t remote_ip, uint16_t remote_port)
         return -1;
     c->used = 1;
     c->state = TS_SYN_SENT;
+    c->parent_listen = -1;
+    c->accepted = 1;
     c->remote_ip = remote_ip;
     c->remote_port = remote_port;
     c->local_port = tcp_next_port++;
+    if (tcp_next_port < 1024)
+        tcp_next_port = 1024;
     c->snd_nxt = 0x1000;
     c->rcv_nxt = 0;
     c->rlen = 0;
@@ -148,6 +152,72 @@ int mkrn_tcp_connect(uint32_t remote_ip, uint16_t remote_port)
         return -1;
     }
     return (int)(c - tcp_conns);
+}
+
+int mkrn_tcp_listen(uint16_t local_port)
+{
+    if (local_port == 0)
+        return -1;
+    for (int i = 0; i < TCP_MAX_CONNS; i++) {
+        if (tcp_conns[i].used && tcp_conns[i].state == TS_LISTEN
+            && tcp_conns[i].local_port == local_port)
+            return -1;
+    }
+    tcp_conn_t *c = 0;
+    for (int i = 0; i < TCP_MAX_CONNS; i++) {
+        if (!tcp_conns[i].used) {
+            c = &tcp_conns[i];
+            break;
+        }
+    }
+    if (!c)
+        return -1;
+    c->used = 1;
+    c->state = TS_LISTEN;
+    c->parent_listen = -1;
+    c->accepted = 1;
+    c->remote_ip = 0;
+    c->local_port = local_port;
+    c->remote_port = 0;
+    c->snd_nxt = 0;
+    c->rcv_nxt = 0;
+    c->rlen = 0;
+    return (int)(c - tcp_conns);
+}
+
+int mkrn_tcp_accept(int listen_id, u32 *peer_ip, u16 *peer_port)
+{
+    if (listen_id < 0 || listen_id >= TCP_MAX_CONNS)
+        return -1;
+    tcp_conn_t *l = &tcp_conns[listen_id];
+    if (!l->used || l->state != TS_LISTEN)
+        return -1;
+
+    for (int i = 0; i < TCP_MAX_CONNS; i++) {
+        tcp_conn_t *c = &tcp_conns[i];
+        if (c->used && c->parent_listen == (int8_t)listen_id
+            && !c->accepted
+            && (c->state == TS_ESTABLISHED || c->state == TS_CLOSE_WAIT)) {
+            c->accepted = 1;
+            if (peer_ip)
+                *peer_ip = c->remote_ip;
+            if (peer_port)
+                *peer_port = c->remote_port;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int mkrn_tcp_get_peer(int id, u32 *peer_ip, u16 *peer_port)
+{
+    if (id < 0 || id >= TCP_MAX_CONNS || !tcp_conns[id].used)
+        return -1;
+    if (peer_ip)
+        *peer_ip = tcp_conns[id].remote_ip;
+    if (peer_port)
+        *peer_port = tcp_conns[id].remote_port;
+    return 0;
 }
 
 int mkrn_tcp_send(int id, const uint8_t *data, int len)
@@ -202,11 +272,26 @@ int mkrn_tcp_close(int id)
     if (id < 0 || id >= TCP_MAX_CONNS || !tcp_conns[id].used)
         return -1;
     tcp_conn_t *c = &tcp_conns[id];
+    if (c->state == TS_LISTEN) {
+        /* Tear down any unaccepted children of this listener. */
+        for (int i = 0; i < TCP_MAX_CONNS; i++) {
+            if (tcp_conns[i].used && tcp_conns[i].parent_listen == (int8_t)id
+                && !tcp_conns[i].accepted) {
+                tcp_conns[i].used = 0;
+                tcp_conns[i].state = TS_CLOSED;
+            }
+        }
+        c->used = 0;
+        c->state = TS_CLOSED;
+        return 0;
+    }
     if (c->state == TS_ESTABLISHED) {
         tcp_emit(c, TCP_FIN | TCP_ACK, 0, 0);
         c->state = TS_FIN_WAIT;
+        c->used = 0;
         return 0;
     }
+    c->state = TS_CLOSED;
     c->used = 0;
     return 0;
 }
@@ -222,30 +307,36 @@ void mkrn_tcp_handle_packet(uint8_t *packet, uint16_t len,
     if (hdrlen < 20 || hdrlen > len)
         return;
 
+    uint16_t sport = ntohs(h->src_port);
+    uint16_t dport = ntohs(h->dst_port);
+
+    /* Pass 1: active / handshaking connections */
     for (int i = 0; i < TCP_MAX_CONNS; i++) {
         tcp_conn_t *c = &tcp_conns[i];
-        if (!c->used || c->remote_ip != src_ip)
+        if (!c->used || c->state == TS_LISTEN)
             continue;
-        if (ntohs(h->dst_port) != c->local_port)
+        if (c->remote_ip != src_ip || dport != c->local_port)
             continue;
-        /* QEMU user networking (slirp) acts as a NAT proxy: the
-         * SYN-ACK comes back from slirp's own ephemeral port, not
-         * the original destination port.  While shaking hands,
-         * match on local port + remote IP only, then latch the
-         * peer's actual source port. */
         if (c->state == TS_SYN_SENT) {
-            if (ntohs(h->src_port) != c->remote_port)
-                c->remote_port = ntohs(h->src_port);
-        } else if (ntohs(h->src_port) != c->remote_port) {
+            if (sport != c->remote_port)
+                c->remote_port = sport;
+        } else if (sport != c->remote_port) {
             continue;
         }
 
         if (c->state == TS_SYN_SENT && (h->flags & TCP_SYN)
             && (h->flags & TCP_ACK)) {
             c->rcv_nxt = ntohl(h->seq) + 1;
-            tcp_emit(c, TCP_ACK, 0, 0);
             c->state = TS_ESTABLISHED;
+            tcp_emit(c, TCP_ACK, 0, 0);
             return;
+        }
+        if (c->state == TS_SYN_RCVD && (h->flags & TCP_ACK)) {
+            c->state = TS_ESTABLISHED;
+            /* Process any piggybacked payload below if present */
+            uint16_t dlen = len - hdrlen;
+            if (dlen == 0)
+                return;
         }
         if (h->flags & TCP_RST) {
             c->state = TS_CLOSED;
@@ -267,7 +358,6 @@ void mkrn_tcp_handle_packet(uint8_t *packet, uint16_t len,
                     c->rcv_nxt = seq + dlen;
                     tcp_emit(c, TCP_ACK, 0, 0);
                 } else {
-                    /* out-of-order: ACK the expected seq (no retry) */
                     tcp_emit(c, TCP_ACK, 0, 0);
                 }
             }
@@ -277,6 +367,38 @@ void mkrn_tcp_handle_packet(uint8_t *packet, uint16_t len,
                 if (c->state == TS_ESTABLISHED)
                     c->state = TS_CLOSE_WAIT;
             }
+            return;
+        }
+    }
+
+    /* Pass 2: passive listening sockets on incoming SYN */
+    if ((h->flags & TCP_SYN) && !(h->flags & TCP_ACK)) {
+        for (int i = 0; i < TCP_MAX_CONNS; i++) {
+            tcp_conn_t *l = &tcp_conns[i];
+            if (!l->used || l->state != TS_LISTEN || l->local_port != dport)
+                continue;
+            /* Allocate child connection slot */
+            int child_idx = -1;
+            for (int j = 0; j < TCP_MAX_CONNS; j++) {
+                if (!tcp_conns[j].used) {
+                    child_idx = j;
+                    break;
+                }
+            }
+            if (child_idx < 0)
+                return;
+            tcp_conn_t *ch = &tcp_conns[child_idx];
+            ch->used = 1;
+            ch->state = TS_SYN_RCVD;
+            ch->parent_listen = (int8_t)i;
+            ch->accepted = 0;
+            ch->remote_ip = src_ip;
+            ch->local_port = l->local_port;
+            ch->remote_port = sport;
+            ch->snd_nxt = 0x5000u + (uint32_t)child_idx * 0x1000u;
+            ch->rcv_nxt = ntohl(h->seq) + 1;
+            ch->rlen = 0;
+            tcp_emit(ch, TCP_SYN | TCP_ACK, 0, 0);
             return;
         }
     }

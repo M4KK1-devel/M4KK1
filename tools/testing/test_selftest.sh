@@ -21,13 +21,15 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 ISO="${1:-}"
-if [ -z "$ISO" ]; then
+if [ -z "$ISO" ] && [ "${M4K_REUSE_ISO:-0}" = "1" ]; then
     ISO="$(ls -t output/*full-test*.iso 2>/dev/null | head -1 || true)"
 fi
 if [ -z "$ISO" ] || [ ! -f "$ISO" ]; then
-    echo "-- no full-test ISO, building one"
-    bash tools/build/build_krn.sh --full-test >/tmp/m4k-selftest-build.log 2>&1 || {
-        echo "BUILD FAILED (see /tmp/m4k-selftest-build.log)"; exit 1; }
+    echo "-- building fresh full-test ISO"
+    BUILD_LOG="$(mktemp /tmp/m4k-selftest-build.XXXXXX.log)"
+    bash tools/build/build_krn.sh --full-test >"$BUILD_LOG" 2>&1 || {
+        echo "BUILD FAILED (see $BUILD_LOG)"; tail -n 30 "$BUILD_LOG"; exit 1; }
+    rm -f "$BUILD_LOG"
     ISO="$(ls -t output/*full-test*.iso | head -1)"
 fi
 
@@ -41,7 +43,7 @@ trap 'rm -f "$SER" "$DISK"' EXIT
 bash tools/build/mkdisk.sh --force --out "$DISK" >/dev/null || exit 1
 
 echo "-- booting $ISO"
-timeout 180 "$QEMU" -boot d -cdrom "$ISO" -m 512 -display none \
+timeout 180 "$QEMU" -boot d -cdrom "$ISO" -m 2048 -display none \
     -drive file="$DISK",format=raw,if=ide,index=0 \
     -serial file:"$SER" -monitor none -no-reboot >/dev/null 2>&1 &
 qpid=$!

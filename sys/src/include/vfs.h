@@ -19,6 +19,7 @@ struct yafs_inode_value;
 #define M4K_VFS_MAX_FDS     1024
 #define M4K_VFS_MAX_MOUNTS  16
 
+#ifndef M4K_O_RDONLY
 #define M4K_O_RDONLY        0x00000001
 #define M4K_O_WRONLY        0x00000002
 #define M4K_O_RDWR          0x00000004
@@ -26,6 +27,7 @@ struct yafs_inode_value;
 #define M4K_O_EXCL          0x00000200
 #define M4K_O_TRUNC         0x00001000
 #define M4K_O_APPEND        0x00002000
+#endif
 #define M4K_O_DIRECTORY     0x00004000
 
 #define M4K_SEEK_SET        0
@@ -158,6 +160,17 @@ int mkrn_vfs_close(int fd);
  * Return: New file offset, -1 on error
  */
 int mkrn_vfs_lseek(int fd, int offset, int whence);
+
+/**
+ * mkrn_vfs_pread - Positional read that leaves the fd offset alone
+ * @fd: File descriptor (regular YAFS file)
+ * @buf: Destination
+ * @count: Bytes to read
+ * @offset: File offset
+ *
+ * Return: Bytes read, -1 on error
+ */
+int mkrn_vfs_pread(int fd, void *buf, uint32_t count, uint32_t offset);
 
 /**
  * mkrn_vfs_mount - Mount a filesystem
@@ -322,6 +335,11 @@ int mkrn_check_access(struct yafs_inode_value *inode, uint32_t mode);
 int mkrn_vfs_chmod(const char *path, uint32_t mode);
 int mkrn_vfs_chown(const char *path, uint32_t uid, uint32_t gid);
 int mkrn_vfs_access(const char *path, int mode);
+
+/* ── Week 3: Atomic Operations via YAFS CoW Snapshots (1.jpg) ── */
+int mkrn_vfs_atomic_begin(uint32_t *out_snap_root);
+int mkrn_vfs_atomic_commit(void);
+int mkrn_vfs_atomic_rollback(uint32_t snap_root);
 
 /* ── ProcFS hooks ── */
 

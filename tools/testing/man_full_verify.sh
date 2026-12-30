@@ -26,7 +26,7 @@ echo "ISO=$ISO"
   printf 'man musr_getpwnam\n'; sleep 5
   printf 'man sead\n'; sleep 5
   sleep 2
-} | timeout 150 qemu-system-i386 -cdrom "$ISO" -m 512 \
+} | timeout 150 qemu-system-i386 -cdrom "$ISO" -m 2048 \
     -nographic -serial mon:stdio -no-reboot -display none > "$LOG" 2>&1
 
 echo "=== install ==="

@@ -61,11 +61,13 @@ while [[ $# -gt 0 ]]; do
         --help) usage; exit 0 ;;
         --version)
             if [ -f VERSION ]; then
-                MAJOR=$(grep ^MAJOR= VERSION | cut -d= -f2)
-                MINOR=$(grep ^MINOR= VERSION | cut -d= -f2)
-                PATCH=$(grep ^PATCH= VERSION | cut -d= -f2)
-                BUILD=$(grep ^BUILD= VERSION | cut -d= -f2)
-                echo "M4KK1 Build v${MAJOR}.${MINOR}.${PATCH} (build ${BUILD})"
+                MAJOR=$(grep ^MAJOR= VERSION | cut -d= -f2 | tr -d '\r')
+                MINOR=$(grep ^MINOR= VERSION | cut -d= -f2 | tr -d '\r')
+                PATCH=$(grep ^PATCH= VERSION | cut -d= -f2 | tr -d '\r')
+                BUILD=$(grep ^BUILD= VERSION | cut -d= -f2 | tr -d '\r')
+                DATE=$(grep ^DATE= VERSION | cut -d= -f2 | tr -d '\r')
+                CODENAME=$(grep ^CODENAME= VERSION | cut -d= -f2 | tr -d '\r')
+                echo "M4KK1 ${MAJOR}.${MINOR}.${PATCH}, build:${BUILD}, date:${DATE:-20261205}, codename:\"${CODENAME:-Irregular Fix}\""
             else
                 echo "M4KK1 Build v0.0.0"
             fi
@@ -143,10 +145,34 @@ if [ -f VERSION ]; then
     MINOR=$(grep ^MINOR= VERSION | cut -d= -f2 | tr -d '\r')
     PATCH=$(grep ^PATCH= VERSION | cut -d= -f2 | tr -d '\r')
     BUILD=$(grep ^BUILD= VERSION | cut -d= -f2 | tr -d '\r')
+    DATE=$(grep ^DATE= VERSION | cut -d= -f2 | tr -d '\r')
+    CODENAME=$(grep ^CODENAME= VERSION | cut -d= -f2 | tr -d '\r')
     CLASSIFIER=$(grep ^CLASSIFIER= VERSION | cut -d= -f2 | tr -d '\r')
+    DATE=${DATE:-20261205}
+    CODENAME=${CODENAME:-Irregular Fix}
 else
-    MAJOR=0; MINOR=0; PATCH=0; BUILD=0; CLASSIFIER=dev
+    MAJOR=0; MINOR=0; PATCH=0; BUILD=0; DATE=20261205; CODENAME="Dev"; CLASSIFIER=dev
 fi
+
+VER_DEFINES=""
+cat > sys/src/include/m4k_version.h <<EOF
+/* Auto-generated from VERSION by tools/build/build_krn.sh */
+#ifndef _M4KK1_VERSION_H_
+#define _M4KK1_VERSION_H_
+
+#define M4K_VERSION_MAJOR    ${MAJOR}
+#define M4K_VERSION_MINOR    ${MINOR}
+#define M4K_VERSION_PATCH    ${PATCH}
+#define M4K_VERSION_BUILD    ${BUILD}
+#define M4K_VERSION_DATE     "${DATE}"
+#define M4K_VERSION_CODENAME "${CODENAME}"
+#define M4K_VERSION_TYPE     "${CLASSIFIER}"
+#define M4K_VERSION_SHORT    "${MAJOR}.${MINOR}.${PATCH}"
+#define M4K_VERSION_LABEL    "${MAJOR}.${MINOR}.${PATCH} build ${BUILD}"
+#define M4K_VERSION_FULL     "${MAJOR}.${MINOR}.${PATCH}, build:${BUILD}, date:${DATE}, codename:\"${CODENAME}\""
+
+#endif /* _M4KK1_VERSION_H_ */
+EOF
 
 # Build ISO name per versions_standard.md (mode-tagged)
 if [ -n "$CLASSIFIER" ]; then
@@ -183,6 +209,14 @@ fi
 AS=nasm
 LD=ld
 CFLAGS="-Wall -Wextra -O2 -g -ffreestanding -nostdlib -nostdinc -m32 -mno-sse -mno-sse2 -mno-mmx -std=gnu99 -fno-stack-protector -fno-pic -fno-pie"
+# Bochs VBE and the fixed-size Sprach surfaces must agree. At 32 bpp
+# every listed mode fits one 4 MiB surface arena slot.
+case "${M4K_DESKTOP_SIZE:-800x600}" in
+    800x600) ;;
+    1024x768) MODE_DEFINES="$MODE_DEFINES -DM4K_FB_WIDTH=1024 -DM4K_FB_HEIGHT=768" ;;
+    1280x800) MODE_DEFINES="$MODE_DEFINES -DM4K_FB_WIDTH=1280 -DM4K_FB_HEIGHT=800" ;;
+    *) echo "Unsupported M4K_DESKTOP_SIZE" >&2; exit 2 ;;
+esac
 CFLAGS="$CFLAGS $MODE_DEFINES"
 CFLAGS="$CFLAGS -I$PWD/sys/src/include -I$PWD/include -I$PWD/init -I$PWD/sys/src/arch/m4kk1/include -I$PWD/sys/src/fs/yafs/include -I$PWD/sys/src/drivers/mouse -I$PWD/sys/src/drivers/keyboard -I$PWD/sys/src/kernel/drivers"
 ASFLAGS="-f elf32"
@@ -190,8 +224,7 @@ LDFLAGS="-T $PWD/sys/src/init/linker.ld -nostdlib -z max-page-size=0x1000 -m elf
 
 OBJDIR=build_objs
 mkdir -p $OBJDIR
-mkdir -p "$OUTPUT_DIR"
-rm -f "$OUTPUT_DIR"/*.krn "$OUTPUT_DIR"/*.iso
+mkdir -p "$OUTPUT_DIR" "$OUTPUT_DIR/modes/$BUILD_MODE"
 
 # === Clean ./usr/bin/ before build ===
 if [ -d ./usr/bin ]; then
@@ -220,6 +253,9 @@ $KCC $CFLAGS -c sys/src/kernel/signal.c -o $OBJDIR/signal.o
 # White-box self-tests: body is empty unless -DM4K_SELFTEST (full-test).
 $KCC $CFLAGS -c sys/src/kernel/selftest.c -o $OBJDIR/selftest.o
 $KCC $CFLAGS -c sys/src/kernel/namespace.c -o $OBJDIR/namespace.o
+$KCC $CFLAGS -c sys/src/kernel/clipboard.c -o $OBJDIR/clipboard.o
+$KCC $CFLAGS -c sys/src/kernel/sysbus.c -o $OBJDIR/sysbus.o
+$KCC $CFLAGS -c sys/src/kernel/cap_handle.c -o $OBJDIR/cap_handle.o
 $KCC $CFLAGS -c sys/src/kernel/syscall/mkrn_syscall.c -o $OBJDIR/mkrn_syscall.o
 $KCC $CFLAGS -c sys/src/kernel/session.c -o $OBJDIR/session.o
 $KCC $CFLAGS -c sys/src/kernel/vfs/mkrn_vfs_perms.c -o $OBJDIR/mkrn_vfs_perms.o
@@ -233,10 +269,13 @@ $KCC $CFLAGS -c sys/src/kernel/shell.c -o $OBJDIR/shell.o
 
 echo "=== Compiling driver files ==="
 $KCC $CFLAGS -c sys/src/drivers/console.c -o $OBJDIR/console.o
+$KCC $CFLAGS -c sys/src/drivers/input/input.c -o $OBJDIR/input.o
 $KCC $CFLAGS -c sys/src/drivers/mouse/mouse.c -o $OBJDIR/mouse.o
 $KCC $CFLAGS -c sys/src/drivers/keyboard/keyboard.c -o $OBJDIR/keyboard.o
 $KCC $CFLAGS -c sys/src/kernel/drivers/pci.c -o $OBJDIR/pci.o
 $KCC $CFLAGS -c sys/src/kernel/drivers/ata.c -o $OBJDIR/ata.o
+$KCC $CFLAGS -c sys/src/kernel/drivers/ahci.c -o $OBJDIR/ahci.o
+$KCC $CFLAGS -c sys/src/kernel/drivers/nvme.c -o $OBJDIR/nvme.o
 $KCC $CFLAGS -c sys/src/kernel/drivers/sb16.c -o $OBJDIR/sb16.o
 
 echo "=== Compiling network stack ==="
@@ -244,12 +283,21 @@ $KCC $CFLAGS -c sys/src/net/e1000.c -o $OBJDIR/e1000.o
 $KCC $CFLAGS -c sys/src/net/net.c -o $OBJDIR/net.o
 $KCC $CFLAGS -c sys/src/net/arp.c -o $OBJDIR/arp.o
 $KCC $CFLAGS -c sys/src/net/tcp.c -o $OBJDIR/tcp.o
+$KCC $CFLAGS -c sys/src/net/udp.c -o $OBJDIR/udp.o
+$KCC $CFLAGS -c sys/src/net/dns.c -o $OBJDIR/dns.o
+$KCC $CFLAGS -c sys/src/net/socket.c -o $OBJDIR/socket.o
 $KCC $CFLAGS -c sys/src/kernel/syscall/syscall_net.c -o $OBJDIR/syscall_net.o
 
 echo "=== Compiling MM files ==="
 $KCC $CFLAGS -c sys/src/mm/memory.c -o $OBJDIR/memory.o
+$KCC $CFLAGS -c sys/src/mm/paging.c -o $OBJDIR/paging.o
+$KCC $CFLAGS -c sys/src/mm/passby.c -o $OBJDIR/passby.o
+$KCC $CFLAGS -c sys/src/mm/surface.c -o $OBJDIR/surface.o
+$KCC $CFLAGS -c sys/src/kernel/uaccess.c -o $OBJDIR/uaccess.o
 
 echo "=== Compiling arch files ==="
+$KCC $CFLAGS -c sys/src/arch/m4kk1/mmu.c -o $OBJDIR/mmu.o
+$KCC $CFLAGS -c sys/src/arch/m4kk1/power.c -o $OBJDIR/power.o
 $KCC $CFLAGS -c sys/src/arch/m4kk1/timer.c -o $OBJDIR/timer.o
 $KCC $CFLAGS -c sys/src/arch/m4kk1/gdt.c -o $OBJDIR/gdt_c.o
 $KCC $CFLAGS -c sys/src/arch/m4kk1/idt.c -o $OBJDIR/idt_c.o
@@ -262,14 +310,47 @@ echo "=== Assembling init entry ==="
 $AS $ASFLAGS sys/src/init/entry.asm -o $OBJDIR/entry.o
 
 if [ "$NEED_USER" = 1 ]; then
-echo "=== Building M4SH userspace shell ==="
+echo "=== Building M4K libc runtime (libpcc.a, crt0.o, *_pcc.o) ==="
 M4SH_CFLAGS="-ffreestanding -nostdlib -nostdinc -m32 -mno-sse -std=gnu99 -fno-stack-protector -fno-pic -fno-pie -Isys/src/include"
 M4SH_CFLAGS="$M4SH_CFLAGS $MODE_DEFINES"
 M4SH_CFLAGS="$M4SH_CFLAGS -I$PWD/sys/src/include -I$PWD/include -I$PWD/sys/src/arch/m4kk1/include -I$PWD/m4sh -Isys/src/include -I$PWD/usr/src/lib/m4k_libc/include"
 # PCC 编译产物需要编译器运行时（__divdi3 等），等价于 gcc 隐式链接的 libgcc
-PCC_RUNTIME="$PWD/usr/src/lib/m4k_libc/libpcc.a"
+# 先生成运行时库、crt0.o 与 5 个 libc 对象，再链接 M4SH、sysmon、PCC 等消费者（R1-01）
+PCC_LIBC_DIR="$PWD/usr/src/lib/m4k_libc"
+PCC_RUNTIME="$PCC_LIBC_DIR/libpcc.a"
+$UCC $M4SH_CFLAGS -c "$PCC_LIBC_DIR/pcc_runtime.c" -o "$PCC_LIBC_DIR/pcc_runtime.o"
+ar rcs "$PCC_RUNTIME" "$PCC_LIBC_DIR/pcc_runtime.o"
+as --32 "$PCC_LIBC_DIR/crt0.s" -o "$PCC_LIBC_DIR/crt0.o"
+for _libc_part in stdio string stdlib unistd errno; do
+    $UCC $M4SH_CFLAGS -c "$PCC_LIBC_DIR/${_libc_part}.c" -o "$PCC_LIBC_DIR/${_libc_part}_pcc.o"
+done
+
+echo "=== Building M4SH userspace shell ==="
+# Standalone multi-file apps live in subdirectories usr/src/cmd/<app>/*.c
+# and are automatically excluded from m4sh built-ins via `! -path 'usr/src/cmd/*/*'`.
+M4SH_SRCS="$(find m4sh usr/src/cmd -name '*.c' -type f \
+    ! -path 'm4sh/login/*' \
+    ! -path 'usr/src/cmd/*/*' \
+    ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' \
+    ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' \
+    ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' \
+    ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' \
+    ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/calc_gui.c' \
+    ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' \
+    ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' \
+    ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' \
+    ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' \
+    ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/cmd/autonomous_gui.c' \
+    ! -path 'usr/src/cmd/saves_gui.c' ! -path 'usr/src/cmd/todo_gui.c' \
+    ! -path 'usr/src/cmd/pkgmgr_gui.c' ! -path 'usr/src/cmd/mail_gui.c' \
+    ! -path 'usr/src/cmd/extras_gui.c' ! -path 'usr/src/cmd/stacks_gui.c' \
+    ! -path 'usr/src/cmd/office_gui.c' ! -path 'usr/src/cmd/turing_gui.c' \
+    ! -path 'usr/src/cmd/qemu_gui.c' ! -path 'usr/src/cmd/init_guide.c' \
+    ! -path 'usr/src/cmd/wiretrap_gui.c' ! -path 'usr/src/cmd/bench_gui.c' \
+    ! -path 'usr/src/cmd/m2_suite_gui.c' ! -path 'usr/src/cmd/diff_gui.c' \
+    ! -path 'usr/src/lib/*' | sort)"
 OBJS=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $M4SH_SRCS; do
     o="${f%.c}.o"
     $UCC $M4SH_CFLAGS -c "$f" -o "$o"
     OBJS="$OBJS $o"
@@ -282,7 +363,7 @@ echo "=== Building M4SHG (graphical-terminal shell) ==="
 # and skips the serial login gate.  Linked at 0x1000000 so the exec'd
 # image never overlaps any live process (see m4sh/m4shg.ld).
 OBJS_G=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $M4SH_SRCS; do
     o="${f%.c}.g.o"
     $UCC $M4SH_CFLAGS -DM4SH_GRAPHICAL -c "$f" -o "$o"
     OBJS_G="$OBJS_G $o"
@@ -297,7 +378,7 @@ echo "=== Building M4SHT (serial test shell, full-test builds) ==="
 # (observed: EIP in set_env mid-instruction -> GPF).  This variant is
 # spawned by MDM under M4K_TEST_AUTOLOGIN for headless shell tests.
 OBJS_T=""
-for f in $(find m4sh usr/src/cmd -name '*.c' -type f ! -path 'm4sh/login/*' ! -path 'usr/src/cmd/mdm.c' ! -path 'usr/src/cmd/mdm_mini.c' ! -path 'usr/src/cmd/flip_test.c' ! -path 'usr/src/cmd/heaptest.c' ! -path 'usr/src/cmd/copland.c' ! -path 'usr/src/cmd/cptest.c' ! -path 'usr/src/cmd/terminal.c' ! -path 'usr/src/cmd/fm.c' ! -path 'usr/src/cmd/altr.c' ! -path 'usr/src/cmd/altr/*' ! -path 'usr/src/cmd/calc_gui.c' ! -path 'usr/src/cmd/clock_gui.c' ! -path 'usr/src/cmd/logview.c' ! -path 'usr/src/cmd/info_gui.c' ! -path 'usr/src/cmd/sysmon.c' ! -path 'usr/src/cmd/mpl4yer.c' ! -path 'usr/src/cmd/cal_gui.c' ! -path 'usr/src/cmd/disk_gui.c' ! -path 'usr/src/cmd/pref_gui.c' ! -path 'usr/src/cmd/uikit_demo.c' ! -path 'usr/src/lib/*' | sort); do
+for f in $M4SH_SRCS; do
     o="${f%.c}.t.o"
     $UCC $M4SH_CFLAGS -DM4SH_NO_LOGIN_GATE -c "$f" -o "$o"
     OBJS_T="$OBJS_T $o"
@@ -361,7 +442,11 @@ echo "=== Building Copland (display server) ELF ==="
 $UCC $M4SH_CFLAGS -c usr/src/lib/libgui.c -o usr/src/lib/libgui.o
 $UCC $M4SH_CFLAGS -c sys/src/copland/copland_proto.c -o sys/src/copland/copland_proto.o
 $UCC $M4SH_CFLAGS -c sys/src/copland/compositor.c -o sys/src/copland/compositor.o
-$UCC $M4SH_CFLAGS -c usr/src/cmd/copland.c -o usr/src/cmd/copland.o
+COPLAND_EXTRA_CFLAGS=""
+if [ "${SPRACH_FPS_DIAG:-0}" = "1" ]; then
+    COPLAND_EXTRA_CFLAGS="-DSPRACH_FPS_DIAG"
+fi
+$UCC $M4SH_CFLAGS $COPLAND_EXTRA_CFLAGS -c usr/src/cmd/copland.c -o usr/src/cmd/copland.o
 $LD -m elf_i386 -T usr/src/cmd/copland.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/copland.elf usr/src/cmd/copland.o sys/src/copland/compositor.o sys/src/copland/copland_proto.o usr/src/lib/libgui.o $PCC_RUNTIME
 echo "   Copland ELF: usr/src/cmd/copland.elf ($(stat -c%s usr/src/cmd/copland.elf) bytes)"
 
@@ -370,10 +455,46 @@ $UCC $M4SH_CFLAGS -c usr/src/cmd/cptest.c -o usr/src/cmd/cptest.o
 $LD -m elf_i386 -T usr/src/cmd/cptest.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/cptest.elf usr/src/cmd/cptest.o sys/src/copland/copland_proto.o usr/src/lib/libgui.o $PCC_RUNTIME
 echo "   CPTEST ELF: usr/src/cmd/cptest.elf ($(stat -c%s usr/src/cmd/cptest.elf) bytes)"
 
+# Universal userspace app builder: supports BOTH multi-file directories
+# (usr/src/cmd/<name>/*.c, main.c compiled/linked first so _start lands at base)
+# and legacy single-file apps (usr/src/cmd/<name>.c).
+# Usage: build_user_app <name> [extra_objs...]
+build_user_app() {
+    local app="$1"
+    shift
+    local ld_script=""
+    local objs=""
+    if [ -d "usr/src/cmd/${app}" ]; then
+        if [ -f "usr/src/cmd/${app}/${app}.ld" ]; then
+            ld_script="usr/src/cmd/${app}/${app}.ld"
+        elif [ -f "usr/src/cmd/${app}.ld" ]; then
+            ld_script="usr/src/cmd/${app}.ld"
+        fi
+        if [ -f "usr/src/cmd/${app}/main.c" ]; then
+            $UCC $M4SH_CFLAGS -Iusr/src/cmd -I"usr/src/cmd/${app}" \
+                -c "usr/src/cmd/${app}/main.c" -o "usr/src/cmd/${app}/main.o"
+            objs="usr/src/cmd/${app}/main.o"
+        fi
+        for sf in $(ls "usr/src/cmd/${app}"/*.c 2>/dev/null | sort); do
+            [ -f "$sf" ] || continue
+            [ "$(basename "$sf")" = "main.c" ] && continue
+            local obj="${sf%.c}.o"
+            $UCC $M4SH_CFLAGS -Iusr/src/cmd -I"usr/src/cmd/${app}" \
+                -c "$sf" -o "$obj"
+            objs="$objs $obj"
+        done
+    else
+        ld_script="usr/src/cmd/${app}.ld"
+        $UCC $M4SH_CFLAGS -c "usr/src/cmd/${app}.c" -o "usr/src/cmd/${app}.o"
+        objs="usr/src/cmd/${app}.o"
+    fi
+    $LD -m elf_i386 -T "$ld_script" -nostdlib -z max-page-size=0x1000 \
+        -o "usr/src/cmd/${app}.elf" $objs "$@" $PCC_RUNTIME
+    echo "   ${app} ELF: usr/src/cmd/${app}.elf ($(stat -c%s "usr/src/cmd/${app}.elf") bytes)"
+}
+
 echo "=== Building Terminal (graphical terminal emulator) ELF ==="
-$UCC $M4SH_CFLAGS -c usr/src/cmd/terminal.c -o usr/src/cmd/terminal.o
-$LD -m elf_i386 -T usr/src/cmd/terminal.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/terminal.elf usr/src/cmd/terminal.o $PCC_RUNTIME
-echo "   Terminal ELF: usr/src/cmd/terminal.elf ($(stat -c%s usr/src/cmd/terminal.elf) bytes)"
+build_user_app terminal
 
 echo "=== Building File Manager (tabbed graphical FM) ELF ==="
 # icons.c: shared pixel-icon library, linked into the standalone
@@ -382,68 +503,33 @@ echo "=== Building File Manager (tabbed graphical FM) ELF ==="
 # tools/build/gen_icons.py from the icon asset tree).
 $UCC $M4SH_CFLAGS -c usr/src/lib/icons.c -o usr/src/lib/icons.o
 $UCC $M4SH_CFLAGS -c usr/src/lib/icons_data.c -o usr/src/lib/icons_data.o
+$UCC $M4SH_CFLAGS -c usr/src/lib/sf_symbols.c -o usr/src/lib/sf_symbols.o
 
-$UCC $M4SH_CFLAGS -c usr/src/cmd/fm.c -o usr/src/cmd/fm.o
-$LD -m elf_i386 -T usr/src/cmd/fm.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/fm.elf usr/src/cmd/fm.o usr/src/lib/icons.o usr/src/lib/icons_data.o $PCC_RUNTIME
-echo "   File Manager ELF: usr/src/cmd/fm.elf ($(stat -c%s usr/src/cmd/fm.elf) bytes)"
+build_user_app fm usr/src/lib/icons.o usr/src/lib/icons_data.o usr/src/lib/sf_symbols.o
 
 echo "=== Building ALTR (text editor) ELF ==="
-# ALTR2 (VSCode-style rewrite): modular build under usr/src/cmd/altr/
-ALTR_SRC=usr/src/cmd/altr
-ALTR_OBJS=""
-for m in main draw buf files syntax keys; do
-    $UCC $M4SH_CFLAGS -I$ALTR_SRC/.. -c $ALTR_SRC/$m.c -o $ALTR_SRC/$m.o
-    ALTR_OBJS="$ALTR_OBJS $ALTR_SRC/$m.o"
+build_user_app altr
+
+echo "=== Building GUI Suite ELFs ==="
+for app in clock_gui logview info_gui cal_gui disk_gui; do
+    build_user_app "$app"
 done
-$LD -m elf_i386 -T $ALTR_SRC/altr.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/altr.elf $ALTR_OBJS $PCC_RUNTIME
-echo "   ALTR ELF: usr/src/cmd/altr.elf ($(stat -c%s usr/src/cmd/altr.elf) bytes)"
+for app in calc_gui mpl4yer pref_gui; do
+    build_user_app "$app" usr/src/lib/sf_symbols.o
+done
 
-echo "=== Building CALC GUI (calculator) ELF ==="
-$UCC $M4SH_CFLAGS -c usr/src/cmd/calc_gui.c -o usr/src/cmd/calc_gui.o
-$LD -m elf_i386 -T usr/src/cmd/calc_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/calc_gui.elf usr/src/cmd/calc_gui.o $PCC_RUNTIME
-echo "   CALC GUI ELF: usr/src/cmd/calc_gui.elf ($(stat -c%s usr/src/cmd/calc_gui.elf) bytes)"
-# === GUI apps (guiapp.h clients; unique load addresses) ===
-$UCC $M4SH_CFLAGS -c usr/src/cmd/clock_gui.c -o usr/src/cmd/clock_gui.o
-$LD -m elf_i386 -T usr/src/cmd/clock_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/clock_gui.elf usr/src/cmd/clock_gui.o $PCC_RUNTIME
-echo "   CLOCK ELF: usr/src/cmd/clock_gui.elf ($(stat -c%s usr/src/cmd/clock_gui.elf) bytes)"
-
-$UCC $M4SH_CFLAGS -c usr/src/cmd/logview.c -o usr/src/cmd/logview.o
-$LD -m elf_i386 -T usr/src/cmd/logview.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/logview.elf usr/src/cmd/logview.o $PCC_RUNTIME
-echo "   LOGVIEW ELF: usr/src/cmd/logview.elf ($(stat -c%s usr/src/cmd/logview.elf) bytes)"
-
-$UCC $M4SH_CFLAGS -c usr/src/cmd/info_gui.c -o usr/src/cmd/info_gui.o
-$LD -m elf_i386 -T usr/src/cmd/info_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/info_gui.elf usr/src/cmd/info_gui.o $PCC_RUNTIME
-echo "   INFO ELF: usr/src/cmd/info_gui.elf ($(stat -c%s usr/src/cmd/info_gui.elf) bytes)"
-
-# === Desktop suite apps (2026-09): sysmon/mpl4yer/cal/disk/pref ===
-$UCC $M4SH_CFLAGS -c usr/src/cmd/sysmon.c -o usr/src/cmd/sysmon.o
-$LD -m elf_i386 -T usr/src/cmd/sysmon.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/sysmon.elf usr/src/cmd/sysmon.o \
+build_user_app sysmon \
+    usr/src/lib/sf_symbols.o \
     usr/src/lib/m4k_libc/stdio_pcc.o usr/src/lib/m4k_libc/string_pcc.o \
     usr/src/lib/m4k_libc/stdlib_pcc.o usr/src/lib/m4k_libc/unistd_pcc.o \
-    usr/src/lib/m4k_libc/errno_pcc.o $PCC_RUNTIME
-echo "   SYSMON ELF: usr/src/cmd/sysmon.elf ($(stat -c%s usr/src/cmd/sysmon.elf) bytes)"
+    usr/src/lib/m4k_libc/errno_pcc.o
 
-$UCC $M4SH_CFLAGS -c usr/src/cmd/mpl4yer.c -o usr/src/cmd/mpl4yer.o
-$LD -m elf_i386 -T usr/src/cmd/mpl4yer.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/mpl4yer.elf usr/src/cmd/mpl4yer.o $PCC_RUNTIME
-echo "   MPL4YER ELF: usr/src/cmd/mpl4yer.elf ($(stat -c%s usr/src/cmd/mpl4yer.elf) bytes)"
+build_user_app uikit_demo usr/src/lib/libui.o
 
-$UCC $M4SH_CFLAGS -c usr/src/cmd/cal_gui.c -o usr/src/cmd/cal_gui.o
-$LD -m elf_i386 -T usr/src/cmd/cal_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/cal_gui.elf usr/src/cmd/cal_gui.o $PCC_RUNTIME
-echo "   CAL ELF: usr/src/cmd/cal_gui.elf ($(stat -c%s usr/src/cmd/cal_gui.elf) bytes)"
-
-$UCC $M4SH_CFLAGS -c usr/src/cmd/disk_gui.c -o usr/src/cmd/disk_gui.o
-$LD -m elf_i386 -T usr/src/cmd/disk_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/disk_gui.elf usr/src/cmd/disk_gui.o $PCC_RUNTIME
-echo "   DISK ELF: usr/src/cmd/disk_gui.elf ($(stat -c%s usr/src/cmd/disk_gui.elf) bytes)"
-
-$UCC $M4SH_CFLAGS -c usr/src/cmd/pref_gui.c -o usr/src/cmd/pref_gui.o
-$LD -m elf_i386 -T usr/src/cmd/pref_gui.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/pref_gui.elf usr/src/cmd/pref_gui.o $PCC_RUNTIME
-echo "   PREF ELF: usr/src/cmd/pref_gui.elf ($(stat -c%s usr/src/cmd/pref_gui.elf) bytes)"
-
-# UI Kit gallery: renders every libui widget in every state.  Doubles as
-# the visual regression fixture (one screenshot covers all controls).
-$UCC $M4SH_CFLAGS -c usr/src/cmd/uikit_demo.c -o usr/src/cmd/uikit_demo.o
-$LD -m elf_i386 -T usr/src/cmd/uikit_demo.ld -nostdlib -z max-page-size=0x1000 -o usr/src/cmd/uikit_demo.elf usr/src/cmd/uikit_demo.o usr/src/lib/libui.o $PCC_RUNTIME
-echo "   UIKIT ELF: usr/src/cmd/uikit_demo.elf ($(stat -c%s usr/src/cmd/uikit_demo.elf) bytes)"
+# === 2026-12 Manuscript Tier I / II / III & Week 2 GUI apps ===
+for app in stacks_gui autonomous_gui saves_gui todo_gui pkgmgr_gui mail_gui extras_gui office_gui turing_gui qemu_gui init_guide wiretrap_gui bench_gui m2_suite_gui diff_gui; do
+    build_user_app "$app"
+done
 
 # Entry-point sanity: every fixed-address GUI app links with ENTRY(_start)
 # and carries no C runtime, so an app that defines only `main` silently
@@ -508,13 +594,21 @@ fi
 if [ "${SPRACH_FOCUS_DEBUG:-0}" = "1" ]; then
     UCC_FLAGS_ZIG="$UCC_FLAGS_ZIG -DSPRACH_FOCUS_DEBUG"
 fi
+SPRACH_MOD_OBJS="usr/src/sprach/sprach.o"
 $UCC $M4SH_CFLAGS $UCC_FLAGS_ZIG -c usr/src/sprach/sprach.c -o usr/src/sprach/sprach.o
+for sf in $(ls usr/src/sprach/sp_*.c 2>/dev/null | sort); do
+    [ -f "$sf" ] || continue
+    sobj="${sf%.c}.o"
+    $UCC $M4SH_CFLAGS $UCC_FLAGS_ZIG -c "$sf" -o "$sobj"
+    SPRACH_MOD_OBJS="$SPRACH_MOD_OBJS $sobj"
+done
 for m in stack; do
     $UCC $M4SH_CFLAGS -c "usr/src/sprach/sprach_mode_${m}.c" -o "usr/src/sprach/sprach_mode_${m}.o"
     $UCC $M4SH_CFLAGS -c sys/src/copland/copland_proto.c -o usr/src/sprach/copland_proto.o
+    $UCC $M4SH_CFLAGS -c m4sh/lib/pwd.c -o usr/src/sprach/pwd_sprach.o
     $LD -m elf_i386 -T usr/src/sprach/sprach.ld -nostdlib -z max-page-size=0x1000 \
         -o "usr/src/sprach/sprach_${m}" \
-        "usr/src/sprach/sprach.o" "usr/src/sprach/sprach_mode_${m}.o" usr/src/lib/icons.o usr/src/lib/icons_data.o usr/src/lib/libgui.o usr/src/sprach/copland_proto.o $SPR_DRAW_OBJS $PCC_RUNTIME
+        $SPRACH_MOD_OBJS "usr/src/sprach/sprach_mode_${m}.o" usr/src/lib/icons.o usr/src/lib/icons_data.o usr/src/lib/sf_symbols.o usr/src/lib/libgui.o usr/src/sprach/copland_proto.o usr/src/sprach/pwd_sprach.o $SPR_DRAW_OBJS $PCC_RUNTIME
     echo "   Sprach ${m} ELF: usr/src/sprach/sprach_${m} ($(stat -c%s "usr/src/sprach/sprach_${m}") bytes)"
 done
 cp -f usr/src/sprach/sprach_stack ./usr/bin/sprach
@@ -524,11 +618,6 @@ cp -f usr/src/sprach/sprach_stack ./usr/bin/sprach
 echo "=== Building PCC (self-hosted C compiler) ELF ==="
 $UCC $M4SH_CFLAGS -c usr/src/tools/pcc/pcc.c -o usr/src/tools/pcc/pcc.o
 $UCC $M4SH_CFLAGS -c usr/src/tools/pcc/pcc_shims.c -o usr/src/tools/pcc/pcc_shims.o
-$UCC $M4SH_CFLAGS -c usr/src/lib/m4k_libc/stdio.c -o usr/src/lib/m4k_libc/stdio_pcc.o
-$UCC $M4SH_CFLAGS -c usr/src/lib/m4k_libc/string.c -o usr/src/lib/m4k_libc/string_pcc.o
-$UCC $M4SH_CFLAGS -c usr/src/lib/m4k_libc/stdlib.c -o usr/src/lib/m4k_libc/stdlib_pcc.o
-$UCC $M4SH_CFLAGS -c usr/src/lib/m4k_libc/unistd.c -o usr/src/lib/m4k_libc/unistd_pcc.o
-$UCC $M4SH_CFLAGS -c usr/src/lib/m4k_libc/errno.c -o usr/src/lib/m4k_libc/errno_pcc.o
 $LD -m elf_i386 -T usr/src/tools/pcc/pcc.ld -nostdlib -z max-page-size=0x1000 \
     -o usr/src/tools/pcc/pcc.elf usr/src/lib/m4k_libc/crt0.o usr/src/tools/pcc/pcc.o \
     usr/src/tools/pcc/pcc_shims.o \
@@ -670,6 +759,58 @@ sed 's/usr_src_cmd_uikit_demo_elf/uikit_init_elf/g; s/usr_src_cmd_uikit_demo_elf
 rm -f init/uikit_elf_.c
 echo "   Generated init/uikit_elf.c"
 
+xxd -i usr/src/cmd/stacks_gui.elf > init/stacks_elf_.c
+sed 's/usr_src_cmd_stacks_gui_elf/stacks_init_elf/g; s/usr_src_cmd_stacks_gui_elf_len/stacks_init_elf_len/g' init/stacks_elf_.c > init/stacks_elf.c
+rm -f init/stacks_elf_.c
+echo "   Generated init/stacks_elf.c"
+
+xxd -i usr/src/cmd/autonomous_gui.elf > init/autonomous_elf_.c
+sed 's/usr_src_cmd_autonomous_gui_elf/autonomous_init_elf/g; s/usr_src_cmd_autonomous_gui_elf_len/autonomous_init_elf_len/g' init/autonomous_elf_.c > init/autonomous_elf.c
+rm -f init/autonomous_elf_.c
+echo "   Generated init/autonomous_elf.c"
+
+xxd -i usr/src/cmd/saves_gui.elf > init/saves_elf_.c
+sed 's/usr_src_cmd_saves_gui_elf/saves_init_elf/g; s/usr_src_cmd_saves_gui_elf_len/saves_init_elf_len/g' init/saves_elf_.c > init/saves_elf.c
+rm -f init/saves_elf_.c
+echo "   Generated init/saves_elf.c"
+
+xxd -i usr/src/cmd/todo_gui.elf > init/todog_elf_.c
+sed 's/usr_src_cmd_todo_gui_elf/todog_init_elf/g; s/usr_src_cmd_todo_gui_elf_len/todog_init_elf_len/g' init/todog_elf_.c > init/todog_elf.c
+rm -f init/todog_elf_.c
+echo "   Generated init/todog_elf.c"
+
+xxd -i usr/src/cmd/pkgmgr_gui.elf > init/pkgmgr_gui_elf_.c
+sed 's/usr_src_cmd_pkgmgr_gui_elf/pkgmgr_gui_init_elf/g; s/usr_src_cmd_pkgmgr_gui_elf_len/pkgmgr_gui_init_elf_len/g' init/pkgmgr_gui_elf_.c > init/pkgmgr_gui_elf.c
+rm -f init/pkgmgr_gui_elf_.c
+echo "   Generated init/pkgmgr_gui_elf.c"
+
+xxd -i usr/src/cmd/mail_gui.elf > init/mail_elf_.c
+sed 's/usr_src_cmd_mail_gui_elf/mail_init_elf/g; s/usr_src_cmd_mail_gui_elf_len/mail_init_elf_len/g' init/mail_elf_.c > init/mail_elf.c
+rm -f init/mail_elf_.c
+echo "   Generated init/mail_elf.c"
+
+xxd -i usr/src/cmd/extras_gui.elf > init/extras_elf_.c
+sed 's/usr_src_cmd_extras_gui_elf/extras_init_elf/g; s/usr_src_cmd_extras_gui_elf_len/extras_init_elf_len/g' init/extras_elf_.c > init/extras_elf.c
+rm -f init/extras_elf_.c
+echo "   Generated init/extras_elf.c"
+
+xxd -i usr/src/cmd/office_gui.elf > init/office_elf_.c
+sed 's/usr_src_cmd_office_gui_elf/office_init_elf/g; s/usr_src_cmd_office_gui_elf_len/office_init_elf_len/g' init/office_elf_.c > init/office_elf.c
+rm -f init/office_elf_.c
+echo "   Generated init/office_elf.c"
+
+xxd -i usr/src/cmd/turing_gui.elf > init/turing_elf_.c
+sed 's/usr_src_cmd_turing_gui_elf/turing_init_elf/g; s/usr_src_cmd_turing_gui_elf_len/turing_init_elf_len/g' init/turing_elf_.c > init/turing_elf.c
+rm -f init/turing_elf_.c
+echo "   Generated init/turing_elf.c"
+
+for w2app in qemu_gui init_guide wiretrap_gui bench_gui m2_suite_gui diff_gui; do
+    xxd -i "usr/src/cmd/${w2app}.elf" > "init/${w2app}_elf_.c"
+    sed "s/usr_src_cmd_${w2app}_elf/${w2app}_init_elf/g; s/usr_src_cmd_${w2app}_elf_len/${w2app}_init_elf_len/g" "init/${w2app}_elf_.c" > "init/${w2app}_elf.c"
+    rm -f "init/${w2app}_elf_.c"
+    echo "   Generated init/${w2app}_elf.c"
+done
+
 
 
 for m in stack; do
@@ -739,6 +880,21 @@ cp -f usr/src/cmd/cal_gui.elf ./usr/bin/cal
 cp -f usr/src/cmd/disk_gui.elf ./usr/bin/disk
 cp -f usr/src/cmd/pref_gui.elf ./usr/bin/pref
 cp -f usr/src/cmd/uikit_demo.elf ./usr/bin/uikit_demo
+cp -f usr/src/cmd/stacks_gui.elf ./usr/bin/stacks
+cp -f usr/src/cmd/autonomous_gui.elf ./usr/bin/autonomous
+cp -f usr/src/cmd/saves_gui.elf ./usr/bin/saves
+cp -f usr/src/cmd/todo_gui.elf ./usr/bin/todog
+cp -f usr/src/cmd/pkgmgr_gui.elf ./usr/bin/pkgmgr_gui
+cp -f usr/src/cmd/mail_gui.elf ./usr/bin/mail
+cp -f usr/src/cmd/extras_gui.elf ./usr/bin/extras
+cp -f usr/src/cmd/office_gui.elf ./usr/bin/office
+cp -f usr/src/cmd/turing_gui.elf ./usr/bin/turing
+cp -f usr/src/cmd/qemu_gui.elf ./usr/bin/qemu_gui
+cp -f usr/src/cmd/init_guide.elf ./usr/bin/init_guide
+cp -f usr/src/cmd/wiretrap_gui.elf ./usr/bin/wiretrap_gui
+cp -f usr/src/cmd/bench_gui.elf ./usr/bin/bench_gui
+cp -f usr/src/cmd/m2_suite_gui.elf ./usr/bin/m2_suite_gui
+cp -f usr/src/cmd/diff_gui.elf ./usr/bin/diff_gui
 cp -f usr/src/tools/pcc/pcc.elf ./usr/bin/pcc
 cp -f usr/src/tools/pcc/pcc.elf ./usr/bin/cc
 cp -f usr/src/cmd/heaptest.elf ./usr/bin/heaptest
@@ -757,7 +913,7 @@ for f in usr/src/cmd/*.elf; do
     # names; a second copy under <name>.elf just bloats the ISO with
     # byte-identical duplicates.
     case "$base" in
-    fm|copland|terminal|altr|mdm|flip_test|calc_gui|cptest|mdm_mini)
+    fm|copland|terminal|altr|mdm|flip_test|calc_gui|cptest|mdm_mini|stacks_gui|autonomous_gui|saves_gui|todo_gui|pkgmgr_gui|mail_gui|extras_gui|office_gui|turing_gui|qemu_gui|init_guide|wiretrap_gui|bench_gui|m2_suite_gui|diff_gui)
         continue ;;
     esac
     [ -f "$f" ] && cp -f "$f" ./usr/bin/ || true
@@ -796,6 +952,21 @@ $KCC $CFLAGS -c init/sprach_stack_elf.c -o $OBJDIR/sprach_stack_elf.o
 $KCC $CFLAGS -c init/pcc_elf.c -o $OBJDIR/pcc_elf.o
 $KCC $CFLAGS -c init/heaptest_elf.c -o $OBJDIR/heaptest_elf.o
 $KCC $CFLAGS -c init/uikit_elf.c -o $OBJDIR/uikit_elf.o
+$KCC $CFLAGS -c init/stacks_elf.c -o $OBJDIR/stacks_elf.o
+$KCC $CFLAGS -c init/autonomous_elf.c -o $OBJDIR/autonomous_elf.o
+$KCC $CFLAGS -c init/saves_elf.c -o $OBJDIR/saves_elf.o
+$KCC $CFLAGS -c init/todog_elf.c -o $OBJDIR/todog_elf.o
+$KCC $CFLAGS -c init/pkgmgr_gui_elf.c -o $OBJDIR/pkgmgr_gui_elf.o
+$KCC $CFLAGS -c init/mail_elf.c -o $OBJDIR/mail_elf.o
+$KCC $CFLAGS -c init/extras_elf.c -o $OBJDIR/extras_elf.o
+$KCC $CFLAGS -c init/office_elf.c -o $OBJDIR/office_elf.o
+$KCC $CFLAGS -c init/turing_elf.c -o $OBJDIR/turing_elf.o
+$KCC $CFLAGS -c init/qemu_gui_elf.c -o $OBJDIR/qemu_gui_elf.o
+$KCC $CFLAGS -c init/init_guide_elf.c -o $OBJDIR/init_guide_elf.o
+$KCC $CFLAGS -c init/wiretrap_gui_elf.c -o $OBJDIR/wiretrap_gui_elf.o
+$KCC $CFLAGS -c init/bench_gui_elf.c -o $OBJDIR/bench_gui_elf.o
+$KCC $CFLAGS -c init/m2_suite_gui_elf.c -o $OBJDIR/m2_suite_gui_elf.o
+$KCC $CFLAGS -c init/diff_gui_elf.c -o $OBJDIR/diff_gui_elf.o
 fi
 $KCC $CFLAGS -c init/man_pages.c -o $OBJDIR/man_pages.o
 if [ "$NEED_RECOVERY" = 1 ]; then
@@ -833,17 +1004,29 @@ KRN_OBJS="$OBJDIR/entry.o \
     $OBJDIR/process.o \
     $OBJDIR/execve.o \
     $OBJDIR/console.o \
+    $OBJDIR/input.o \
     $OBJDIR/mouse.o \
     $OBJDIR/keyboard.o \
     $OBJDIR/pci.o \
     $OBJDIR/ata.o \
+    $OBJDIR/ahci.o \
+    $OBJDIR/nvme.o \
     $OBJDIR/sb16.o \
     $OBJDIR/e1000.o \
     $OBJDIR/net.o \
     $OBJDIR/arp.o \
     $OBJDIR/tcp.o \
+    $OBJDIR/udp.o \
+    $OBJDIR/dns.o \
+    $OBJDIR/socket.o \
     $OBJDIR/syscall_net.o \
     $OBJDIR/memory.o \
+    $OBJDIR/mmu.o \
+    $OBJDIR/power.o \
+    $OBJDIR/paging.o \
+    $OBJDIR/passby.o \
+    $OBJDIR/surface.o \
+    $OBJDIR/uaccess.o \
     $OBJDIR/timer.o \
     $OBJDIR/gdt_c.o \
     $OBJDIR/gdt_asm.o \
@@ -860,6 +1043,9 @@ KRN_OBJS="$OBJDIR/entry.o \
     $OBJDIR/signal.o \
     $OBJDIR/selftest.o \
     $OBJDIR/namespace.o \
+    $OBJDIR/clipboard.o \
+    $OBJDIR/sysbus.o \
+    $OBJDIR/cap_handle.o \
     $OBJDIR/mkrn_syscall.o \
     $OBJDIR/session.o \
     $OBJDIR/mkrn_vfs_perms.o \
@@ -892,6 +1078,21 @@ if [ "$NEED_GRAPHICS" = 1 ]; then
     $OBJDIR/sprach_stack_elf.o \
     $OBJDIR/pcc_elf.o \
     $OBJDIR/uikit_elf.o \
+    $OBJDIR/stacks_elf.o \
+    $OBJDIR/autonomous_elf.o \
+    $OBJDIR/saves_elf.o \
+    $OBJDIR/todog_elf.o \
+    $OBJDIR/pkgmgr_gui_elf.o \
+    $OBJDIR/mail_elf.o \
+    $OBJDIR/extras_elf.o \
+    $OBJDIR/office_elf.o \
+    $OBJDIR/turing_elf.o \
+    $OBJDIR/qemu_gui_elf.o \
+    $OBJDIR/init_guide_elf.o \
+    $OBJDIR/wiretrap_gui_elf.o \
+    $OBJDIR/bench_gui_elf.o \
+    $OBJDIR/m2_suite_gui_elf.o \
+    $OBJDIR/diff_gui_elf.o \
     $OBJDIR/heaptest_elf.o"
 fi
 if [ "$NEED_USER" = 1 ]; then
@@ -928,13 +1129,41 @@ menuentry "M4KK1" {
     boot
 }
 GRUB
- rm -f "$OUTPUT_DIR/$ISO_NAME"
- if grub-mkrescue -o "$OUTPUT_DIR/$ISO_NAME" "$ISODIR" 2>/tmp/m4kk1_grub_err.txt; then
-     echo "=== ISO built: $OUTPUT_DIR/$ISO_NAME ($(stat -c%s "$OUTPUT_DIR/$ISO_NAME") bytes) ==="
- else
-     echo "WARNING: ISO build failed (grub-mkrescue needs mtools/mformat)."
-     echo "         Kernel is still available: $OUTPUT_DIR/m4kk1.krn"
-     echo "         Boot it directly: qemu-system-i386 -kernel $OUTPUT_DIR/m4kk1.krn -serial stdio"
-     cat /tmp/m4kk1_grub_err.txt >&2
- fi
+TMP_ISO="$ISODIR/out.iso"
+if grub-mkrescue -o "$TMP_ISO" "$ISODIR" 2>/tmp/m4kk1_grub_err.txt; then
+    mv -f "$TMP_ISO" "$OUTPUT_DIR/$ISO_NAME"
+    ISO_BYTES=$(stat -c%s "$OUTPUT_DIR/$ISO_NAME")
+    ISO_MIB=$(( (ISO_BYTES + 1048575) / 1048576 ))
+    ISO_SHA256=$(sha256sum "$OUTPUT_DIR/$ISO_NAME" | awk '{print $1}')
+    MODE_DIR="$OUTPUT_DIR/modes/$BUILD_MODE"
+    mkdir -p "$MODE_DIR"
+    cp -f "$OUTPUT_DIR/$ISO_NAME" "$MODE_DIR/$ISO_NAME"
+    cp -f "$OUTPUT_DIR/m4kk1.krn" "$MODE_DIR/m4kk1.krn"
+    cat > "$MODE_DIR/manifest.txt" <<MANIFEST
+mode=$BUILD_MODE
+iso=$ISO_NAME
+bytes=$ISO_BYTES
+sha256=$ISO_SHA256
+version=${MAJOR}.${MINOR}.${PATCH}.${BUILD}
+date=${DATE}
+MANIFEST
+    echo "=== ISO built: $OUTPUT_DIR/$ISO_NAME ($ISO_BYTES bytes, sha256=$ISO_SHA256) ==="
+    if [ "$BUILD_MODE" != "full-test" ]; then
+        W3_BRANCH="${M4K_GIT_BRANCH:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo ahead)}"
+        W3_BRANCH=$(printf '%s' "$W3_BRANCH" | tr '/ ' '__')
+        W3_ARCH="${M4K_ARCH:-i386}"
+        W3_ISO_NAME="${MAJOR}.${MINOR}.${PATCH}.${BUILD}_${DATE}_${W3_BRANCH}-${W3_ARCH}-${BUILD_MODE}_${ISO_MIB}MiB.iso"
+        cp -f "$OUTPUT_DIR/$ISO_NAME" "$OUTPUT_DIR/$W3_ISO_NAME"
+        echo "$W3_ISO_NAME" > "$OUTPUT_DIR/LATEST_WEEK3_ISO.txt"
+        echo "$ISO_NAME" > "$OUTPUT_DIR/LATEST_ISO.txt"
+        echo "=== Week 3 canonical ISO: $OUTPUT_DIR/$W3_ISO_NAME ==="
+    else
+        echo "=== Test ISO isolated (formal LATEST pointers unchanged) ==="
+    fi
+else
+    echo "ERROR: ISO build failed (grub-mkrescue needs mtools/mformat)." >&2
+    cat /tmp/m4kk1_grub_err.txt >&2
+    rm -rf "$ISODIR" /tmp/m4kk1_grub_err.txt
+    exit 1
+fi
 rm -rf "$ISODIR" /tmp/m4kk1_grub_err.txt

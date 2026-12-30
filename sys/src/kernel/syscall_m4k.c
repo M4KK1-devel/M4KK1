@@ -24,6 +24,11 @@
 #include <stdint.h>
 #include <string.h>
 #include <elf.h>
+#include <surface.h>
+#include <passby.h>
+#include <clipboard.h>
+#include <sysbus.h>
+#include <power.h>
 
 extern char mkrn_keyboard_get_char(void);
 extern bool mkrn_keyboard_has_char(void);
@@ -198,6 +203,24 @@ const char *m4k_syscall_get_name(uint32_t num)
         case M4K_SYS_GET_KEYBOARD_EVENT: return "m4k_get_keyboard_event";
         case M4K_SYS_GFX_BLIT: return "m4k_gfx_blit";
         case M4K_SYS_GFX_BLIT_STRIDE: return "m4k_gfx_blit_stride";
+        case M4K_SYS_GFX_BACKDROP_BLUR: return "m4k_gfx_backdrop_blur";
+        case M4K_SYS_CLIPBOARD_SET: return "m4k_clipboard_set";
+        case M4K_SYS_CLIPBOARD_GET: return "m4k_clipboard_get";
+        case M4K_SYS_CLIPBOARD_INFO: return "m4k_clipboard_info";
+        case M4K_SYS_DISPLAY_ROUTE: return "m4k_display_route";
+        case M4K_SYS_SURFACE_OWNER: return "m4k_surface_owner";
+        case M4K_SYS_BUS_PUBLISH: return "m4k_bus_publish";
+        case M4K_SYS_BUS_READ: return "m4k_bus_read";
+        case M4K_SYS_BUS_QUERY: return "m4k_bus_query";
+        case M4K_SYS_BUS_NOTIFY: return "m4k_bus_notify";
+        case M4K_SYS_BUS_MEDIA: return "m4k_bus_media";
+        case M4K_SYS_BUS_BYPASS: return "m4k_bus_bypass";
+        case M4K_SYS_POWER: return "m4k_power";
+        case M4K_SYS_BRIGHTNESS: return "m4k_brightness";
+        case M4K_SYS_AUDIO_CTL: return "m4k_audio_ctl";
+        case M4K_SYS_AUDIO_PLAY: return "m4k_audio_play";
+        case M4K_SYS_FB_READ: return "m4k_fb_read";
+        case M4K_SYS_GFX_BLIT_SCALED: return "m4k_gfx_blit_scaled";
         case M4K_SYS_FILL_GRADIENT: return "m4k_fill_gradient";
         case M4K_SYS_BEEP: return "m4k_beep";
         case M4K_SYS_PLAY_PCM: return "m4k_play_pcm";
@@ -343,32 +366,43 @@ static uint32_t m4k_syscall_read_impl(uint32_t arg1, uint32_t arg2, uint32_t arg
                                       uint32_t arg4, uint32_t arg5)
 {
     (void)arg4; (void)arg5;
-    uint32_t fd = arg1;
+    int fd = (int)arg1;
     void *buf = (void *)arg2;
     uint32_t count = arg3;
 
-    if (fd == 0 && buf) {
-        /* Stub: read from console */
-        return 0;
-    }
-    return 0x4D000003;
+    if (!buf)
+        return (uint32_t)-1;
+    int r = mkrn_vfs_read(fd, buf, count);
+    if (r >= 0)
+        return (uint32_t)r;
+    return (uint32_t)-1;
 }
 
 static uint32_t m4k_syscall_write_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
                                        uint32_t arg4, uint32_t arg5)
 {
     (void)arg4; (void)arg5;
-    uint32_t fd = arg1;
+    int fd = (int)arg1;
     const void *buf = (const void *)arg2;
     uint32_t count = arg3;
 
-    if (fd == 1 && buf) {
-        const char *str = (const char *)buf;
-        for (uint32_t i = 0; i < count && str[i]; i++)
-            mkrn_console_put_char(str[i]);
+    if (!buf)
+        return (uint32_t)-1;
+    /* Try VFS first (redirected stdout/stderr or regular files) */
+    int r = mkrn_vfs_write(fd, buf, count);
+    if (r >= 0)
+        return (uint32_t)r;
+    /* Console fallback for stdout/stderr: honor exact binary byte count
+     * without stopping early on embedded NUL bytes (R2-14). */
+    if (fd == 1 || fd == 2) {
+        const unsigned char *p = (const unsigned char *)buf;
+        for (uint32_t i = 0; i < count; i++) {
+            if (p[i] != '\0')
+                mkrn_console_put_char((char)p[i]);
+        }
         return count;
     }
-    return 0x4D000003;
+    return (uint32_t)-1;
 }
 
 static uint32_t m4k_syscall_fork_st_impl(uint32_t arg1, uint32_t arg2, uint32_t arg3,
@@ -507,6 +541,76 @@ static uint32_t m4k_syscall_getpriority_impl(uint32_t arg1, uint32_t arg2,
     if (prio < 0)
         return (uint32_t)-M4K_EINVAL;
     return (uint32_t)prio;
+}
+
+/* ── Surface arena (passby): cross-process pixel buffers ── */
+static uint32_t m4k_syscall_surface_alloc_impl(uint32_t arg1, uint32_t arg2,
+                                               uint32_t arg3, uint32_t arg4,
+                                               uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    uint32_t va = m4k_surface_alloc(arg1);
+    return va ? va : (uint32_t)-M4K_ENOMEM;
+}
+
+/** Query an attached surface without copying pixels into the caller. */
+static uint32_t m4k_syscall_surface_owner_impl(uint32_t va, uint32_t b,
+		uint32_t c, uint32_t d, uint32_t e) {
+	(void)b; (void)c; (void)d; (void)e;
+	return (uint32_t)mkrn_surface_owner(va);
+}
+
+static uint32_t m4k_syscall_surface_free_impl(uint32_t arg1, uint32_t arg2,
+                                              uint32_t arg3, uint32_t arg4,
+                                              uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    return m4k_surface_free(arg1) == 0 ? 0u : (uint32_t)-M4K_EINVAL;
+}
+
+static uint32_t m4k_syscall_surface_attach_all_impl(uint32_t arg1,
+                                                    uint32_t arg2,
+                                                    uint32_t arg3,
+                                                    uint32_t arg4,
+                                                    uint32_t arg5)
+{
+    (void)arg1; (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    return m4k_surface_attach_all() == 0 ? 0u : (uint32_t)-M4K_EINVAL;
+}
+
+/* pbstat: copy the white-box counters out to user memory. */
+static uint32_t m4k_syscall_pbstat_impl(uint32_t arg1, uint32_t arg2,
+                                        uint32_t arg3, uint32_t arg4,
+                                        uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    struct m4k_pbstat *st = (struct m4k_pbstat *)arg1;
+    if (!st)
+        return (uint32_t)-M4K_EINVAL;
+    const struct pb_stat *pb = mkrn_pb_stat();
+    const struct m4k_surface_stat *sf = m4k_surface_stat();
+
+    struct m4k_pbstat out;
+    mkrn_memset(&out, 0, sizeof(out));
+    out.switches = pb->switches;
+    out.fast_switches = pb->fast_switches;
+    out.pte_writes = pb->pte_writes;
+    out.faults = pb->faults;
+    out.fills = pb->fills;
+    out.segv = pb->segv;
+    out.evicts = pb->evicts;
+    out.enomem = pb->enomem;
+    out.efaults = pb->efaults;
+    out.kernel_faults = pb->kernel_faults;
+    out.frames_live = pb->frames_live;
+    out.frames_peak = pb->frames_peak;
+    out.pool_free = pb->pool_free;
+    out.pool_total = pb->pool_total;
+    out.as_count = pb->as_count;
+    out.surface_slots = sf->slots_used;
+    out.surface_pages = sf->faults;        /* frames handed to slots so far */
+    mkrn_memcpy(st, &out, sizeof(out));
+    return 0;
 }
 
 /* ── spawn_proc: create a NEW process (unlike SYS_SPAWN, which execs) ── */
@@ -660,51 +764,18 @@ static uint32_t m4k_syscall_spawn_impl(uint32_t arg1, uint32_t arg2, uint32_t ar
     if (!path)
         return (uint32_t)-1;
 
-    int fd = mkrn_vfs_open(path, M4K_O_RDONLY);
-    if (fd < 0) {
-        mkrn_console_write("spawn: open failed\n");
-        return (uint32_t)-1;
-    }
-
+    /* Only the ELF headers are staged: the segments are file-backed
+     * VMAs of the new address space (mm/passby.c) and come in from
+     * `path` on first touch.  The buddy-zone staging buffer used to
+     * hold the whole image; the linker heap was never an option (its
+     * free-list bookkeeping is known-fragile and its range used to
+     * overlap the user image window). */
     uint8_t *elf_buf = NULL;
     uint32_t total = 0;
-    uint32_t cap = 1u << 20;          /* 1 MiB staging, no realloc */
     int ret = -1;
 
-    /* Single fixed staging buffer from the buddy zone, NOT mkrn_alloc:
-     * the linker heap's free-list bookkeeping is known-fragile
-     * (ghost blocks overlapping live allocations — the same class of
-     * bug that corrupted fork child stacks), AND the heap range
-     * [0x29c000, 0x69c000) overlaps the fixed user image window
-     * (copland lives at 0x600000..0x60B75C): a heap block landing
-     * there smears ELF bytes straight over the daemon's .text.
-     * One up-front allocation also removes the realloc churn
-     * (alloc/copy/free per growth step) that made the buffer
-     * address unstable across the read loop.  Largest known user
-     * ELF is m4sh at ~363 KB; 1 MiB leaves ample headroom and the
-     * buddy zone has ~480 MB. */
-    elf_buf = (uint8_t *)mkrn_memory_alloc_page(cap >> 12);
-    if (!elf_buf) {
-        mkrn_vfs_close(fd);
-        return (uint32_t)-1;
-    }
-
-    for (;;) {
-        int n = mkrn_vfs_read(fd, elf_buf + total, cap - total);
-        if (n < 0) {
-            mkrn_memory_free_page(elf_buf, cap / 4096);
-            elf_buf = NULL;
-            mkrn_vfs_close(fd);
-            return (uint32_t)-1;
-        }
-        if (n == 0)
-            break;
-        total += (uint32_t)n;
-    }
-
-    if (total == 0) {
-        mkrn_memory_free_page(elf_buf, cap / 4096);
-        mkrn_vfs_close(fd);
+    if (mkrn_elf_read_headers(path, &elf_buf, &total) != 0) {
+        mkrn_console_write("spawn: cannot read ELF headers\n");
         return (uint32_t)-1;
     }
 
@@ -715,14 +786,13 @@ static uint32_t m4k_syscall_spawn_impl(uint32_t arg1, uint32_t arg2, uint32_t ar
             last_slash = slash + 1;
         slash++;
     }
-    ret = mkrn_execve(elf_buf, total, last_slash);
+    ret = mkrn_execve(elf_buf, total, last_slash, path);
 
-    /* execve has consumed the buffer (segments copied out); release it
-     * BEFORE the critical section — free may touch allocator locks we
-     * do not want inside a cli window. */
-    mkrn_memory_free_page(elf_buf, cap / 4096);
+    /* The new address space holds its own descriptor for the file;
+     * release the staging BEFORE the critical section — free may touch
+     * allocator state we do not want inside a cli window. */
+    mkrn_memory_free_page(elf_buf, (total + 0xFFF) >> 12);
     elf_buf = NULL;
-    mkrn_vfs_close(fd);
 
     if (ret != 0)
         return (uint32_t)-1;
@@ -737,7 +807,7 @@ static uint32_t m4k_syscall_spawn_impl(uint32_t arg1, uint32_t arg2, uint32_t ar
      * process silently vanishes (observed: fm freezes at a random
      * early print, drifts between runs, no EXC).  IF is restored by
      * the iret into ring 3 (entry frame eflags = 0x3202). */
-    __asm__ volatile("cli");
+    M4K_CLI();
     mkrn_process_t *pCur = mkrn_process_get_current();
     pCur->state_tags = M4K_SCHED_RUNNING;
     __asm__ volatile(
@@ -750,6 +820,203 @@ static uint32_t m4k_syscall_spawn_impl(uint32_t arg1, uint32_t arg2, uint32_t ar
         : : "r"(pCur->thread_esp) : "memory"
     );
     __builtin_unreachable();
+}
+
+static uint32_t m4k_syscall_clipboard_set_impl(
+    uint32_t data_ptr, uint32_t len, uint32_t mime_ptr,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    int r = mkrn_clipboard_set((const void *)data_ptr, len,
+                               (const char *)mime_ptr);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_clipboard_get_impl(
+    uint32_t buf_ptr, uint32_t maxlen, uint32_t mime_ptr,
+    uint32_t mime_cap, uint32_t arg5)
+{
+    (void)arg5;
+    int r = mkrn_clipboard_get((void *)buf_ptr, maxlen,
+                               (char *)mime_ptr, mime_cap);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_clipboard_info_impl(
+    uint32_t out_ptr, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    int r = mkrn_clipboard_info((struct m4k_clipboard_info *)out_ptr);
+    return r < 0 ? (uint32_t)-1 : 0;
+}
+
+/* ── #3 System IPC Bus syscall handlers ── */
+
+static uint32_t m4k_syscall_bus_publish_impl(
+    uint32_t topic, uint32_t key, uint32_t data_ptr,
+    uint32_t len, uint32_t flags)
+{
+	if (topic == M4K_BUS_TOPIC_SENSELESS && mkrn_process_get_uid() != 0)
+		return (uint32_t)-1;
+    int r = mkrn_sysbus_publish(topic, key, (const void *)data_ptr, len, flags);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_bus_read_impl(
+    uint32_t topic, uint32_t cursor_ptr, uint32_t out_ptr,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+	if (topic == M4K_BUS_TOPIC_SENSELESS && mkrn_process_get_uid() != 0)
+		return (uint32_t)-1;
+    int r = mkrn_sysbus_read(topic, (uint32_t *)cursor_ptr,
+                             (struct m4k_bus_msg *)out_ptr);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_bus_query_impl(
+    uint32_t topic, uint32_t out_ptr, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg3; (void)arg4; (void)arg5;
+    int r = mkrn_sysbus_query(topic, (struct m4k_bus_topic_info *)out_ptr);
+    return r < 0 ? (uint32_t)-1 : 0;
+}
+
+static uint32_t m4k_syscall_bus_notify_impl(
+    uint32_t op, uint32_t arg_ptr, uint32_t arg2,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    int r = mkrn_sysbus_notify(op, (void *)arg_ptr, arg2);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_bus_media_impl(
+    uint32_t op, uint32_t arg_ptr, uint32_t arg2,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    int r = mkrn_sysbus_media(op, (void *)arg_ptr, arg2);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+static uint32_t m4k_syscall_bus_bypass_impl(
+    uint32_t op, uint32_t arg_ptr, uint32_t arg2,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    int r = mkrn_sysbus_bypass(op, (void *)arg_ptr, arg2);
+    return r < 0 ? (uint32_t)-1 : (uint32_t)r;
+}
+
+/* ── Runtime kernel config / sysctl (Week 2 13.jpg / 14.jpg) ── */
+extern int mkrn_yafs_snap_create(const char *label);
+extern int mkrn_yafs_snap_restore(int idx);
+extern int mkrn_yafs_snap_count(void);
+extern int mkrn_yafs_tx_begin(void);
+extern int mkrn_yafs_tx_commit(void);
+extern int mkrn_yafs_tx_abort(void);
+
+static uint32_t m4k_syscall_sysctl_impl(
+    uint32_t op, uint32_t key_or_ptr, uint32_t val,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    if (op == 0u) {
+        struct mkrn_kconfig *out = (struct mkrn_kconfig *)(uintptr_t)key_or_ptr;
+        if (!out)
+            return (uint32_t)-1;
+        mkrn_memcpy(out, mkrn_kconfig_get(), sizeof(struct mkrn_kconfig));
+        return 0;
+    }
+    if (op == 1u) {
+        if (key_or_ptr == M4K_KCFG_SNAP_CREATE)
+            return (uint32_t)mkrn_yafs_snap_create(
+                val ? (const char *)(uintptr_t)val : "snap");
+        if (key_or_ptr == M4K_KCFG_SNAP_RESTORE)
+            return (uint32_t)mkrn_yafs_snap_restore((int)val);
+        if (key_or_ptr == M4K_KCFG_SNAP_COUNT)
+            return (uint32_t)mkrn_yafs_snap_count();
+        return (uint32_t)mkrn_kconfig_set(key_or_ptr, val);
+    }
+    if (op == 2u) {
+        return (uint32_t)mkrn_kconfig_load("/etc/m4kk1.conf");
+    }
+    if (op == 3u)
+        return (uint32_t)mkrn_yafs_snap_create(
+            key_or_ptr ? (const char *)(uintptr_t)key_or_ptr : "snap");
+    if (op == 4u)
+        return (uint32_t)mkrn_yafs_snap_restore((int)key_or_ptr);
+    if (op == 5u)
+        return (uint32_t)mkrn_yafs_snap_count();
+    if (op == 6u)
+        return (uint32_t)mkrn_yafs_tx_begin();
+    if (op == 7u)
+        return (uint32_t)mkrn_yafs_tx_commit();
+    if (op == 8u)
+        return (uint32_t)mkrn_yafs_tx_abort();
+    return (uint32_t)-1;
+}
+
+/* ── #4 Hardware, Power & Audio syscall handlers ── */
+
+static uint32_t m4k_syscall_power_impl(
+    uint32_t op, uint32_t arg_ptr, uint32_t arg2,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    switch (op) {
+    case M4K_PWR_OP_GET_INFO:
+        return (mkrn_power_get_info((struct m4k_power_info *)arg_ptr) == 0)
+            ? 0u : (uint32_t)-1;
+    case M4K_PWR_OP_SHUTDOWN:
+        mkrn_power_shutdown();
+        return 0u;
+    case M4K_PWR_OP_REBOOT:
+        mkrn_power_reboot();
+        return 0u;
+    case M4K_PWR_OP_SLEEP:
+        return (uint32_t)mkrn_power_sleep_ms(arg2 ? arg2 : arg_ptr);
+    case M4K_PWR_OP_SET_STATE:
+        return (mkrn_power_set_state((const struct m4k_power_set_req *)arg_ptr) == 0)
+            ? 0u : (uint32_t)-1;
+    default:
+        return (uint32_t)-1;
+    }
+}
+
+static uint32_t m4k_syscall_audio_ctl_impl(
+    uint32_t op, uint32_t arg1, uint32_t arg2,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg4; (void)arg5;
+    switch (op) {
+    case M4K_AUDIO_OP_GET_INFO:
+        return (mkrn_sb16_get_info((struct m4k_audio_info *)arg1) == 0)
+            ? 0u : (uint32_t)-1;
+    case M4K_AUDIO_OP_SET_VOL:
+        return (mkrn_sb16_set_volume_pct((uint8_t)arg1,
+                                         (uint8_t)(arg2 ? arg2 : arg1)) == 0)
+            ? 0u : (uint32_t)-1;
+    case M4K_AUDIO_OP_SET_MUTE:
+        return (mkrn_sb16_set_mute(arg1 != 0) == 0) ? 0u : (uint32_t)-1;
+    case M4K_AUDIO_OP_GET_SPECTRUM:
+        return (mkrn_sb16_get_spectrum((uint8_t *)arg1) == 0)
+            ? 0u : (uint32_t)-1;
+    default:
+        return (uint32_t)-1;
+    }
+}
+
+static uint32_t m4k_syscall_audio_play_impl(
+    uint32_t req_ptr, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg2; (void)arg3; (void)arg4; (void)arg5;
+    int r = mkrn_sb16_play_req((const struct m4k_audio_play_req *)req_ptr);
+    return r < 0 ? (uint32_t)-1 : 0u;
 }
 
 void m4k_syscall_init_handlers(void)
@@ -800,6 +1067,17 @@ void m4k_syscall_init_handlers(void)
     m4k_syscall_register(M4K_SYS_FILL_GRADIENT, m4k_syscall_fill_gradient_impl);
     m4k_syscall_register(M4K_SYS_GFX_BLIT_ALPHA, m4k_syscall_gfx_blit_alpha_impl);
     m4k_syscall_register(M4K_SYS_FILL_ALPHA, m4k_syscall_fill_alpha_impl);
+    m4k_syscall_register(M4K_SYS_GFX_BACKDROP_BLUR,
+                         m4k_syscall_gfx_backdrop_blur_impl);
+    m4k_syscall_register(M4K_SYS_SURFACE_ALLOC, m4k_syscall_surface_alloc_impl);
+    m4k_syscall_register(M4K_SYS_DISPLAY_ROUTE, m4k_syscall_display_route_impl);
+    m4k_syscall_register(M4K_SYS_SURFACE_OWNER, m4k_syscall_surface_owner_impl);
+    m4k_syscall_register(M4K_SYS_SURFACE_FREE, m4k_syscall_surface_free_impl);
+    m4k_syscall_register(M4K_SYS_SURFACE_ATTACH_ALL, m4k_syscall_surface_attach_all_impl);
+    m4k_syscall_register(M4K_SYS_PBSTAT, m4k_syscall_pbstat_impl);
+    m4k_syscall_register(M4K_SYS_BRIGHTNESS, m4k_syscall_brightness_impl);
+    m4k_syscall_register(M4K_SYS_FB_READ, m4k_syscall_fb_read_impl);
+    m4k_syscall_register(M4K_SYS_GFX_BLIT_SCALED, m4k_syscall_gfx_blit_scaled_impl);
 #endif
     m4k_syscall_register(M4K_SYS_GET_MOUSE_EVENT, m4k_syscall_mouse_event_impl);
     m4k_syscall_register(M4K_SYS_GET_MOUSE_POS, m4k_syscall_mouse_pos_impl);
@@ -807,6 +1085,19 @@ void m4k_syscall_init_handlers(void)
     m4k_syscall_register(M4K_SYS_BEEP, m4k_syscall_beep_impl);
     m4k_syscall_register(M4K_SYS_PLAY_PCM, m4k_syscall_play_pcm_impl);
     m4k_syscall_register(M4K_SYS_SLEEP, m4k_syscall_sleep_impl);
+    m4k_syscall_register(M4K_SYS_CLIPBOARD_SET, m4k_syscall_clipboard_set_impl);
+    m4k_syscall_register(M4K_SYS_CLIPBOARD_GET, m4k_syscall_clipboard_get_impl);
+    m4k_syscall_register(M4K_SYS_CLIPBOARD_INFO, m4k_syscall_clipboard_info_impl);
+    m4k_syscall_register(M4K_SYS_BUS_PUBLISH, m4k_syscall_bus_publish_impl);
+    m4k_syscall_register(M4K_SYS_BUS_READ, m4k_syscall_bus_read_impl);
+    m4k_syscall_register(M4K_SYS_BUS_QUERY, m4k_syscall_bus_query_impl);
+    m4k_syscall_register(M4K_SYS_BUS_NOTIFY, m4k_syscall_bus_notify_impl);
+    m4k_syscall_register(M4K_SYS_BUS_MEDIA, m4k_syscall_bus_media_impl);
+    m4k_syscall_register(M4K_SYS_BUS_BYPASS, m4k_syscall_bus_bypass_impl);
+    m4k_syscall_register(M4K_SYS_POWER, m4k_syscall_power_impl);
+    m4k_syscall_register(M4K_SYS_AUDIO_CTL, m4k_syscall_audio_ctl_impl);
+    m4k_syscall_register(M4K_SYS_AUDIO_PLAY, m4k_syscall_audio_play_impl);
+    m4k_syscall_register(M4K_SYS_SYSCTL, m4k_syscall_sysctl_impl);
 
     M4K_LOG_INFO("M4KK1 system call handlers registered");
 }

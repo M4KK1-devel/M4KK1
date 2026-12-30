@@ -13,6 +13,7 @@
 #include "process.h"
 #include "sessions.h"
 #include "device_tree.h"
+#include "socket.h"
 #include <string.h>
 #include <yafs.h>
 #include <yafs_btree.h>
@@ -53,6 +54,34 @@ static int mount_count;
 static struct yafs_mount *pRootYafsMount = NULL;
 uint64_t root_yafs_tree = 0;
 static uint64_t u64VfsNextIno = 1000;
+
+static int
+vfs_scan_max_ino_cb(uint64_t key, yafs_entry_t value, void *ctx)
+{
+    (void)value;
+    uint64_t *pMax = (uint64_t *)ctx;
+    uint64_t ino = key & YAFS_KS_VALUE_MASK;
+    if (ino > *pMax)
+        *pMax = ino;
+    return 0;
+}
+
+static uint64_t
+vfs_alloc_ino(void)
+{
+    uint64_t u64Ino = u64VfsNextIno;
+    if (root_yafs_tree != 0) {
+        yafs_entry_t lba_val;
+        while (mkrn_yafs_btree_lookup(
+                   root_yafs_tree,
+                   mkrn_yafs_make_key(YAFS_KS_INODE, u64Ino),
+                   &lba_val) == 0) {
+            u64Ino++;
+        }
+    }
+    u64VfsNextIno = u64Ino + 1;
+    return u64Ino;
+}
 
 /* Free-fd search cursor: open() used to scan fd_table[0..4095] from
  * slot 0 on every call, so a shell keeping a few long-lived fds paid
@@ -134,6 +163,21 @@ mkrn_vfs_set_root_yafs(struct yafs_mount *pM,
 {
     pRootYafsMount = pM;
     root_yafs_tree = u64RootTreeAddr;
+    if (u64RootTreeAddr != 0) {
+        uint64_t u64MaxIno = 0;
+        mkrn_yafs_btree_walk_range(
+            u64RootTreeAddr,
+            mkrn_yafs_make_key(YAFS_KS_INODE, 0),
+            mkrn_yafs_make_key(YAFS_KS_INODE, YAFS_KS_VALUE_MASK),
+            vfs_scan_max_ino_cb, &u64MaxIno);
+        if (u64MaxIno >= u64VfsNextIno)
+            u64VfsNextIno = u64MaxIno + 1;
+        if (bVfsInitialized &&
+            mkrn_yafs_lookup_path(u64RootTreeAddr, "/") != 0 &&
+            mkrn_yafs_lookup_path(u64RootTreeAddr, "/net") == 0) {
+            (void)mkrn_vfs_mkdir("/net");
+        }
+    }
     mkrn_console_write(
         "VFS: YAFS root mounted, tree at LBA 0x");
     mkrn_console_write_hex(u64RootTreeAddr);
@@ -367,11 +411,12 @@ mkrn_vfs_mkdir(const char *pPathname)
         root_yafs_tree, parent_path);
     if (u64Parent == 0)
         return -1;
+    uint64_t u64Existing = 0;
     if (mkrn_yafs_lookup_name(
-            root_yafs_tree, u64Parent, pName, NULL)
+            root_yafs_tree, u64Parent, pName, &u64Existing)
         == 0)
         return -1;
-    uint64_t u64Ino = u64VfsNextIno++;
+    uint64_t u64Ino = vfs_alloc_ino();
     uint64_t u64Dummy;
     if (mkrn_yafs_mkdir(&root_yafs_tree, u64Parent,
                         pName, u64Ino, &u64Dummy)
@@ -415,7 +460,7 @@ mkrn_vfs_symlink(const char *pPathname, const char *pTarget)
         return -1;
     return mkrn_yafs_symlink(
         &root_yafs_tree, u64Parent, pName, pTarget,
-        u64VfsNextIno++);
+        vfs_alloc_ino());
 }
 
 /**
@@ -521,9 +566,18 @@ mkrn_vfs_rename(const char *pOldpath,
         root_yafs_tree, new_parent);
     if (u64Op == 0 || u64Np == 0)
         return -1;
-    return mkrn_yafs_rename(
-        &root_yafs_tree, u64Op, pOldName,
-        u64Np, pNewName);
+    /* The COW insert can return an updated tree for an existing key.
+     * Keep it private until both directory operations succeed, so an
+     * unsuccessful rename cannot replace a sibling on a name collision. */
+    uint64_t new_root = root_yafs_tree;
+    int result = mkrn_yafs_rename(
+        &new_root, u64Op, pOldName, u64Np, pNewName);
+    if (!result) {
+        root_yafs_tree = new_root;
+        /* A package rename may be the last write before reboot. */
+        mkrn_yafs_dev_set_root(root_yafs_tree);
+    }
+    return result;
 }
 
 /**
@@ -554,7 +608,7 @@ mkrn_vfs_create_file_yafs(const char *pPathname)
             &u64Existing)
         == 0)
         return -1;
-    uint64_t u64Ino = u64VfsNextIno++;
+    uint64_t u64Ino = vfs_alloc_ino();
     uint64_t u64Lba = mkrn_yafs_dev_alloc_block();
     if (u64Lba == 0)
         return -1;
@@ -631,8 +685,14 @@ mkrn_vfs_open(const char *pPathname, int flags)
         }
     }
 
-    /* Route /sys/proc/ to ProcFS */
-    if (pPathname[0] == '/' && strncmp(pPathname, "/sys/proc", 9) == 0) {
+    /* Route /sys/proc/, /proc/disks, /proc/yafs_blocks, /proc/power, /proc/tlb, /proc/handles to ProcFS */
+    if (pPathname[0] == '/' &&
+        (strncmp(pPathname, "/sys/proc", 9) == 0 ||
+         strcmp(pPathname, "/proc/disks") == 0 ||
+         strcmp(pPathname, "/proc/yafs_blocks") == 0 ||
+         strcmp(pPathname, "/proc/power") == 0 ||
+         strcmp(pPathname, "/proc/tlb") == 0 ||
+         strcmp(pPathname, "/proc/handles") == 0)) {
         int fd;
         if (mkrn_procfs_open(pPathname, flags, &fd) == 0)
             return fd;
@@ -759,10 +819,12 @@ mkrn_vfs_open(const char *pPathname, int flags)
 int
 mkrn_vfs_read(int fd, void *pBuf, size_t count)
 {
-    if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
+    if (fd < 0 || !bVfsInitialized)
         return -1;
 
-    /* Route ProcFS reads */
+    /* Route special virtual filesystems before normal fd_table bounds
+     * check: procfs (1000..1999), sessions (2000+), device_tree (3000+),
+     * and devfs live outside [0, M4K_VFS_MAX_FDS) (R2-09, R2-10). */
     if (mkrn_procfs_is_procfs_fd(fd))
         return mkrn_procfs_read(fd, pBuf, (uint32_t)count);
 
@@ -777,6 +839,9 @@ mkrn_vfs_read(int fd, void *pBuf, size_t count)
     /* Route DevFS reads */
     if (mkrn_devfs_is_devfs_fd(fd))
         return mkrn_devfs_read(fd, pBuf, (uint32_t)count);
+
+    if (fd >= M4K_VFS_MAX_FDS)
+        return -1;
 
     if (fd_table[fd].file == &file_table[0]
         && fd_table[fd].yafs_inode == 0)
@@ -837,6 +902,33 @@ mkrn_vfs_read(int fd, void *pBuf, size_t count)
 }
 
 /**
+ * @brief Positional read: does not touch the descriptor's offset.
+ *
+ * passby (mm/passby.c) reads ELF pages from an open descriptor while
+ * the same file may be read through other descriptors; the shared
+ * offset must not move under their feet.  Regular (YAFS) files only.
+ * @return bytes read, or -1 on error.
+ */
+int
+mkrn_vfs_pread(int fd, void *pBuf, uint32_t count, uint32_t offset)
+{
+    if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
+        return -1;
+
+    mkrn_file_desc_t *pFdp = &fd_table[fd];
+    if (!pFdp->in_use || !pFdp->file)
+        return -1;
+    if (pFdp->yafs_inode == 0 || root_yafs_tree == 0)
+        return -1;
+
+    uint32_t u32Actual = 0;
+    if (mkrn_yafs_read_file_data(NULL, pFdp->yafs_inode, pBuf,
+                                offset, count, &u32Actual) != 0)
+        return -1;
+    return (int)u32Actual;
+}
+
+/**
  * @brief Write to a file descriptor.
  * @param fd     file descriptor
  * @param pBuf   source buffer
@@ -846,10 +938,10 @@ mkrn_vfs_read(int fd, void *pBuf, size_t count)
 int
 mkrn_vfs_write(int fd, const void *pBuf, size_t count)
 {
-    if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
+    if (fd < 0 || !bVfsInitialized)
         return -1;
 
-    /* Route ProcFS writes */
+    /* Route special virtual filesystems before normal fd_table bounds */
     if (mkrn_procfs_is_procfs_fd(fd))
         return mkrn_procfs_write(fd, pBuf, (uint32_t)count);
 
@@ -864,6 +956,9 @@ mkrn_vfs_write(int fd, const void *pBuf, size_t count)
     /* Route DevFS writes */
     if (mkrn_devfs_is_devfs_fd(fd))
         return mkrn_devfs_write(fd, pBuf, (uint32_t)count);
+
+    if (fd >= M4K_VFS_MAX_FDS)
+        return -1;
 
     if (fd_table[fd].file == &file_table[0]
         && fd_table[fd].yafs_inode == 0)
@@ -959,13 +1054,18 @@ mkrn_vfs_write(int fd, const void *pBuf, size_t count)
  * @param fd  file descriptor to close
  * @return 0 on success, -1 on error.
  */
+static int vfs_special_dents_eof_fd = -1;
+
 int
 mkrn_vfs_close(int fd)
 {
-    if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
+    if (fd < 0 || !bVfsInitialized)
         return -1;
 
-    /* Route special filesystem closes (fds not in fd_table) */
+    if (fd == vfs_special_dents_eof_fd)
+        vfs_special_dents_eof_fd = -1;
+
+    /* Route special filesystem closes (fds outside fd_table) */
     if (mkrn_procfs_is_procfs_fd(fd))
         return mkrn_procfs_close(fd);
     if (mkrn_sessions_is_sessions_fd(fd))
@@ -975,8 +1075,16 @@ mkrn_vfs_close(int fd)
     if (mkrn_devfs_is_devfs_fd(fd))
         return mkrn_devfs_close(fd);
 
-    if (!fd_table[fd].in_use)
+    if (fd >= M4K_VFS_MAX_FDS)
         return -1;
+
+    if (!fd_table[fd].in_use) {
+        /* Release BSD sockets closed via generic VFS close() (R2-11) */
+        if (fd >= M4K_SOCK_FD_BASE
+            && fd < M4K_SOCK_FD_BASE + M4K_MAX_SOCKETS)
+            return mkrn_sock_close(fd);
+        return -1;
+    }
 
     /* Pipe teardown: fd_table entries with file == &file_table[0] and
      * yafs_inode == 0 encode the pipe index in `offset` (see
@@ -1189,39 +1297,39 @@ int
 mkrn_vfs_getdents(int fd, struct mkrn_vfs_dirent *pBuf,
                   uint32_t count)
 {
-    if (fd < 0 || fd >= M4K_VFS_MAX_FDS || !bVfsInitialized)
+    if (fd < 0 || !bVfsInitialized)
         return -1;
 
-    /* ProcFS / device tree / DevFS enumerate static tables instead of a
-     * btree and have no cursor of their own.  Rather than teaching each
-     * one to skip, the VFS treats their first call as "everything they
-     * have" and every later call as EOF: those tables are small (/dev
-     * nodes, the pid list) and never exceed one buffer in practice. */
+    /* Route special virtual filesystems without indexing fd_table[fd] */
     if (mkrn_procfs_is_procfs_fd(fd)) {
-        int r = fd_table[fd].offset ? 0
-                                    : mkrn_procfs_getdents(fd, pBuf, count);
+        if (vfs_special_dents_eof_fd == fd)
+            return 0;
+        int r = mkrn_procfs_getdents(fd, pBuf, count);
         if (r > 0)
-            fd_table[fd].offset += (uint32_t)r;
+            vfs_special_dents_eof_fd = fd;
         return r;
     }
 
-    /* Route device tree getdents */
     if (mkrn_device_tree_is_dt_fd(fd)) {
-        int r = fd_table[fd].offset ? 0
-                                    : mkrn_device_tree_getdents(fd, pBuf, count);
+        if (vfs_special_dents_eof_fd == fd)
+            return 0;
+        int r = mkrn_device_tree_getdents(fd, pBuf, count);
         if (r > 0)
-            fd_table[fd].offset += (uint32_t)r;
+            vfs_special_dents_eof_fd = fd;
         return r;
     }
 
-    /* Route DevFS getdents */
     if (mkrn_devfs_is_devfs_fd(fd)) {
-        int r = fd_table[fd].offset ? 0
-                                    : mkrn_devfs_getdents(fd, pBuf, count);
+        if (vfs_special_dents_eof_fd == fd)
+            return 0;
+        int r = mkrn_devfs_getdents(fd, pBuf, count);
         if (r > 0)
-            fd_table[fd].offset += (uint32_t)r;
+            vfs_special_dents_eof_fd = fd;
         return r;
     }
+
+    if (fd >= M4K_VFS_MAX_FDS)
+        return -1;
 
     if (root_yafs_tree != 0) {
         /* A pipe fd has file == root-sentinel AND yafs_inode == 0 —
@@ -1365,6 +1473,51 @@ mkrn_vfs_access(const char *path, int mode)
     if (read_inode_raw(inode_nr, &iv) != 0)
         return -1;
     return mkrn_check_access(&iv, (uint32_t)mode);
+}
+
+/* ── Week 3 (1.jpg): Atomic Operations via YAFS CoW Root Snapshot ── */
+static int g_vfs_atomic_active = 0;
+
+/**
+ * Begin an atomic VFS transaction by capturing the current YAFS btree root
+ * block pointer as an instant CoW snapshot.
+ */
+int mkrn_vfs_atomic_begin(uint32_t *out_snap_root)
+{
+    if (!out_snap_root || g_vfs_atomic_active)
+        return -1;
+    *out_snap_root = (uint32_t)root_yafs_tree;
+    g_vfs_atomic_active = 1;
+    return 0;
+}
+
+/**
+ * Atomically publish the current YAFS root pointer to the persistent
+ * superblock and conclude the transaction.
+ */
+int mkrn_vfs_atomic_commit(void)
+{
+    if (!g_vfs_atomic_active)
+        return -1;
+    if (root_yafs_tree != 0)
+        mkrn_yafs_dev_set_root(root_yafs_tree);
+    g_vfs_atomic_active = 0;
+    return 0;
+}
+
+/**
+ * Atomically roll back to a previously captured YAFS snapshot root pointer,
+ * discarding uncommitted mutations.
+ */
+int mkrn_vfs_atomic_rollback(uint32_t snap_root)
+{
+    if (!g_vfs_atomic_active)
+        return -1;
+    root_yafs_tree = (uint64_t)snap_root;
+    if (root_yafs_tree != 0)
+        mkrn_yafs_dev_set_root(root_yafs_tree);
+    g_vfs_atomic_active = 0;
+    return 0;
 }
 
 

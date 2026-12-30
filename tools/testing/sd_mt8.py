@@ -3,7 +3,7 @@ import json, socket, subprocess, sys, time
 ISO = "/tmp/mt8.iso"
 qemu = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:/tmp/sd_serial.log",
      "-qmp", "unix:/tmp/sdqmp.sock,server,nowait"],
     cwd="/tmp")

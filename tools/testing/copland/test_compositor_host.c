@@ -17,6 +17,8 @@
 #include <string.h>
 #include <stdint.h>
 #include "compositor.h"
+#include "../../../usr/src/lib/mkrn_damage.h"
+#include "../../../include/m4k/pixel_span.h"
 
 static int pass = 0, fail = 0;
 
@@ -105,12 +107,51 @@ static int evt_pop(struct cp_conn *c, uint32_t *obj, uint32_t *op,
 	return rc;
 }
 
+/** Exercise one pixel through full scanlines, including unrolled tails. */
+static void test_pixel_span(void) {
+	uint32_t src[1284], actual[1284], expected[1284];
+	int ok = 1;
+	for (unsigned i = 0; i < 1284; i++)
+		src[i] = i * 2654435761u;
+	for (unsigned n = 0; n <= 1280; n++) {
+		memset(actual, 0x55, sizeof(actual));
+		memset(expected, 0x55, sizeof(expected));
+		memcpy(expected + 1, src + 3, n * sizeof(*src));
+		m4k_copy_pixel_span(actual + 1, src + 3, n);
+		if (memcmp(actual, expected, sizeof(actual))) {
+			ok = 0;
+			break;
+		}
+	}
+	CHECK(ok, "pixel span matches reference including guard pixels");
+}
+
+/** Every dirty pixel survives clipping, sparse merges and capacity fallback. */
+static void test_damage(void) {
+	struct mkrn_damage d = {0};
+	mkrn_damage_add(&d, (struct mkrn_rect){-8,-2,4,4}, 800, 600);
+	mkrn_damage_add(&d, (struct mkrn_rect){799,599,810,610}, 800, 600);
+	mkrn_damage_add(&d, (struct mkrn_rect){800,0,801,10}, 800, 600);
+	CHECK(d.count == 2 && mkrn_damage_area(d.rects[0]) == 16 &&
+	      mkrn_damage_area(d.rects[1]) == 1, "sparse clipped damage");
+	mkrn_damage_add(&d, (struct mkrn_rect){4,0,8,4}, 800, 600);
+	CHECK(d.count == 2 && mkrn_damage_area(d.rects[1]) == 32,
+	      "adjacent spans coalesce");
+	d.count = 0;
+	for (int x = 0; x < 650; x += 10)
+		mkrn_damage_add(&d, (struct mkrn_rect){x,0,x+1,1}, 800, 600);
+	CHECK(d.count == 1 && d.rects[0].left == 0 && d.rects[0].right == 641,
+	      "capacity fallback covers every dirty pixel");
+}
+
 int main(void)
 {
 	struct cp_compositor *c = &cp_comp;
 	struct cp_client *cl;
 	uint32_t obj, op, a0, a1;
 
+	test_damage();
+	test_pixel_span();
 	/* ── setup ── */
 	memset(&test_conn, 0, sizeof(test_conn));
 	cp_client_conn_init(&test_conn);

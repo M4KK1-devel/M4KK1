@@ -136,9 +136,24 @@ static int musr_strchr(const char *s, int c)
 #define S_TCPSEND   0x93
 #define S_TCPRECV   0x94
 #define S_TCPCLOSE  0x95
+#define S_DNSRESOLVE 0x96
+#define S_SOCKET    0x30
+#define S_BIND      0x31
+#define S_LISTEN    0x32
+#define S_ACCEPT    0x33
+#define S_CONNECT   0x34
+#define S_SEND      0x35
+#define S_RECV      0x36
+#define S_SENDTO    0x37
+#define S_RECVFROM  0x38
+#define S_SHUTDOWN  0x39
 #define S_BRK       0x0B
 #define S_UNAME     0x73
 #define S_SYSINFO   0x84
+#define S_DL_LOAD   0x80
+#define S_DL_UNLOAD 0x81
+#define S_DL_SYM    0x82
+#define S_DL_ERROR  0x83
 #define S_GETPROCS  0x85
 #define S_STATFS    0x86
 #define S_MOUNT     0x87
@@ -229,6 +244,93 @@ static inline uint32_t musr_sc3(uint32_t n, uint32_t a, uint32_t b,
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c)
                      : "memory");
     return r;
+}
+static inline uint32_t musr_sc4(uint32_t n, uint32_t a, uint32_t b,
+                                uint32_t c, uint32_t d)
+{
+    uint32_t r;
+    __asm__ volatile("int $0x80" : "=a"(r)
+                     : "a"(n), "b"(a), "c"(b), "d"(c), "S"(d)
+                     : "memory");
+    return r;
+}
+static inline uint32_t musr_sc5(uint32_t n, uint32_t a, uint32_t b,
+                                uint32_t c, uint32_t d, uint32_t e)
+{
+    uint32_t r;
+    __asm__ volatile("int $0x80" : "=a"(r)
+                     : "a"(n), "b"(a), "c"(b), "d"(c), "S"(d), "D"(e)
+                     : "memory");
+    return r;
+}
+
+static inline uint32_t musr_sc_dns_resolve(const char *host, uint32_t timeout_ms)
+{
+    return musr_sc2(S_DNSRESOLVE, (uint32_t)host, timeout_ms);
+}
+static inline int musr_sc_socket(int domain, int type, int proto)
+{
+    return (int)musr_sc3(S_SOCKET, (uint32_t)domain, (uint32_t)type,
+                         (uint32_t)proto);
+}
+static inline int musr_sc_bind(int fd, const void *addr, uint32_t addrlen)
+{
+    return (int)musr_sc3(S_BIND, (uint32_t)fd, (uint32_t)addr, addrlen);
+}
+static inline int musr_sc_listen(int fd, int backlog)
+{
+    return (int)musr_sc2(S_LISTEN, (uint32_t)fd, (uint32_t)backlog);
+}
+static inline int musr_sc_accept(int fd, void *addr, uint32_t *addrlen)
+{
+    return (int)musr_sc3(S_ACCEPT, (uint32_t)fd, (uint32_t)addr,
+                         (uint32_t)addrlen);
+}
+static inline int musr_sc_connect(int fd, const void *addr, uint32_t addrlen)
+{
+    return (int)musr_sc3(S_CONNECT, (uint32_t)fd, (uint32_t)addr, addrlen);
+}
+static inline int musr_sc_send(int fd, const void *buf, uint32_t len, uint32_t flags)
+{
+    return (int)musr_sc4(S_SEND, (uint32_t)fd, (uint32_t)buf, len, flags);
+}
+static inline int musr_sc_recv(int fd, void *buf, uint32_t len, uint32_t flags)
+{
+    return (int)musr_sc4(S_RECV, (uint32_t)fd, (uint32_t)buf, len, flags);
+}
+static inline int musr_sc_sendto(int fd, const void *buf, uint32_t len,
+                                 uint32_t flags, const void *dest)
+{
+    return (int)musr_sc5(S_SENDTO, (uint32_t)fd, (uint32_t)buf, len, flags,
+                         (uint32_t)dest);
+}
+static inline int musr_sc_recvfrom(int fd, void *buf, uint32_t len,
+                                   uint32_t flags, void *src)
+{
+    return (int)musr_sc5(S_RECVFROM, (uint32_t)fd, (uint32_t)buf, len, flags,
+                         (uint32_t)src);
+}
+static inline int musr_sc_shutdown(int fd, int how)
+{
+    return (int)musr_sc2(S_SHUTDOWN, (uint32_t)fd, (uint32_t)how);
+}
+static inline void *musr_dl_load(const char *path)
+{
+    uint32_t r = musr_sc1(S_DL_LOAD, (uint32_t)path);
+    return (r == 0xFFFFFFFFu) ? (void *)0 : (void *)r;
+}
+static inline int musr_dl_unload(void *handle)
+{
+    return (int)musr_sc1(S_DL_UNLOAD, (uint32_t)handle);
+}
+static inline void *musr_dl_sym(const char *name)
+{
+    uint32_t r = musr_sc1(S_DL_SYM, (uint32_t)name);
+    return (r == 0xFFFFFFFFu) ? (void *)0 : (void *)r;
+}
+static inline int musr_dl_error(char *buf, uint32_t size)
+{
+    return (int)musr_sc2(S_DL_ERROR, (uint32_t)buf, size);
 }
 
 static int musr_sc_open(const char *p, int f)
@@ -549,6 +651,39 @@ static inline int m4k_getrlimit(int r, struct m4k_rlimit *l) { return (int)m4k_s
  * (0x4D000061).  Numbers must match sys/src/include/m4k_syscall.h. */
 #define M4K_SYS_GFX_BLIT_ALPHA        0x4D000060
 #define M4K_SYS_FILL_ALPHA            0x4D000061
+/* Surface arena (passby / MMU): a pixel buffer in a private 4 MiB
+ * arena slot, readable by the compositor and nobody else. */
+#define M4K_SYS_DISPLAY_ROUTE          0x4D00007E
+#define M4K_DISPLAY_QUERY              0u
+#define M4K_DISPLAY_DOCK               1u
+#define M4K_DISPLAY_UNDOCK             2u
+#define M4K_DISPLAY_PHONE_FRAME        3u
+#define M4K_SYS_SURFACE_OWNER          0x4D00007D
+#define M4K_SYS_SURFACE_ALLOC         0x4D000062
+#define M4K_SYS_SURFACE_FREE           0x4D000063
+#define M4K_SYS_SURFACE_ATTACH_ALL     0x4D000064
+#define M4K_SYS_PBSTAT                 0x4D000065
+/* Frosted glass: defocus the back buffer inside a rect before an
+ * alpha-blit.  arg5 = radius (1..8); 0 is a no-op. */
+#define M4K_SYS_GFX_BACKDROP_BLUR      0x4D000066
+struct m4k_pbstat {
+    uint32_t switches, fast_switches, pte_writes;
+    uint32_t faults, fills, segv, evicts, enomem, efaults, kernel_faults;
+    uint32_t frames_live, frames_peak;
+    uint32_t pool_free, pool_total;
+    uint32_t as_count, surface_slots, surface_pages;
+};
+/* Allocate a surface pixel buffer (bytes), 0 on failure. */
+static inline uint32_t m4k_surface_alloc(uint32_t bytes) { return m4k_sc1(M4K_SYS_SURFACE_ALLOC, bytes); }
+/** Select the external scanout or refresh the built-in phone panel. */
+static inline int m4k_display_route(uint32_t op, uint32_t *phone) {
+	return (int)m4k_sc2(M4K_SYS_DISPLAY_ROUTE, op, (uint32_t)phone);
+}
+static inline int m4k_surface_owner(uint32_t va) { return (int)m4k_sc1(M4K_SYS_SURFACE_OWNER, va); }
+static inline int m4k_surface_free(uint32_t va) { return (int)m4k_sc1(M4K_SYS_SURFACE_FREE, va); }
+/* Compositor / window manager: see every live surface slot. */
+static inline int m4k_surface_attach_all(void) { return (int)m4k_sc0(M4K_SYS_SURFACE_ATTACH_ALL); }
+static inline int m4k_pbstat(struct m4k_pbstat *st) { return (int)m4k_sc1(M4K_SYS_PBSTAT, (uint32_t)st); }
 struct m4k_framebuffer_info {
     uint32_t phys_addr;
     uint32_t width;
@@ -575,6 +710,7 @@ struct m4k_keyboard_event {
 #define M4K_MOD_SHIFT  0x01
 #define M4K_MOD_CTRL   0x02
 #define M4K_MOD_ALT    0x04
+#define M4K_MOD_SUPER  0x08
 
 static inline int m4k_get_framebuffer_info(struct m4k_framebuffer_info *fb) {
     return (int)m4k_sc1(M4K_SYS_GET_FRAMEBUFFER_INFO, (uint32_t)fb);
@@ -716,6 +852,26 @@ static inline int m4k_gfx_fill_alpha(int x, int y, int w, int h,
  * yield per row).  Colors span the full screen height (top at y=0,
  * bottom at height-1) regardless of the clip rect, matching the old
  * gui_draw_gradient / copland_wallpaper_rect math. */
+/* Frosted-glass backdrop blur.  The kernel clamps each call to 64
+ * rows; taller chrome (a long menu) is processed in sequential chunks
+ * so every row is blurred exactly once (no double-blurred seams). */
+static inline int m4k_gfx_backdrop_blur(int x, int y, int w, int h,
+                                        uint32_t radius)
+{
+    int done = 0;
+
+    if (w <= 0 || h <= 0 || radius == 0)
+        return 0;
+    while (done < h) {
+        int chunk = h - done;
+        if (chunk > 64) chunk = 64;
+        m4k_sc5(M4K_SYS_GFX_BACKDROP_BLUR, (uint32_t)x,
+                (uint32_t)(y + done), (uint32_t)w, (uint32_t)chunk,
+                radius);
+        done += chunk;
+    }
+    return 0;
+}
 static inline int m4k_fill_gradient(int x, int y, int w, int h,
                                     uint32_t top, uint32_t bottom) {
     uint32_t params[2];
@@ -723,6 +879,399 @@ static inline int m4k_fill_gradient(int x, int y, int w, int h,
     params[1] = bottom;
     return (int)m4k_sc5(M4K_SYS_FILL_GRADIENT, (uint32_t)x, (uint32_t)y,
                         (uint32_t)w, (uint32_t)h, (uint32_t)params);
+}
+
+/* ── System clipboard (int 0x4D 0x4D000067..69) ── */
+#define M4K_SYS_CLIPBOARD_SET   0x4D000067u
+#define M4K_SYS_CLIPBOARD_GET   0x4D000068u
+#define M4K_SYS_CLIPBOARD_INFO  0x4D000069u
+#define M4K_CLIP_MAX_BYTES      8192
+#define M4K_CLIP_MIME_MAX       32
+
+struct m4k_clip_info {
+    uint32_t length;
+    uint32_t seq;
+    char     mime[M4K_CLIP_MIME_MAX];
+};
+
+static inline int m4k_clipboard_set(const void *data, uint32_t len,
+                                    const char *mime)
+{
+    return (int)m4k_sc3(M4K_SYS_CLIPBOARD_SET, (uint32_t)data, len,
+                        (uint32_t)mime);
+}
+
+static inline int m4k_clipboard_get(void *buf, uint32_t maxlen,
+                                    char *mime_out, uint32_t mime_cap)
+{
+    return (int)m4k_sc4(M4K_SYS_CLIPBOARD_GET, (uint32_t)buf, maxlen,
+                        (uint32_t)mime_out, mime_cap);
+}
+
+static inline int m4k_clipboard_info(struct m4k_clip_info *out)
+{
+    return (int)m4k_sc1(M4K_SYS_CLIPBOARD_INFO, (uint32_t)out);
+}
+
+/* ── #3 System IPC Bus (int 0x4D 0x4D000070..75) ── */
+#define M4K_SYS_BUS_PUBLISH     0x4D000070u
+#define M4K_SYS_BUS_READ        0x4D000071u
+#define M4K_SYS_BUS_QUERY       0x4D000072u
+#define M4K_SYS_BUS_NOTIFY      0x4D000073u
+#define M4K_SYS_BUS_MEDIA       0x4D000074u
+#define M4K_SYS_BUS_BYPASS      0x4D000075u
+/* ── #4 Hardware, Power & Audio (0x4D000076..79) ── */
+#define M4K_SYS_POWER           0x4D000076u
+#define M4K_SYS_BRIGHTNESS      0x4D000077u
+#define M4K_SYS_AUDIO_CTL       0x4D000078u
+#define M4K_SYS_AUDIO_PLAY      0x4D000079u
+/* ── #6 Compositor & Dev Hooks (0x4D00007A..7B) ── */
+#define M4K_SYS_FB_READ         0x4D00007Au
+#define M4K_SYS_GFX_BLIT_SCALED 0x4D00007Bu
+
+#define M4K_BUS_TOPIC_SENSELESS  4u
+#define M4K_BUS_TOPIC_GENERIC    0u
+#define M4K_BUS_TOPIC_AUTONOMOUS 1u
+#define M4K_BUS_TOPIC_CONTROL    2u
+#define M4K_BUS_TOPIC_UPDATES    3u
+#define M4K_BUS_PAYLOAD_MAX      256u
+
+struct m4k_bus_msg {
+    uint32_t seq;
+    uint32_t topic;
+    uint32_t key;
+    uint32_t sender_pid;
+    uint32_t ticks;
+    uint32_t flags;
+    uint32_t len;
+    uint8_t  data[M4K_BUS_PAYLOAD_MAX];
+};
+
+struct m4k_bus_topic_info {
+    uint32_t topic;
+    uint32_t latest_seq;
+    uint32_t count;
+    uint32_t capacity;
+};
+
+struct m4k_bus_auto_status {
+    uint32_t active_count;
+    uint32_t working_count;
+    uint32_t total_runs;
+    uint32_t last_ticks;
+    uint32_t next_ticks;
+    char     summary[64];
+    char     next_label[48];
+};
+
+#define M4K_NOTIFY_MAX           16u
+#define M4K_NOTIFY_OP_POST       0u
+#define M4K_NOTIFY_OP_DISMISS    1u
+#define M4K_NOTIFY_OP_LIST       2u
+#define M4K_NOTIFY_OP_SEQ        3u
+#define M4K_NOTIFY_F_PROGRESS    0x00000001u
+#define M4K_NOTIFY_F_PERSISTENT  0x00000002u
+#define M4K_NOTIFY_F_URGENT      0x00000004u
+#define M4K_NOTIFY_F_DONE        0x00000008u
+
+struct m4k_bus_notification {
+    uint32_t id;
+    uint32_t flags;
+    uint32_t progress;
+    uint32_t ticks;
+    char     app[24];
+    char     title[48];
+    char     body[96];
+};
+
+#define M4K_MEDIA_OP_SET_STATE   0u
+#define M4K_MEDIA_OP_GET_STATE   1u
+#define M4K_MEDIA_OP_SEND_CMD    2u
+#define M4K_MEDIA_OP_POLL_CMD    3u
+#define M4K_MEDIA_CMD_NONE       0u
+#define M4K_MEDIA_CMD_PLAY       1u
+#define M4K_MEDIA_CMD_PAUSE      2u
+#define M4K_MEDIA_CMD_TOGGLE     3u
+#define M4K_MEDIA_CMD_NEXT       4u
+#define M4K_MEDIA_CMD_PREV       5u
+#define M4K_MEDIA_CMD_STOP       6u
+#define M4K_MEDIA_CMD_SEEK_MS    7u
+#define M4K_MEDIA_CMD_SET_VOL    8u
+#define M4K_MEDIA_BANDS          16u
+
+struct m4k_bus_media_state {
+    uint32_t active;
+    uint32_t playing;
+    uint32_t volume;
+    uint32_t muted;
+    uint32_t pos_ms;
+    uint32_t dur_ms;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t seq;
+    uint32_t owner_pid;
+    char     title[64];
+    char     artist[48];
+    char     album[48];
+    uint8_t  bands[M4K_MEDIA_BANDS];
+};
+
+struct m4k_bus_media_cmd {
+    uint32_t cmd;
+    uint32_t arg;
+    uint32_t seq;
+};
+
+#define M4K_BYPASS_MAX           8u
+#define M4K_BYPASS_OP_STAGE      0u
+#define M4K_BYPASS_OP_LIST       1u
+#define M4K_BYPASS_OP_EXEC       2u
+#define M4K_BYPASS_OP_REMOVE     3u
+#define M4K_BYPASS_OP_CLEAR      4u
+#define M4K_BYPASS_ACT_COPY      0u
+#define M4K_BYPASS_ACT_MOVE      1u
+#define M4K_BYPASS_ST_STAGED     0u
+#define M4K_BYPASS_ST_RUNNING    1u
+#define M4K_BYPASS_ST_DONE       2u
+#define M4K_BYPASS_ST_ERROR      3u
+
+struct m4k_bus_bypass_item {
+    uint32_t id;
+    uint32_t action;
+    uint32_t state;
+    uint32_t size_bytes;
+    uint32_t done_bytes;
+    uint32_t ticks;
+    char     src_path[128];
+    char     dst_path[128];
+    char     mime[32];
+};
+
+#define M4K_PWR_OP_GET_INFO      0u
+#define M4K_PWR_OP_SHUTDOWN      1u
+#define M4K_PWR_OP_REBOOT        2u
+#define M4K_PWR_OP_SLEEP         3u
+#define M4K_PWR_OP_SET_STATE     4u
+#define M4K_BAT_DISCHARGING      0u
+#define M4K_BAT_CHARGING         1u
+#define M4K_BAT_FULL             2u
+#define M4K_BAT_LOW_POWER        3u
+#define M4K_PWR_SET_WIFI         0x00000001u
+#define M4K_PWR_SET_BT           0x00000002u
+#define M4K_PWR_SET_LOW_POWER    0x00000004u
+#define M4K_PWR_SET_VIRT_BAT     0x00000008u
+
+struct m4k_power_info {
+    uint8_t  battery_present;
+    uint8_t  battery_pct;
+    uint8_t  battery_state;
+    uint8_t  low_power_mode;
+    uint8_t  ac_online;
+    uint8_t  wifi_enabled;
+    uint8_t  bt_enabled;
+    uint8_t  brightness_pct;
+    uint32_t uptime_ms;
+    uint32_t caps;
+    uint16_t acpi_pm1a_port;
+    uint16_t reserved;
+};
+
+struct m4k_power_set_req {
+    uint32_t mask;
+    uint8_t  wifi_enabled;
+    uint8_t  bt_enabled;
+    uint8_t  low_power_mode;
+    uint8_t  battery_present;
+    uint8_t  battery_pct;
+    uint8_t  battery_state;
+    uint8_t  pad[2];
+};
+
+#define M4K_AUDIO_OP_GET_INFO     0u
+#define M4K_AUDIO_OP_SET_VOL      1u
+#define M4K_AUDIO_OP_SET_MUTE     2u
+#define M4K_AUDIO_OP_GET_SPECTRUM 3u
+#define M4K_AUDIO_FMT_U8_MONO     0u
+#define M4K_AUDIO_FMT_U8_STEREO   1u
+#define M4K_AUDIO_FMT_S16_MONO    2u
+#define M4K_AUDIO_FMT_S16_STEREO  3u
+
+struct m4k_audio_info {
+    uint8_t  present;
+    uint8_t  vol_left;
+    uint8_t  vol_right;
+    uint8_t  muted;
+    uint32_t sample_rate;
+    uint32_t play_count;
+};
+
+struct m4k_audio_play_req {
+    const void *buf;
+    uint32_t    bytes;
+    uint32_t    sample_rate;
+    uint32_t    format;
+};
+
+struct m4k_blit_scaled_params_packed {
+    const uint32_t *src;
+    uint32_t src_w;
+    uint32_t src_h;
+    uint32_t src_stride;
+    uint32_t *dst;
+    uint32_t dst_stride;
+    uint32_t dst_w;
+    uint32_t dst_h;
+    uint32_t opacity;
+};
+
+static inline int m4k_bus_publish(uint32_t topic, uint32_t key,
+                                  const void *data, uint32_t len, uint32_t flags)
+{
+    return (int)m4k_sc5(M4K_SYS_BUS_PUBLISH, topic, key,
+                        (uint32_t)data, len, flags);
+}
+static inline int m4k_bus_read(uint32_t topic, uint32_t *cursor_seq,
+                               struct m4k_bus_msg *out)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_READ, topic,
+                        (uint32_t)cursor_seq, (uint32_t)out);
+}
+static inline int m4k_bus_query(uint32_t topic, struct m4k_bus_topic_info *out)
+{
+    return (int)m4k_sc2(M4K_SYS_BUS_QUERY, topic, (uint32_t)out);
+}
+static inline int m4k_notify_post(const struct m4k_bus_notification *n)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_NOTIFY, M4K_NOTIFY_OP_POST,
+                        (uint32_t)n, 0u);
+}
+static inline int m4k_notify_dismiss(uint32_t id)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_NOTIFY, M4K_NOTIFY_OP_DISMISS, 0u, id);
+}
+static inline int m4k_notify_list(struct m4k_bus_notification *out, uint32_t max)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_NOTIFY, M4K_NOTIFY_OP_LIST,
+                        (uint32_t)out, max);
+}
+static inline uint32_t m4k_notify_seq(void)
+{
+    return m4k_sc3(M4K_SYS_BUS_NOTIFY, M4K_NOTIFY_OP_SEQ, 0u, 0u);
+}
+static inline int m4k_media_set_state(const struct m4k_bus_media_state *st)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_MEDIA, M4K_MEDIA_OP_SET_STATE,
+                        (uint32_t)st, 0u);
+}
+static inline int m4k_media_get_state(struct m4k_bus_media_state *out)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_MEDIA, M4K_MEDIA_OP_GET_STATE,
+                        (uint32_t)out, 0u);
+}
+static inline int m4k_media_send_cmd(uint32_t cmd, uint32_t arg)
+{
+    struct m4k_bus_media_cmd c;
+    c.cmd = cmd; c.arg = arg; c.seq = 0u;
+    return (int)m4k_sc3(M4K_SYS_BUS_MEDIA, M4K_MEDIA_OP_SEND_CMD,
+                        (uint32_t)&c, cmd);
+}
+static inline int m4k_media_poll_cmd(struct m4k_bus_media_cmd *out)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_MEDIA, M4K_MEDIA_OP_POLL_CMD,
+                        (uint32_t)out, 0u);
+}
+static inline int m4k_bypass_stage(const struct m4k_bus_bypass_item *req)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_BYPASS, M4K_BYPASS_OP_STAGE,
+                        (uint32_t)req, 0u);
+}
+static inline int m4k_bypass_list(struct m4k_bus_bypass_item *out, uint32_t max)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_BYPASS, M4K_BYPASS_OP_LIST,
+                        (uint32_t)out, max);
+}
+static inline int m4k_bypass_exec(uint32_t id, const char *dst_override)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_BYPASS, M4K_BYPASS_OP_EXEC,
+                        (uint32_t)dst_override, id);
+}
+static inline int m4k_bypass_remove(uint32_t id)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_BYPASS, M4K_BYPASS_OP_REMOVE, 0u, id);
+}
+static inline int m4k_bypass_clear(void)
+{
+    return (int)m4k_sc3(M4K_SYS_BUS_BYPASS, M4K_BYPASS_OP_CLEAR, 0u, 0u);
+}
+static inline int m4k_power_get_info(struct m4k_power_info *out)
+{
+    return (int)m4k_sc2(M4K_SYS_POWER, M4K_PWR_OP_GET_INFO, (uint32_t)out);
+}
+static inline int m4k_power_set_state(const struct m4k_power_set_req *req)
+{
+    return (int)m4k_sc2(M4K_SYS_POWER, M4K_PWR_OP_SET_STATE, (uint32_t)req);
+}
+static inline void m4k_power_shutdown(void)
+{
+    (void)m4k_sc1(M4K_SYS_POWER, M4K_PWR_OP_SHUTDOWN);
+}
+static inline void m4k_power_reboot(void)
+{
+    (void)m4k_sc1(M4K_SYS_POWER, M4K_PWR_OP_REBOOT);
+}
+static inline int m4k_power_sleep(uint32_t ms)
+{
+    return (int)m4k_sc3(M4K_SYS_POWER, M4K_PWR_OP_SLEEP, 0u, ms);
+}
+static inline uint32_t m4k_brightness_get(void)
+{
+    return m4k_sc2(M4K_SYS_BRIGHTNESS, 0u, 0u);
+}
+static inline uint32_t m4k_brightness_set(uint32_t pct)
+{
+    return m4k_sc2(M4K_SYS_BRIGHTNESS, 1u, pct);
+}
+static inline int m4k_audio_get_info(struct m4k_audio_info *out)
+{
+    return (int)m4k_sc2(M4K_SYS_AUDIO_CTL, M4K_AUDIO_OP_GET_INFO, (uint32_t)out);
+}
+static inline int m4k_audio_set_vol(uint32_t left_pct, uint32_t right_pct)
+{
+    return (int)m4k_sc3(M4K_SYS_AUDIO_CTL, M4K_AUDIO_OP_SET_VOL, left_pct, right_pct);
+}
+static inline int m4k_audio_set_mute(int muted)
+{
+    return (int)m4k_sc2(M4K_SYS_AUDIO_CTL, M4K_AUDIO_OP_SET_MUTE, (uint32_t)(muted ? 1u : 0u));
+}
+static inline int m4k_audio_get_spectrum(uint8_t bands[16])
+{
+    return (int)m4k_sc2(M4K_SYS_AUDIO_CTL, M4K_AUDIO_OP_GET_SPECTRUM, (uint32_t)bands);
+}
+static inline int m4k_audio_play(const void *buf, uint32_t bytes,
+                                 uint32_t rate, uint32_t format)
+{
+    struct m4k_audio_play_req req;
+    req.buf = buf; req.bytes = bytes; req.sample_rate = rate; req.format = format;
+    return (int)m4k_sc1(M4K_SYS_AUDIO_PLAY, (uint32_t)&req);
+}
+static inline int m4k_fb_read(int x, int y, int w, int h, void *dst)
+{
+    return (int)m4k_sc5(M4K_SYS_FB_READ, (uint32_t)x, (uint32_t)y,
+                        (uint32_t)w, (uint32_t)h, (uint32_t)dst);
+}
+static inline int m4k_gfx_blit_scaled(int dx, int dy, int dw, int dh,
+                                      const uint32_t *src, uint32_t sw,
+                                      uint32_t sh, uint32_t sstride,
+                                      uint32_t *dst, uint32_t dstride,
+                                      uint32_t dw_clip, uint32_t dh_clip,
+                                      uint32_t opacity)
+{
+    struct m4k_blit_scaled_params_packed p;
+    p.src = src; p.src_w = sw; p.src_h = sh; p.src_stride = sstride;
+    p.dst = dst; p.dst_stride = dstride; p.dst_w = dw_clip; p.dst_h = dh_clip;
+    p.opacity = opacity;
+    return (int)m4k_sc5(M4K_SYS_GFX_BLIT_SCALED, (uint32_t)dx, (uint32_t)dy,
+                        (uint32_t)dw, (uint32_t)dh, (uint32_t)&p);
 }
 
 #define M4K_SESSION_MAX 16
@@ -787,23 +1336,54 @@ static void ser_puts(const char *s)
     while (*s)
         ser_putc(*s++);
 }
+
+/* Pixel buffer for a GUI client, in the kernel's surface arena: a
+ * private 4 MiB slot (m4k_surface_alloc) instead of this process's
+ * .bss.  Address spaces are private page tables, so a .bss buffer is
+ * invisible to Copland and Sprach; an arena slot is readable by the
+ * compositor and by nobody else.  Pages are zero on first touch.
+ * Exits the process when the arena is exhausted. */
+static uint32_t *m4k_surface_pixels(uint32_t w, uint32_t h)
+{
+    uint32_t va = m4k_surface_alloc(w * h * sizeof(uint32_t));
+    if (!va) {
+        ser_puts("surface_alloc failed\n");
+        m4k_exit(1);
+    }
+    return (uint32_t *)(uintptr_t)va;
+}
 static int ser_getc(void)
 {
+    static int ser_idle_polls = 0;
 #ifdef M4SH_GRAPHICAL
     /* Graphical terminal (m4shg): stdin is a pipe fed by the terminal
      * emulator forwarding keystrokes.  Pipe reads are non-blocking
-     * (return 0 when empty) — same contract as the serial variant,
-     * yield so the WM keeps compositing while we poll. */
+     * (return 0 when empty) — yield for short bursts, sleep when idle
+     * so idle shells do not starve the desktop compositor/WM. */
     char c;
     int n = musr_sc_read(0, &c, 1);
-    if (n == 1)
+    if (n == 1) {
+        ser_idle_polls = 0;
         return (unsigned char)c;
-    m4k_yield();
+    }
+    if (ser_idle_polls < 4) {
+        ser_idle_polls++;
+        m4k_yield();
+    } else {
+        m4k_sleep(5);
+    }
     return -1;
 #else
-    if (inb(COM1_LSR) & LSR_DR)
+    if (inb(COM1_LSR) & LSR_DR) {
+        ser_idle_polls = 0;
         return inb(COM1_DATA);
-    m4k_yield();
+    }
+    if (ser_idle_polls < 4) {
+        ser_idle_polls++;
+        m4k_yield();
+    } else {
+        m4k_sleep(5);
+    }
     return -1;
 #endif
 }
@@ -1145,6 +1725,8 @@ void musr_cmd_rain(int, char **);
 void musr_cmd_uname(int, char **);
 void musr_cmd_free(int, char **);
 void musr_cmd_df(int, char **);
+void musr_cmd_senseless(int, char **);
+void musr_cmd_tweak_chain(int, char **);
 void musr_cmd_mount(int, char **);
 void musr_cmd_umount(int, char **);
 void musr_cmd_at(int, char **);
@@ -1175,6 +1757,15 @@ void musr_cmd_man(int, char **);
 void musr_cmd_ping(int, char **);
 void musr_cmd_wget(int, char **);
 void musr_cmd_ifconfig(int, char **);
+void musr_cmd_clip(int, char **);
+void musr_cmd_pkgmgr(int, char **);
+void musr_cmd_todo(int, char **);
+void musr_cmd_ccf(int, char **);
+void musr_cmd_tar(int, char **);
+void musr_cmd_python(int, char **);
+void musr_cmd_node(int, char **);
+void musr_cmd_lang(int, char **);
+void musr_cmd_mdb(int, char **);
 void musr_boot_setup(void);
 void musr_setup_env(void);
 extern int musr_login_ok;

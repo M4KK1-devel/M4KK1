@@ -110,3 +110,125 @@ isr_common:
 
     add rsp, 16                   ; drop vector + error
     iretq
+
+; ── M3: 64-bit Ring 3 entry & SYSCALL/SYSRET trampoline ──
+
+section .bss
+align 16
+global kstack_syscall_top
+global kernel_resume_rsp
+kstack_syscall_top: resq 1
+user_rsp_scratch:   resq 1
+kernel_resume_rsp:  resq 1
+
+section .text
+bits 64
+extern syscall64_dispatch
+
+; u64 enter_user64(u64 entry_rip, u64 user_rsp)
+global enter_user64
+enter_user64:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rel kernel_resume_rsp], rsp
+
+    ; Build Ring 3 iretq frame: [SS][RSP][RFLAGS][CS][RIP]
+    push qword 0x23               ; user SS (DPL3)
+    push rsi                      ; user RSP
+    push qword 0x202              ; RFLAGS (IF=1, bit 1=1)
+    push qword 0x2B               ; user CS (64-bit, DPL3)
+    push rdi                      ; user RIP
+
+    mov ax, 0x23
+    mov ds, ax
+    mov es, ax
+    xor rax, rax
+    xor rbx, rbx
+    xor rcx, rcx
+    xor rdx, rdx
+    xor rsi, rsi
+    xor rdi, rdi
+    xor rbp, rbp
+    xor r8, r8
+    xor r9, r9
+    xor r10, r10
+    xor r11, r11
+    xor r12, r12
+    xor r13, r13
+    xor r14, r14
+    xor r15, r15
+    iretq
+
+; void user64_exit_to_kernel(u64 exit_code)
+global user64_exit_to_kernel
+user64_exit_to_kernel:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov rax, rdi
+    mov rsp, [rel kernel_resume_rsp]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; SYSCALL entry point (IA32_LSTAR).
+; CPU saved user RIP in RCX, user RFLAGS in R11, masked IF via FMASK.
+; User ABI: RAX=num, RDI=a1, RSI=a2, RDX=a3, R10=a4, R8=a5
+global syscall64_entry
+syscall64_entry:
+    mov [rel user_rsp_scratch], rsp
+    mov rsp, [rel kstack_syscall_top]
+
+    ; Preserve full user register state (SysV AMD64 SYSCALL preserves all
+    ; GPRs except RAX, RCX, R11).
+    push qword [rel user_rsp_scratch]
+    push rcx                      ; user RIP
+    push r11                      ; user RFLAGS
+    push rbx
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r12
+    push r13
+    push r14
+    push r15
+
+    ; Marshal SYSCALL args -> C SysV ABI:
+    ; syscall64_dispatch(rdi=num, rsi=a1, rdx=a2, rcx=a3, r8=a4, r9=a5)
+    mov r9, r8                    ; a5
+    mov r8, r10                   ; a4
+    mov rcx, rdx                  ; a3
+    mov rdx, rsi                  ; a2
+    mov rsi, rdi                  ; a1
+    mov rdi, rax                  ; num
+    cld
+    call syscall64_dispatch
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    pop r11                       ; user RFLAGS
+    pop rcx                       ; user RIP
+    pop rsp                       ; user RSP
+    o64 sysret

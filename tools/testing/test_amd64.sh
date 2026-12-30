@@ -38,7 +38,7 @@ SER="$(mktemp)"
 trap 'rm -f "$SER"' EXIT
 
 echo "-- booting $ISO"
-timeout 120 "$QEMU" -boot d -cdrom "$ISO" -m 512 -display none \
+timeout 120 "$QEMU" -boot d -cdrom "$ISO" -m 2048 -display none \
     -serial file:"$SER" -monitor none -no-reboot >/dev/null 2>&1 &
 qpid=$!
 
@@ -62,6 +62,11 @@ grep -aq "AMD64 SELFTEST FAIL"    "$SER" && fail "at least one AMD64 SELFTEST FA
 grep -aq "AMD64 SELFTEST SUMMARY.*fail=0" "$SER" || fail "summary is not fail=0"
 grep -aq "long mode"      "$SER" || fail "kernel did not report long-mode entry"
 grep -aq "cpuid-vendor"   "$SER" || fail "CPUID probe missing"
+grep -aq "Ring 3 PIE active via SYSCALL/SYSRET" "$SER" || fail "Ring 3 64-bit userland SYSCALL/SYSRET output missing"
+grep -aq "user64-ring3-exit42" "$SER" || fail "Ring 3 exit42 assertion missing"
+grep -aq "user64-sh64-exit0" "$SER" || fail "sh64 exit0 assertion missing"
+grep -aq "\[HELLO64\] file round-trip OK, exiting 77" "$SER" || fail "hello64 child file I/O output missing"
+grep -aq "\[SH64\] dltest add=42 mul=42" "$SER" || fail "sh64 .lf dynamic library call output missing"
 
 summary=$(grep -a "AMD64 SELFTEST SUMMARY" "$SER" | tail -1 | tr -d '\r')
 echo "-- $summary"

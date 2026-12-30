@@ -7,7 +7,7 @@ INT = "/tmp/hmp_int.log"
 subprocess.run(["rm", "-f", MON, INT], check=False)
 proc = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:/dev/null",
      "-monitor", "unix:%s,server=on,nowait" % MON,
      "-d", "int", "-D", INT],

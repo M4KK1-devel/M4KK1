@@ -19,7 +19,7 @@ gdb.execute("interrupt", to_string=True)
 # the scheduler.  Simpler: read the shm ready flag directly.
 ready = int(gdb.parse_and_eval("*(unsigned char*)0x70000C"))
 print("SHM_READY=%d" % ready)
-magic = int(gdb.parse_and_eval("*(unsigned int*)0x700000"))
+magic = int(gdb.parse_and_eval("*(unsigned int*)0x4000000"))
 print("SHM_MAGIC=0x%x" % magic)
 
 # Conn table state

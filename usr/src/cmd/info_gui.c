@@ -23,12 +23,11 @@ char cwd[256] = "/";
 #define INF_W   380
 #define INF_H   240
 
-#define INF_MB_ADDR   0x00660000u
+#define INF_MB_ADDR   0x04045000u
 #define INF_MB_MAGIC  0x494E4631u   /* "INF1" */
 
 #define INF_PROC_ROWS 8             /* process rows per page */
 
-static uint32_t inf_buf[INF_W * INF_H];
 
 static struct ga_app app = {
     .w = INF_W, .h = INF_H,
@@ -253,7 +252,7 @@ static void inf_render(void)
 void _start(void)
 {
     ser_puts("[INFO] starting\n");
-    app.buf = inf_buf;    /* guiapp requires the app pixel buffer;
+    app.buf = ga_surface_pixels(INF_W, INF_H);    /* guiapp requires the app pixel buffer;
                            * without it ga_init publishes
                            * buffer_ptr=0 and Sprach's new-client
                            * focus poll skips the surface forever */

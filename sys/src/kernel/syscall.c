@@ -19,6 +19,7 @@
 #include <memory.h>
 #include <yafs.h>
 #include <timer.h>
+#include <power.h>
 
 extern uint64_t root_yafs_tree;
 
@@ -181,6 +182,11 @@ syscall_return:
     __asm__ volatile ("movl %0, %%eax" : : "r"(uResult));
     mkrn_syscall_restore_registers(uSavedRegs);
 }
+
+static u32 mkrn_syscall_dl_load_library_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_unload_library_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_find_symbol_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_get_error_impl(u32, u32, u32, u32, u32);
 
 static void mkrn_syscall_init_handlers(void);
 
@@ -439,6 +445,7 @@ void mkrn_syscall_print_status(void)
 static u32 mkrn_syscall_exit_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     u32 uStatus = uArg1;
 
     M4K_LOG_INFO("Process exit called with status: ");
@@ -469,6 +476,7 @@ static u32 mkrn_syscall_fork_impl(u32 uArg1, u32 uArg2,
 static u32 mkrn_syscall_getpid_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg1; (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     u32 uPid = mkrn_process_get_pid();
 
     M4K_LOG_DEBUG("GetPID system call: returning ");
@@ -587,20 +595,10 @@ static u32 mkrn_syscall_getppid_impl(u32 uArg1, u32 uArg2,
     return uPPid;
 }
 
-#define COM1_DATA 0x3F8
-#define COM1_LSR  0x3FD
-#define LSR_DR    0x01
-
-static inline u8 inb(u16 pPort)
-{
-    u8 r;
-    __asm__ volatile("inb %1, %0" : "=a"(r) : "Nd"(pPort));
-    return r;
-}
-
 static u32 mkrn_syscall_read_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg4; (void)uArg5;
     u32 uFd = uArg1;
     void *pBuf = (void *)uArg2;
     u32 uCount = uArg3;
@@ -609,9 +607,13 @@ static u32 mkrn_syscall_read_impl(u32 uArg1, u32 uArg2,
         !mkrn_vfs_fd_in_use(0)) {
         u8 *pByte = (u8 *)pBuf;
         u32 uI;
+        /* A blocking console read must not pin the entire desktop inside
+         * the syscall gate. Leave early boot's polled console unchanged. */
         for (uI = 0; uI < uCount; uI++) {
-            while (!(inb(COM1_LSR) & LSR_DR));
-            pByte[uI] = inb(COM1_DATA);
+            int ch;
+            while ((ch = mkrn_console_serial_read_nonblock()) < 0)
+                mkrn_process_sleep(5);
+            pByte[uI] = (u8)ch;
         }
         return uI;
     }
@@ -627,6 +629,7 @@ static u32 mkrn_syscall_read_impl(u32 uArg1, u32 uArg2,
 static u32 mkrn_syscall_write_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg4; (void)uArg5;
     u32 uFd = uArg1;
     const void *pBuf = (const void *)uArg2;
     u32 uCount = uArg3;
@@ -664,7 +667,7 @@ static u32 mkrn_syscall_open_impl(u32 uArg1, u32 uArg2,
          * exec answers "cannot execute".  Log the exact byte sequence
          * the kernel was handed, so a truncated or garbled path cannot
          * hide behind a generic -1.  Test builds only — a daily-driver
-         * boot legitimately probes /etc/*.cfg files that do not exist
+         * boot legitimately probes /etc/<name>.cfg files that do not exist
          * yet, and each one would spam the log. */
         mkrn_console_write("[DIAG] open FAIL '");
         {
@@ -718,9 +721,12 @@ static u32 mkrn_syscall_getdents_impl(u32 uArg1,
 static u32 mkrn_syscall_execve_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg4; (void)uArg5;
     const char *pFilename = (const char *)uArg1;
     char *const *pArgv = (char *const *)uArg2;
     char *const *pEnvp = (char *const *)uArg3;
+    (void)pArgv;
+    (void)pEnvp;
 
     M4K_LOG_DEBUG(
         "Execve system call: filename=");
@@ -759,6 +765,7 @@ static u32 mkrn_syscall_kill_impl(u32 uArg1, u32 uArg2,
 static u32 mkrn_syscall_brk_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     u32 uAddr = uArg1;
 
     M4K_LOG_DEBUG("Brk system call: addr=0x");
@@ -771,6 +778,7 @@ static u32 mkrn_syscall_brk_impl(u32 uArg1, u32 uArg2,
 static u32 mkrn_syscall_getcwd_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg3; (void)uArg4; (void)uArg5;
     char *pBuf = (char *)uArg1;
     u32 uSize = uArg2;
     mkrn_process_t *pCur = mkrn_process_get_current();
@@ -874,6 +882,7 @@ static void mkrn_resolve_path(const char *pCwd,
 static u32 mkrn_syscall_chdir_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     const char *pPath = (const char *)uArg1;
     mkrn_process_t *pCur = mkrn_process_get_current();
     if (!pPath || !pCur) return M4K_SC_ERROR;
@@ -1126,14 +1135,48 @@ struct mkrn_utsname {
 static u32 mkrn_syscall_uname_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     struct mkrn_utsname *pU =
         (struct mkrn_utsname *)uArg1;
     if (!pU) return M4K_SC_ERROR;
     const char *pSysname = "M4KK1";
     const char *pNodename = "m4kk1";
-    const char *pRelease = "1.0.0";
-    const char *pVersion = "M4KK1-Y4KU";
     const char *pMachine = "i386";
+    char pRelease[32];
+    char pVersion[65];
+    int pos = 0;
+
+    /* Format release: M.m.p */
+    {
+        u32 parts[3] = { M4K_VERSION_MAJOR, M4K_VERSION_MINOR, M4K_VERSION_PATCH };
+        for (int p = 0; p < 3; p++) {
+            char dg[12]; int dn = 0; u32 v = parts[p];
+            do { dg[dn++] = (char)('0' + (v % 10)); v /= 10; } while (v && dn < 11);
+            while (dn > 0 && pos < 30) pRelease[pos++] = dg[--dn];
+            if (p < 2 && pos < 30) pRelease[pos++] = '.';
+        }
+        pRelease[pos] = '\0';
+    }
+
+    /* Format version: build:<B>, date:<YYYYMMDD>, codename:"<C>" */
+    pos = 0;
+    {
+        const char *pfx = "build:";
+        for (int k = 0; pfx[k] && pos < 63; k++) pVersion[pos++] = pfx[k];
+        char dg[12]; int dn = 0; u32 bv = M4K_VERSION_BUILD;
+        do { dg[dn++] = (char)('0' + (bv % 10)); bv /= 10; } while (bv && dn < 11);
+        while (dn > 0 && pos < 63) pVersion[pos++] = dg[--dn];
+        const char *dpfx = ", date:";
+        for (int k = 0; dpfx[k] && pos < 63; k++) pVersion[pos++] = dpfx[k];
+        const char *dt = M4K_VERSION_DATE;
+        for (int k = 0; dt[k] && pos < 63; k++) pVersion[pos++] = dt[k];
+        const char *cpfx = ", codename:";
+        for (int k = 0; cpfx[k] && pos < 63; k++) pVersion[pos++] = cpfx[k];
+        const char *cn = M4K_VERSION_CODENAME;
+        for (int k = 0; cn[k] && pos < 63; k++) pVersion[pos++] = cn[k];
+        pVersion[pos] = '\0';
+    }
+
     int iI;
     for (iI = 0; pSysname[iI] && iI < 64; iI++)
         pU->sysname[iI] = pSysname[iI];
@@ -1156,6 +1199,7 @@ static u32 mkrn_syscall_uname_impl(u32 uArg1, u32 uArg2,
 static u32 mkrn_syscall_reboot_impl(u32 uArg1, u32 uArg2,
     u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg4; (void)uArg5;
     u32 uMagic1 = uArg1;
     u32 uMagic2 = uArg2;
     u32 uCmd = uArg3;
@@ -1171,19 +1215,7 @@ static u32 mkrn_syscall_reboot_impl(u32 uArg1, u32 uArg2,
     if (uMagic1 == 0x01234567 &&
         uMagic2 == 0x89ABCDEF) {
         M4K_LOG_INFO("Rebooting system...\n");
-
-        __asm__ volatile (
-            "movl $0x64, %eax\n"
-            "outb %al, $0xFE\n"
-        );
-
-        __asm__ volatile (
-            "movb $0x02, %al\n"
-            "outb %al, $0x64\n"
-            "movb $0xFE, %al\n"
-            "outb %al, $0x64\n"
-        );
-
+        mkrn_power_reboot();
         return 0;
     }
 
@@ -1219,6 +1251,7 @@ static u32 mkrn_syscall_getprocs_impl(u32 uArg1,
 static u32 mkrn_syscall_statfs_impl(u32 uArg1,
     u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     struct mkrn_statfs *pBuf =
         (struct mkrn_statfs *)uArg1;
     if (!pBuf) return M4K_SC_ERROR;
@@ -1267,6 +1300,11 @@ static u32 mkrn_syscall_mountinfo_impl(u32 uArg1,
     if (!pBuf || uMax == 0) return M4K_SC_ERROR;
     return (u32)mkrn_vfs_get_mount_info(pBuf, (int)uMax);
 }
+
+static u32 mkrn_syscall_dl_load_library_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_unload_library_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_find_symbol_impl(u32, u32, u32, u32, u32);
+static u32 mkrn_syscall_dl_get_error_impl(u32, u32, u32, u32, u32);
 
 static void mkrn_syscall_init_handlers(void)
 {
@@ -1368,6 +1406,15 @@ static void mkrn_syscall_init_handlers(void)
         mkrn_syscall_net_init();
     }
 
+    mkrn_syscall_register(
+        M4K_SC_DL_LOAD_LIBRARY, mkrn_syscall_dl_load_library_impl);
+    mkrn_syscall_register(
+        M4K_SC_DL_UNLOAD_LIBRARY, mkrn_syscall_dl_unload_library_impl);
+    mkrn_syscall_register(
+        M4K_SC_DL_FIND_SYMBOL, mkrn_syscall_dl_find_symbol_impl);
+    mkrn_syscall_register(
+        M4K_SC_DL_GET_ERROR, mkrn_syscall_dl_get_error_impl);
+
     M4K_LOG_INFO("System call handlers registered");
 }
 
@@ -1375,6 +1422,7 @@ static u32 mkrn_syscall_dl_load_library_impl(
     u32 uArg1, u32 uArg2, u32 uArg3,
     u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     const char *pFilename = (const char *)uArg1;
 
     M4K_LOG_DEBUG("DL Load Library system call");
@@ -1402,6 +1450,7 @@ static u32 mkrn_syscall_dl_unload_library_impl(
     u32 uArg1, u32 uArg2, u32 uArg3,
     u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     mkrn_ll_library_t *pLib =
         (mkrn_ll_library_t *)uArg1;
 
@@ -1425,6 +1474,7 @@ static u32 mkrn_syscall_dl_find_symbol_impl(
     u32 uArg1, u32 uArg2, u32 uArg3,
     u32 uArg4, u32 uArg5)
 {
+    (void)uArg2; (void)uArg3; (void)uArg4; (void)uArg5;
     const char *pSymbol = (const char *)uArg1;
 
     M4K_LOG_DEBUG("DL Find Symbol system call");
@@ -1452,6 +1502,7 @@ static u32 mkrn_syscall_dl_get_error_impl(
     u32 uArg1, u32 uArg2, u32 uArg3,
     u32 uArg4, u32 uArg5)
 {
+    (void)uArg3; (void)uArg4; (void)uArg5;
     char *pBuf = (char *)uArg1;
     u32 uSize = uArg2;
 

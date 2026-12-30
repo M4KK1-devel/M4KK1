@@ -44,7 +44,7 @@ char cwd[256] = "/";
 
 #define TERM_W          680
 #define TERM_H          456
-#define TERM_TITLE_H    18
+#define TERM_TITLE_H    UA_TITLE_H
 
 #define TERM_COLS       80
 #define TERM_ROWS       25
@@ -59,10 +59,10 @@ char cwd[256] = "/";
 /* ── Colors (BGRA) ── */
 
 #define TCOL_TITLE      0x00303060
-#define TCOL_BODY       0x00101018
-#define TCOL_TEXT       0x00D8D8D8
-#define TCOL_PROMPT     0x0000E060
-#define TCOL_ERR        0x000040E0
+#define TCOL_BODY       0x00101828
+#define TCOL_TEXT       0x00E5ECFA
+#define TCOL_PROMPT     0x005DEAC1
+#define TCOL_ERR        0x00FF7D88
 
 /* Scrollbar: track a shade lighter than the body so the margin reads as
  * a gutter, thumb light enough to see against it at 10 px wide. */
@@ -70,15 +70,8 @@ char cwd[256] = "/";
 #define TCOL_SB_THUMB   0x00707888
 #define TCOL_SB_EDGE    0x00C8D4E4
 
-/* ── Mac OS 9 window controls (must mirror Sprach's chrome) ── */
-
-#define CTRL_SIZE       10
-#define CTRL_Y           4
-#define CTRL_CLOSE_X     8
-#define CTRL_MIN_X      22
-#define CTRL_MAX_X      36
-
-/* ── Pixel buffer (BSS; Copland blits this via surface->buffer_ptr) ──
+/* ── Pixel buffer (surface arena; Copland blits this via
+ * surface->buffer_ptr) ──
  * Maximized work area under the 24px bar + 48px dock = 800x528. */
 
 /* Client pixel buffer.  Stride is TERM_BUF_W (800), NOT TERM_W (680):
@@ -89,7 +82,8 @@ char cwd[256] = "/";
 #define TERM_BUF_W      800
 #define TERM_BUF_H      546
 
-static uint32_t term_buf[TERM_BUF_W * TERM_BUF_H] __attribute__((aligned(16)));
+/* Arena slot, allocated first thing in _start. */
+static uint32_t *term_buf;
 
 /* ── 8x16 font (same table as kernel font_8x16.c, 0x20..0x7E) ── */
 
@@ -97,20 +91,20 @@ static uint32_t term_buf[TERM_BUF_W * TERM_BUF_H] __attribute__((aligned(16)));
 #define FONT_W 8
 #define FONT_H 16
 
-static const unsigned char font8x16[FONT_CHARS * FONT_H] = {
-#include "term_font_8x16.h"
-};
+#define M4K_UI_MONO
+#define M4K_UI_CLIENT
+#include "../lib/ui_text.h"
 
 /* ── xterm-256 palette ──
  * Values use the same 0xAARRGGBB layout as TCOL_* above
- * (TCOL_PROMPT 0x0000E060 = rgb(0,224,96)).  Indices 0-15 are the
+ * (TCOL_PROMPT 0x005DEAC1 = rgb(0,224,96)).  Indices 0-15 are the
  * standard colors, 16-231 the 6x6x6 cube (steps 0/95/135/175/215/255),
  * 232-255 a grayscale ramp 8..238. */
 
 static const uint32_t term_256_rgb[256] = {
-	0x00000000, 0x00800000, 0x00008000, 0x00808000, 0x00000080, 0x00800080,
-	0x00008080, 0x00C0C0C0, 0x00808080, 0x00FF0000, 0x0000FF00, 0x00FFFF00,
-	0x000000FF, 0x00FF00FF, 0x0000FFFF, 0x00FFFFFF, 0x00000000, 0x0000005F,
+	0x00101828, 0x00F07288, 0x0049DBA2, 0x00FFC278, 0x007AABFF, 0x00C997F7,
+	0x0059D4E7, 0x00D2DCEB, 0x009CAAC1, 0x00FF8791, 0x006CF6C4, 0x00FFDE92,
+	0x008EC7FF, 0x00E1ABFF, 0x0086F6FF, 0x00FFFFFF, 0x00000000, 0x0000005F,
 	0x00000087, 0x000000AF, 0x000000D7, 0x000000FF, 0x00005F00, 0x00005F5F,
 	0x00005F87, 0x00005FAF, 0x00005FD7, 0x00005FFF, 0x00008700, 0x0000875F,
 	0x00008787, 0x000087AF, 0x000087D7, 0x000087FF, 0x0000AF00, 0x0000AF5F,
@@ -273,13 +267,15 @@ static void sb_draw(void)
 
     if (term_top <= 0)
         return;               /* no history yet: no bar at all */
-    term_rect(SB_X, SB_Y, SB_W, SB_H, TCOL_SB_TRACK);
+    ua_fill_round(term_buf, TERM_BUF_W, TERM_BUF_H,
+                  SB_X, SB_Y, SB_W, SB_H, 4, TCOL_SB_TRACK);
     th = sb_thumb_h();
     ty = SB_Y + sb_thumb_top();
-    term_rect(SB_X + 1, ty, SB_W - 2, th, TCOL_SB_THUMB);
-    /* Bright cap while held: the only feedback that the drag took. */
-    term_rect(SB_X + 1, ty, SB_W - 2, 1,
-              sb_drag ? TCOL_SB_EDGE : TCOL_SB_THUMB);
+    ua_fill_round_grad(term_buf, TERM_BUF_W, TERM_BUF_H,
+                       SB_X + 1, ty, SB_W - 2, th, 4,
+                       sb_drag ? UA_AQUA_HI : TCOL_SB_EDGE,
+                       sb_drag ? UA_AQUA_BOT : TCOL_SB_THUMB,
+                       sb_drag ? UA_BLUE : 0x00485060u, 90);
 } 
 
 /* ── Pointer cell ──
@@ -290,12 +286,16 @@ static void sb_draw(void)
  * clipped draw stack, font table) which this file already has its own
  * version of — so the struct is restated here.  Keep the layout in
  * step with guiapp.h if it ever changes. */
-#define TERM_PTR_ADDR 0x006F0000u
+#define TERM_PTR_ADDR 0x04030000u
 
 struct term_ptr_ev {
     volatile uint32_t seq;
     volatile int32_t  x, y;
     volatile uint32_t buttons;
+    volatile int32_t  dz;
+    volatile uint32_t wheel_seq;
+    volatile int32_t  wheel_acc;
+    volatile uint32_t target_buf;
 };
 
 static int term_mouse(int32_t *x, int32_t *y, uint32_t *buttons)
@@ -313,6 +313,39 @@ static int term_mouse(int32_t *x, int32_t *y, uint32_t *buttons)
     return 1;
 }
 
+static int term_mouse_wheel(void)
+{
+    static uint32_t seen_seq;
+    static int32_t  seen_acc;
+    static uint32_t seen_buf;
+    static int      inited;
+    volatile struct term_ptr_ev *m =
+        (volatile struct term_ptr_ev *)TERM_PTR_ADDR;
+    uint32_t my_buf = (uint32_t)(uintptr_t)term_buf;
+    uint32_t tbuf = m->target_buf;
+    uint32_t wseq = m->wheel_seq;
+    int32_t  wacc = m->wheel_acc;
+
+    if (!inited) {
+        seen_seq = wseq;
+        seen_acc = wacc;
+        seen_buf = tbuf;
+        inited = 1;
+        return 0;
+    }
+    if (my_buf && tbuf && tbuf != my_buf) {
+        seen_buf = 0u;
+        return 0;
+    }
+    if (wseq == seen_seq)
+        return 0;
+    int32_t d = (seen_buf == tbuf && tbuf != 0u) ? (wacc - seen_acc) : wacc;
+    seen_seq = wseq;
+    seen_acc = wacc;
+    seen_buf = tbuf;
+    return (int)d;
+}
+
 /* Returns 1 when the viewport or the thumb moved and a repaint is due. */
 static int term_poll_pointer(void)
 {
@@ -321,32 +354,36 @@ static int term_poll_pointer(void)
     int was = term_scrollback;
     int was_drag = sb_drag;
 
-    if (!term_mouse(&mx, &my, &btns))
-        return 0;
+    /* Mouse wheel scrollback (3 lines per notch, >0 down toward live, <0 up into history) */
+    int dz = term_mouse_wheel();
+    if (dz != 0 && term_top > 0) {
+        term_scrollback -= dz * 3;
+        if (term_scrollback < 0)
+            term_scrollback = 0;
+        if (term_scrollback > term_top)
+            term_scrollback = term_top;
+    }
 
-    if (btns & 1u) {
-        if (!sb_drag) {
-            if (term_top <= 0)
-                return 0;
-            if (mx < SB_X || mx >= SB_X + SB_W ||
-                my < SB_Y || my >= SB_Y + SB_H)
-                return 0;
-            {
-                int th = sb_thumb_h();
-                int top = sb_thumb_top();
-                /* Grabbed the thumb, or clicked the track?  A track
-                 * click centres the thumb on the pointer and keeps
-                 * dragging, so one gesture works either way. */
-                if (my >= SB_Y + top && my < SB_Y + top + th)
-                    sb_grab = my - (SB_Y + top);
-                else
-                    sb_grab = th / 2;
+    if (term_mouse(&mx, &my, &btns)) {
+        if (btns & 1u) {
+            if (!sb_drag) {
+                if (term_top > 0 &&
+                    mx >= SB_X && mx < SB_X + SB_W &&
+                    my >= SB_Y && my < SB_Y + SB_H) {
+                    int th = sb_thumb_h();
+                    int top = sb_thumb_top();
+                    if (my >= SB_Y + top && my < SB_Y + top + th)
+                        sb_grab = my - (SB_Y + top);
+                    else
+                        sb_grab = th / 2;
+                    sb_drag = 1;
+                }
             }
-            sb_drag = 1;
+            if (sb_drag)
+                sb_set_thumb_top(my - SB_Y - sb_grab);
+        } else {
+            sb_drag = 0;
         }
-        sb_set_thumb_top(my - SB_Y - sb_grab);
-    } else {
-        sb_drag = 0;
     }
 
     if (term_scrollback != was || sb_drag != was_drag)
@@ -395,15 +432,8 @@ static void term_glyph(int x, int y, char ch, uint32_t fg)
 {
     if (ch < 0x20 || ch > 0x7E)
         ch = '?';
-    const unsigned char *g = &font8x16[(ch - 0x20) * FONT_H];
-    for (int row = 0; row < FONT_H; row++) {
-        unsigned char bits = g[row];
-        if (!bits)
-            continue;
-        for (int col = 0; col < FONT_W; col++)
-            if (bits & (0x80 >> col))
-                px(x + col, y + row, fg);
-    }
+    musr_ui_mask(term_buf, TERM_BUF_W, TERM_BUF_W, TERM_BUF_H,
+                 x, y, ui_mono[ch - 32], 8, 16, fg);
 }
 
 static uint32_t attr_color(uint16_t attr)
@@ -480,6 +510,255 @@ static void term_newline(void)
     csi_evidence("SCR ", (uint32_t)(was_top < term_top ? 1 : 2));
 }
 
+/* ── Week 2 Prompt State (11.jpg) ──
+ * Formats m4shg's raw "[m4kk1]@m4sh ~> " prompt into:
+ *   Normal: [|V|] - ~/Devel/M4KK1 git:ahead x - 2.7s - 9:03 $
+ *   Root:   [|V|](root) - ~ - 0.1s - 9:03 %
+ */
+static char term_cwd_disp[64] = "~/Devel/M4KK1";
+static char term_cwd_real[128] = "/export";
+static char term_typed_cmd[96];
+static int  term_typed_len = 0;
+#define TERM_HIST_MAX 16
+static char term_hist[TERM_HIST_MAX][96];
+static int  term_hist_count = 0;
+static int  term_hist_pos = 0;
+static uint32_t term_cmd_start_ms = 0;
+static int  term_cmd_running = 0;
+static uint32_t term_last_elapsed_ds = 1; /* tenths of a second (0.1s default) */
+static int  term_is_root = 0;
+static int  term_prompt_rewriting = 0;
+
+static void term_emit_str_attr(const char *s, uint16_t fg)
+{
+    while (s && *s && term_col < TERM_COLS - 1) {
+        term_lines[term_top + term_row][term_col].ch = *s++;
+        term_lines[term_top + term_row][term_col].attr = fg;
+        term_lines[term_top + term_row][term_col].bg = ATTR_TEXT;
+        term_col++;
+    }
+}
+
+static void term_format_cwd(const char *raw)
+{
+    if (!raw || !raw[0]) return;
+    int i = 0;
+    while (raw[i] == ' ') i++;
+    const char *p = raw + i;
+    if (!p[0] || (p[0] == '~' && p[1] == '\0')) {
+        term_cwd_disp[0] = '~'; term_cwd_disp[1] = '\0';
+        const char *hr = "/";
+        term_cwd_real[0] = hr[0]; term_cwd_real[1] = '\0';
+        return;
+    }
+    if (p[0] == '/' && p[1] == '\0') {
+        term_cwd_disp[0] = '/'; term_cwd_disp[1] = '\0';
+        term_cwd_real[0] = '/'; term_cwd_real[1] = '\0';
+        return;
+    }
+    if (p[0] == '.' && p[1] == '.' && (p[2] == '\0' || p[2] == '/')) {
+        int len = 0;
+        while (term_cwd_disp[len]) len++;
+        while (len > 1 && term_cwd_disp[len - 1] != '/') len--;
+        if (len > 1) term_cwd_disp[len - 1] = '\0';
+        else { term_cwd_disp[0] = '/'; term_cwd_disp[1] = '\0'; }
+        int rlen = 0;
+        while (term_cwd_real[rlen]) rlen++;
+        while (rlen > 1 && term_cwd_real[rlen - 1] != '/') rlen--;
+        if (rlen > 1) term_cwd_real[rlen - 1] = '\0';
+        else { term_cwd_real[0] = '/'; term_cwd_real[1] = '\0'; }
+        return;
+    }
+    if (p[0] == '/') {
+        int ro = 0;
+        for (int k = 0; p[k] && ro < (int)sizeof(term_cwd_real) - 1; k++)
+            term_cwd_real[ro++] = p[k];
+        term_cwd_real[ro] = '\0';
+
+        const char *pfx = "/export";
+        int match = 1;
+        for (int k = 0; pfx[k]; k++)
+            if (p[k] != pfx[k]) { match = 0; break; }
+        if (match && (p[7] == '\0' || p[7] == '/')) {
+            const char *rep = "~/Devel";
+            int o = 0;
+            for (int k = 0; rep[k]; k++) term_cwd_disp[o++] = rep[k];
+            for (int k = 7; p[k] && o < (int)sizeof(term_cwd_disp) - 1; k++)
+                term_cwd_disp[o++] = p[k];
+            term_cwd_disp[o] = '\0';
+            return;
+        }
+        int o = 0;
+        for (int k = 0; p[k] && o < (int)sizeof(term_cwd_disp) - 1; k++)
+            term_cwd_disp[o++] = p[k];
+        term_cwd_disp[o] = '\0';
+        return;
+    }
+    int o = 0;
+    while (term_cwd_disp[o]) o++;
+    if (o > 0 && term_cwd_disp[o - 1] != '/' && o < (int)sizeof(term_cwd_disp) - 2)
+        term_cwd_disp[o++] = '/';
+    for (int k = 0; p[k] && o < (int)sizeof(term_cwd_disp) - 1; k++)
+        term_cwd_disp[o++] = p[k];
+    term_cwd_disp[o] = '\0';
+
+    int ro = 0;
+    while (term_cwd_real[ro]) ro++;
+    if (ro > 0 && term_cwd_real[ro - 1] != '/' && ro < (int)sizeof(term_cwd_real) - 2)
+        term_cwd_real[ro++] = '/';
+    for (int k = 0; p[k] && ro < (int)sizeof(term_cwd_real) - 1; k++)
+        term_cwd_real[ro++] = p[k];
+    term_cwd_real[ro] = '\0';
+}
+
+static int term_read_git_branch(char *out, int cap, int *dirty_out)
+{
+    out[0] = '\0';
+    if (dirty_out) *dirty_out = 0;
+
+    /* Probe <cwd>/.git/HEAD, /export/.git/HEAD, or .git/HEAD */
+    char gp[160];
+    int o = 0;
+    for (int i = 0; term_cwd_real[i] && o < 140; i++) gp[o++] = term_cwd_real[i];
+    if (o > 0 && gp[o - 1] != '/') gp[o++] = '/';
+    const char *suf = ".git/HEAD";
+    for (int i = 0; suf[i] && o < 158; i++) gp[o++] = suf[i];
+    gp[o] = '\0';
+
+    int fd = musr_sc_open(gp, O_RDONLY);
+    int from_cwd = (fd >= 0);
+    if (fd < 0) fd = musr_sc_open("/export/.git/HEAD", O_RDONLY);
+    if (fd < 0) fd = musr_sc_open(".git/HEAD", O_RDONLY);
+    if (fd >= 0) {
+        char hb[96];
+        int n = musr_sc_read(fd, hb, sizeof(hb) - 1);
+        musr_sc_close(fd);
+        if (n > 0) {
+            hb[n] = '\0';
+            const char *last = hb;
+            for (int i = 0; i < n; i++) {
+                if (hb[i] == '/') last = hb + i + 1;
+                if (hb[i] == '\n' || hb[i] == '\r') { hb[i] = '\0'; break; }
+            }
+            int k = 0;
+            while (last[k] && k < cap - 1) { out[k] = last[k]; k++; }
+            out[k] = '\0';
+            /* Dirty probe: check if .git/dirty or .git/index.lock exists */
+            if (dirty_out) {
+                const char *dp = from_cwd ? ".git/index.lock" : "/export/.git/index.lock";
+                int dfd = musr_sc_open(dp, O_RDONLY);
+                if (dfd >= 0) { musr_sc_close(dfd); *dirty_out = 1; }
+                else {
+                    int mfd = musr_sc_open("/export/.git/dirty", O_RDONLY);
+                    if (mfd >= 0) { musr_sc_close(mfd); *dirty_out = 1; }
+                }
+            }
+            return 1;
+        }
+    }
+    /* Inside ~/Devel*, show active branch per Week 2 draft 11.jpg */
+    if (term_cwd_disp[0] == '~' && term_cwd_disp[1] == '/'
+        && term_cwd_disp[2] == 'D') {
+        const char *def = "ahead";
+        int k = 0;
+        while (def[k] && k < cap - 1) { out[k] = def[k]; k++; }
+        out[k] = '\0';
+        if (dirty_out) *dirty_out = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void term_maybe_rewrite_prompt(void)
+{
+    if (term_prompt_rewriting || term_col != 16)
+        return;
+    static const char raw_p[17] = "[m4kk1]@m4sh ~> ";
+    term_cell_t *rowp = term_lines[term_top + term_row];
+    for (int i = 0; i < 16; i++) {
+        if (rowp[i].ch != raw_p[i])
+            return;
+    }
+
+    term_prompt_rewriting = 1;
+    if (term_cmd_running) {
+        uint32_t dt = musr_sc_uptime() - term_cmd_start_ms;
+        term_last_elapsed_ds = (dt + 50u) / 100u;
+        if (term_last_elapsed_ds == 0u) term_last_elapsed_ds = 1u;
+        if (term_last_elapsed_ds > 999u) term_last_elapsed_ds = 999u;
+        term_cmd_running = 0;
+    }
+
+    /* Clear the raw 16 chars on this row */
+    for (int i = 0; i < TERM_COLS; i++) {
+        rowp[i].ch = ' ';
+        rowp[i].attr = ATTR_TEXT;
+        rowp[i].bg = ATTR_TEXT;
+    }
+    term_col = 0;
+
+    /* [|V|] or [|V|](root) */
+    term_emit_str_attr("[|V|]", (uint16_t)(ATTR_256 | 14));
+    if (term_is_root)
+        term_emit_str_attr("(root)", ATTR_ERR);
+    term_emit_str_attr(" - ", (uint16_t)(ATTR_256 | 8));
+
+    /* cwd */
+    term_emit_str_attr(term_cwd_disp, ATTR_PROMPT);
+
+    /* optional git branch + clean/dirty status indicator */
+    if (!term_is_root) {
+        char br[24];
+        int dirty = 0;
+        if (term_read_git_branch(br, sizeof(br), &dirty) && br[0]) {
+            term_emit_str_attr(" git:", (uint16_t)(ATTR_256 | 11));
+            term_emit_str_attr(br, (uint16_t)(ATTR_256 | 13));
+            if (dirty)
+                term_emit_str_attr(" x", ATTR_ERR);
+            else
+                term_emit_str_attr(" ok", ATTR_PROMPT);
+        }
+    }
+
+    /* - <elapsed>s - <HH:MM> */
+    char el[16];
+    uint32_t s_whole = term_last_elapsed_ds / 10u;
+    uint32_t s_frac = term_last_elapsed_ds % 10u;
+    int ek = 0;
+    el[ek++] = ' '; el[ek++] = '-'; el[ek++] = ' ';
+    if (s_whole >= 10u) el[ek++] = (char)('0' + (s_whole / 10u) % 10u);
+    el[ek++] = (char)('0' + s_whole % 10u);
+    el[ek++] = '.';
+    el[ek++] = (char)('0' + s_frac);
+    el[ek++] = 's';
+    el[ek++] = ' '; el[ek++] = '-'; el[ek++] = ' ';
+    el[ek] = '\0';
+    term_emit_str_attr(el, (uint16_t)(ATTR_256 | 8));
+
+    uint32_t rt[6];
+    int hh = 9, mm = 3;
+    if (musr_sc_rtcread(rt) == 0 && rt[3] <= 23u && rt[4] <= 59u) {
+        hh = (int)rt[3];
+        mm = (int)rt[4];
+    }
+    char tb[8];
+    int tk = 0;
+    if (hh >= 10) tb[tk++] = (char)('0' + hh / 10);
+    tb[tk++] = (char)('0' + hh % 10);
+    tb[tk++] = ':';
+    tb[tk++] = (char)('0' + mm / 10);
+    tb[tk++] = (char)('0' + mm % 10);
+    tb[tk] = '\0';
+    term_emit_str_attr(tb, (uint16_t)(ATTR_256 | 7));
+
+    /* $ for user, % for root (11.jpg) */
+    term_emit_str_attr(term_is_root ? " % " : " $ ",
+                       term_is_root ? ATTR_ERR : (uint16_t)(ATTR_256 | 14));
+
+    dmg_row(term_row);
+    term_prompt_rewriting = 0;
+}
+
 static void term_putc_attr(char ch, uint16_t attr, uint16_t bg)
 {
     if (ch == '\n') {
@@ -520,6 +799,8 @@ static void term_putc_attr(char ch, uint16_t attr, uint16_t bg)
     term_lines[term_top + term_row][term_col].bg = bg;
     term_col++;
     dmg_row(term_row);
+    if (term_col == 16 && ch == ' ')
+        term_maybe_rewrite_prompt();
 }
 
 /* ── ANSI escape filter ──
@@ -924,8 +1205,10 @@ static void term_spawn_shell(void)
          * it (see process.c) — so closing any end here would tear
          * down the shared pipe for the parent too; the parent owns
          * all four fds and keeps them open for the process lifetime. */
-        musr_sc_dup2(kfd[0], 0);
-        musr_sc_dup2(ofd[1], 1);
+        if (musr_sc_dup2(kfd[0], 0) != 0 || musr_sc_dup2(ofd[1], 1) != 1) {
+            ser_puts("[TERM] shell pipe redirection failed\n");
+            m4k_exit(127);
+        }
         int r = m4k_spawn("/bin/m4shg", 0);
         (void)r;
         m4k_exit(127);       /* exec failed */
@@ -959,40 +1242,39 @@ static int term_poll_output(void)
 
 static void term_render(void)
 {
-    /* Chrome: the same titlebar every other window has.  This used to
-     * be a navy bar with "X - +" glyphs — Mac OS 9, two design
-     * generations behind the apps around it.  A terminal is a window
-     * like any other: light bar, hairline, three traffic lights on the
-     * left, centred title. */
-    int cy = TERM_TITLE_H / 2;
-    term_rect(0, 0, TERM_BUF_W, TERM_TITLE_H, UA_WINDOW_TITLE);
-    term_rect(0, TERM_TITLE_H - 1, TERM_BUF_W, 1, UA_SEP);
-    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H, UA_TRAFFIC_X0, cy,
-            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
-    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H,
-            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP, cy,
-            UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
-    ua_disc(term_buf, TERM_BUF_W, TERM_BUF_H,
-            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2, cy,
-            UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
-    {
-        const char *title = "m4sh";
-        int tl = 0, tx;
-        while (title[tl])
-            tl++;
-        tx = (TERM_W - tl * FONT_W) / 2;
-        for (int i = 0; i < tl; i++)
-            term_glyph(tx + i * FONT_W, cy - 4, title[i], UA_LABEL2);
-    }
+    /* Chrome: Week 2 minimal monochrome ○ ○ ○ controls (zero macOS traffic lights). */
+    int dark = (int)ua_theme_id();
+    ua_aqua_titlebar(term_buf, TERM_BUF_W, TERM_BUF_H, 0, 0,
+                     TERM_BUF_W, TERM_TITLE_H);
+    for (int i = 0; i < 3; i++)
+        ua_traffic_light(term_buf, TERM_BUF_W, TERM_BUF_H,
+                         UA_TRAFFIC_X0 + i * UA_TRAFFIC_GAP,
+                         UA_TRAFFIC_Y, UA_TRAFFIC_R, i);
+    const char *title = term_is_root ? "Terminal  /  root" : "Terminal";
+    musr_ui_text(term_buf, TERM_BUF_W, TERM_BUF_W, TERM_BUF_H,
+                 (TERM_W - musr_ui_size(title, 1)) / 2, 6, title, -1, UA_LABEL, 1);
 
-    /* Body */
-    term_rect(0, TERM_TITLE_H, TERM_BUF_W,
-              TERM_BUF_H - TERM_TITLE_H, TCOL_BODY);
+    /* Match the compositor's row band. Rebuild the complete body on a
+     * scroll, first paint, theme change or full invalidation. */
+    int lo = 0, hi = TERM_ROWS - 1;
+    static int previous_scroll = -1;
+    if (!term_scrollback && !previous_scroll && dmg_lo >= 0 &&
+        dmg_hi < TERM_ROWS && dmg_hi >= dmg_lo &&
+        (dmg_lo > 0 || dmg_hi < TERM_ROWS - 1)) {
+        lo = dmg_lo;
+        hi = dmg_hi;
+        term_rect(0, TERM_ORIGIN_Y + lo * TERM_CHAR_H, TERM_BUF_W,
+                  (hi - lo + 1) * TERM_CHAR_H, TCOL_BODY);
+    } else {
+        term_rect(0, TERM_TITLE_H, TERM_BUF_W,
+                  TERM_BUF_H - TERM_TITLE_H, TCOL_BODY);
+    }
+    previous_scroll = term_scrollback;
 
     /* Visible rows: term_scrollback raises the viewport INTO the
      * history that lives above term_top. */
     int first = term_top - term_scrollback;
-    for (int r = 0; r < TERM_ROWS; r++) {
+    for (int r = lo; r <= hi; r++) {
         int src = first + r;
         int y = TERM_ORIGIN_Y + r * TERM_CHAR_H;
         for (int c = 0; c < TERM_COLS; c++) {
@@ -1042,7 +1324,7 @@ static void term_render(void)
      * wrap-pending transient right after filling the last column —
      * indexing [80] would read past the row (real out-of-bounds on
      * the [TERM_ROWS+1][TERM_COLS] grid). */
-    if (term_scrollback == 0) {
+    if (term_scrollback == 0 && term_row >= lo && term_row <= hi) {
         int ccur = term_col;
         if (ccur > TERM_COLS - 1)
             ccur = TERM_COLS - 1;
@@ -1071,6 +1353,96 @@ static void term_forward_key(unsigned char ch)
     musr_sc_write(pipe_in_fd, &ch, 1);
 }
 
+static void term_replace_typed_line(const char *replacement)
+{
+    while (term_typed_len > 0) {
+        term_forward_key('\b');
+        term_typed_len--;
+    }
+    if (!replacement) {
+        term_typed_cmd[0] = '\0';
+        return;
+    }
+    int i = 0;
+    while (replacement[i] && i < (int)sizeof(term_typed_cmd) - 1) {
+        term_typed_cmd[i] = replacement[i];
+        term_forward_key((unsigned char)replacement[i]);
+        i++;
+    }
+    term_typed_len = i;
+    term_typed_cmd[i] = '\0';
+}
+
+/* Tab path completion on VFS when typing an argument after a space */
+static int term_try_tab_path_complete(void)
+{
+    int last_sp = -1;
+    for (int i = 0; i < term_typed_len; i++)
+        if (term_typed_cmd[i] == ' ') last_sp = i;
+    if (last_sp < 0) return 0; /* let m4shg complete bare command names */
+
+    term_typed_cmd[term_typed_len] = '\0';
+    const char *tok = term_typed_cmd + last_sp + 1;
+    int tlen = term_typed_len - (last_sp + 1);
+
+    char dir[128];
+    const char *pfx = tok;
+    int slash = -1;
+    for (int i = 0; i < tlen; i++)
+        if (tok[i] == '/') slash = i;
+
+    if (slash >= 0) {
+        int dlen = (slash == 0) ? 1 : slash;
+        if (dlen > 126) dlen = 126;
+        for (int i = 0; i < dlen; i++) dir[i] = tok[i];
+        dir[dlen] = '\0';
+        pfx = tok + slash + 1;
+    } else {
+        int i = 0;
+        while (term_cwd_real[i] && i < 126) { dir[i] = term_cwd_real[i]; i++; }
+        dir[i] = '\0';
+        if (!dir[0]) { dir[0] = '/'; dir[1] = '\0'; }
+    }
+
+    int plen = 0;
+    while (pfx[plen]) plen++;
+
+    int fd = musr_sc_open(dir, O_RDONLY);
+    if (fd < 0) return 0;
+    static struct dirent dbuf[48];
+    int n = musr_sc_getdents(fd, dbuf, 48);
+    musr_sc_close(fd);
+    if (n <= 0) return 0;
+    if (n > 48) n = 48;
+
+    int match_idx = -1, matches = 0;
+    for (int i = 0; i < n; i++) {
+        if (dbuf[i].name[0] == '.' && plen == 0) continue;
+        int ok = 1;
+        for (int k = 0; k < plen; k++) {
+            if (dbuf[i].name[k] != pfx[k]) { ok = 0; break; }
+        }
+        if (ok) {
+            match_idx = i;
+            matches++;
+        }
+    }
+    if (matches == 1 && match_idx >= 0) {
+        const char *mname = dbuf[match_idx].name;
+        for (int k = plen; mname[k] && term_typed_len < (int)sizeof(term_typed_cmd) - 2; k++) {
+            term_typed_cmd[term_typed_len++] = mname[k];
+            term_forward_key((unsigned char)mname[k]);
+        }
+        if (dbuf[match_idx].type == 2 && term_typed_len < (int)sizeof(term_typed_cmd) - 2) {
+            term_typed_cmd[term_typed_len++] = '/';
+            term_forward_key('/');
+        }
+        term_typed_cmd[term_typed_len] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
 static void term_handle_key(unsigned char ch)
 {
     if (ch == 0x01) {           /* PageUp: scroll up one page */
@@ -1092,11 +1464,86 @@ static void term_handle_key(unsigned char ch)
         }
         return;
     }
+    /* Up/Down command history (0x1E/0x10 = prev, 0x1F/0x0E = next) */
+    if (ch == 0x1E || ch == 0x10) {
+        if (term_hist_count > 0 && term_hist_pos > 0) {
+            term_hist_pos--;
+            term_replace_typed_line(term_hist[term_hist_pos]);
+        }
+        return;
+    }
+    if (ch == 0x1F || ch == 0x0E) {
+        if (term_hist_pos < term_hist_count) {
+            term_hist_pos++;
+            if (term_hist_pos == term_hist_count)
+                term_replace_typed_line("");
+            else
+                term_replace_typed_line(term_hist[term_hist_pos]);
+        }
+        return;
+    }
+    /* Tab path completion when completing a path argument */
+    if (ch == '\t') {
+        if (term_try_tab_path_complete())
+            return;
+        term_forward_key('\t');
+        return;
+    }
+    /* Ctrl+V (0x16): paste system clipboard into shell stdin (M2) */
+    if (ch == 0x16) {
+        static char pbuf[512];
+        int pn = m4k_clipboard_get(pbuf, sizeof(pbuf) - 1, 0, 0);
+        if (pn > 0) {
+            if (term_scrollback) {
+                term_scrollback = 0;
+                dmg_all_rows();
+                term_render();
+            }
+            for (int pi = 0; pi < pn; pi++)
+                term_forward_key((unsigned char)pbuf[pi]);
+        }
+        return;
+    }
     /* Any typed key snaps the viewport to the live bottom */
     if (term_scrollback) {
         term_scrollback = 0;
         dmg_all_rows();
         term_render();
+    }
+    /* Track command history, timing, cd, and su/exit for Week 2 prompt metadata */
+    if (ch == '\r' || ch == '\n') {
+        term_typed_cmd[term_typed_len] = '\0';
+        if (term_typed_len > 0) {
+            if (term_hist_count < TERM_HIST_MAX) {
+                musr_strncpy(term_hist[term_hist_count++], term_typed_cmd, 95);
+            } else {
+                for (int i = 1; i < TERM_HIST_MAX; i++)
+                    musr_strncpy(term_hist[i - 1], term_hist[i], 95);
+                musr_strncpy(term_hist[TERM_HIST_MAX - 1], term_typed_cmd, 95);
+            }
+            term_hist_pos = term_hist_count;
+        }
+        term_cmd_start_ms = musr_sc_uptime();
+        term_cmd_running = 1;
+        if (term_typed_len >= 2 && term_typed_cmd[0] == 'c'
+            && term_typed_cmd[1] == 'd'
+            && (term_typed_len == 2 || term_typed_cmd[2] == ' ')) {
+            term_format_cwd(term_typed_len > 2 ? term_typed_cmd + 3 : "~");
+        } else if (term_typed_len >= 2 && term_typed_cmd[0] == 's'
+                   && term_typed_cmd[1] == 'u'
+                   && (term_typed_len == 2 || term_typed_cmd[2] == ' ')) {
+            term_is_root = 1;
+            term_format_cwd("~");
+        } else if (term_typed_len == 4 && term_typed_cmd[0] == 'e'
+                   && term_typed_cmd[1] == 'x' && term_typed_cmd[2] == 'i'
+                   && term_typed_cmd[3] == 't' && term_is_root) {
+            term_is_root = 0;
+        }
+        term_typed_len = 0;
+    } else if (ch == '\b' || ch == 0x7F) {
+        if (term_typed_len > 0) term_typed_len--;
+    } else if (ch >= 0x20 && ch < 0x7F && term_typed_len < (int)sizeof(term_typed_cmd) - 1) {
+        term_typed_cmd[term_typed_len++] = (char)ch;
     }
     term_forward_key(ch);
 }
@@ -1105,6 +1552,7 @@ static void term_handle_key(unsigned char ch)
 
 void _start(void)
 {
+    term_buf = m4k_surface_pixels(TERM_BUF_W, TERM_BUF_H);
     struct copland_shm *shm = copland_shm_get();
     struct term_mailbox *mb = (struct term_mailbox *)TERM_MAILBOX_BASE;
 
@@ -1157,6 +1605,14 @@ void _start(void)
      * without it every composite sheared the image by 120 px/row
      * (ghost sliver bands on SGR-coloured rows). */
     shm->surfaces[my_slot].buffer_stride = TERM_BUF_W;
+    shm->surfaces[my_slot].radius = 12;
+    shm->surfaces[my_slot].shadow = 6;
+    /* M2: opt terminal into live WM corner-drag resize (800x528 max) */
+    shm->surfaces[my_slot].min_w = 360;
+    shm->surfaces[my_slot].min_h = 220;
+    shm->surfaces[my_slot].max_w = TERM_BUF_W;
+    shm->surfaces[my_slot].max_h = 528;
+    shm->surfaces[my_slot].flags |= COPLAND_SURF_RESIZABLE;
 
     /* Announce our geometry so Sprach's poll adopts THIS surface,
      * not some boot demo window that happens to be ≥50x50. */
@@ -1164,10 +1620,33 @@ void _start(void)
     mb->surf_h = TERM_H;
 
     term_clear_screen();
-    term_puts_err("M4KK1 Terminal [m4sh]\n");
+    term_is_root = (m4k_getuid() == 0);
+    term_puts_err("M4KK1 Terminal [|V|]\n");
 
     /* Fork + exec the real graphical shell */
     term_spawn_shell();
+
+    /* Honor directory handoff from Files New Bypass (7.jpg) if present */
+    {
+        int cfd = musr_sc_open("/export/cfg/terminal/cd.txt", O_RDONLY);
+        if (cfd >= 0) {
+            char cdir[96];
+            int cn = musr_sc_read(cfd, cdir, sizeof(cdir) - 1);
+            musr_sc_close(cfd);
+            musr_sc_unlink("/export/cfg/terminal/cd.txt");
+            while (cn > 0 && (cdir[cn - 1] == '\n' || cdir[cn - 1] == '\r')) cn--;
+            cdir[cn] = '\0';
+            if (cn > 0) {
+                term_format_cwd(cdir);
+                term_forward_key('c');
+                term_forward_key('d');
+                term_forward_key(' ');
+                for (int i = 0; i < cn; i++)
+                    term_forward_key((unsigned char)cdir[i]);
+                term_forward_key('\n');
+            }
+        }
+    }
 
     term_render();
     shm->dirty = 1;
@@ -1177,6 +1656,7 @@ void _start(void)
     ser_puts(")\n");
 
     /* Main loop */
+    uint32_t last_theme = shm_ui_theme();
     for (;;) {
         if (!copland_client_alive(shm, &my_slot, (uint32_t)(uintptr_t)term_buf))
             break;                      /* WM closed us */
@@ -1184,8 +1664,21 @@ void _start(void)
         int visible =
             (shm->surfaces[my_slot].flags & COPLAND_SURF_VISIBLE);
         int need_render = 0;
+        int full_repaint = 0;
+        if (visible && shm_ui_theme() != last_theme) {
+            full_repaint = 1;
+            dmg_all_rows();
+            last_theme = shm_ui_theme();
+            need_render = 1;
+        }
 
         if (visible) {
+            if (shm->surfaces[my_slot].flags & COPLAND_SURF_RESIZED) {
+                full_repaint = 1;
+                shm->surfaces[my_slot].flags &= ~COPLAND_SURF_RESIZED;
+                dmg_all_rows();
+                need_render = 1;
+            }
             while (mb->read_idx != mb->write_idx) {
                 unsigned char ch = mb->buf[mb->read_idx];
                 mb->read_idx = (mb->read_idx + 1) % TERM_MAILBOX_SIZE;
@@ -1214,7 +1707,10 @@ void _start(void)
                  * to the live bottom. */
                 int sb_changed = (term_scrollback != last_scrollback);
                 last_scrollback = term_scrollback;
-                if (dmg_lo >= 0 && term_scrollback == 0 && !sb_changed) {
+                if (shm->surfaces[my_slot].dmg_w > 0) {
+                    /* Preserve pending drag/resize damage across client updates. */
+                    shm->dirty = 1;
+                } else if (!full_repaint && dmg_lo >= 0 && term_scrollback == 0 && !sb_changed) {
                     shm->surfaces[my_slot].dmg_x =
                         shm->surfaces[my_slot].x;
                     shm->surfaces[my_slot].dmg_y =
@@ -1242,7 +1738,7 @@ void _start(void)
          * the terminal is a permanent desktop resident, and a
          * yield-only loop starves the WM once several GUI apps run
          * (measured 1 FPS desktop-wide with 12 processes). */
-        m4k_sleep(5);
+        m4k_sleep(need_render ? 5 : 12);
     }
 
     ser_puts("[TERM] surface gone, killing shell pid=");

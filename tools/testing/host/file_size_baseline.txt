@@ -1,0 +1,18 @@
+# Userspace .c file-size baseline (limit: 800 lines)
+# Regenerate after splitting files: tools/testing/host/check_file_sizes.sh --update-baseline
+usr/src/cmd/calc.c	967
+usr/src/cmd/calc_gui.c	1285
+usr/src/cmd/copland.c	1043
+usr/src/cmd/date.c	901
+usr/src/cmd/lang_tools.c	1068
+usr/src/cmd/mpl4yer.c	963
+usr/src/cmd/sead.c	1232
+usr/src/cmd/terminal.c	1283
+usr/src/cmd/turing_gui.c	958
+usr/src/sprach/sp_chrome.c	1281
+usr/src/sprach/sp_clients.c	1042
+usr/src/sprach/sp_desktop.c	1675
+usr/src/sprach/sp_overlays.c	1073
+usr/src/sprach/sp_popups.c	1349
+usr/src/sprach/sprach.c	919
+usr/src/sprach/sp_wm.c	1130

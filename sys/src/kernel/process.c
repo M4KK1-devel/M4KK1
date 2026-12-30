@@ -13,6 +13,7 @@
 #include "kernel.h"
 #include "console.h"
 #include "syscall.h"
+#include <surface.h>
 #include "signal.h"
 #include "vfs.h"
 #include <string.h>
@@ -467,6 +468,7 @@ mkrn_process_t *mkrn_process_switch_pick(void)
     if (!scheduler_enabled || !current)
         return NULL;
 
+    mkrn_process_t *prev = current;
     current->thread_esp = g_switch_esp;
 
     /* Re-enqueue if still running (yield) or sleeping (yield after block) */
@@ -535,6 +537,11 @@ mkrn_process_t *mkrn_process_switch_pick(void)
         next->last_resume_ms = mkrn_timer_get_uptime();
         g_switch_esp = next->thread_esp;
         mkrn_set_kernel_stack(next->kernel_stack);
+        /* passby: put the next process's pages (and only those) under
+         * the rolling window before any of its memory is touched.
+         * Skip the CR3/TLB switch when resuming the same process. */
+        if (next != prev)
+            mkrn_pb_switch(next->as);
         return next;
     }
 
@@ -758,6 +765,9 @@ void mkrn_process_switch_first(void)
     scheduler_enabled = 1;
 
     mkrn_set_kernel_stack(p->kernel_stack);
+    /* Publish the first user process's pages (idempotent: a no-op if
+     * its address space is already the current one). */
+    mkrn_pb_switch(p->as);
 
     asm volatile(
         "movl %0, %%esp\n"
@@ -790,10 +800,23 @@ static void mkrn_process_reap(mkrn_process_t *p)
     p->state_tags |= M4K_ZOMBIE;
     ready_remove(p);
 
+    /* Release the address space now, not at waitpid time: the process
+     * will never run again, and its physical frames are the scarce
+     * resource.  If it is the one on the CPU its PTEs are cleared
+     * here; the switch that follows installs the next process.  The
+     * PCB keeps `as == NULL` from here on. */
+    if (p->as) {
+        mkrn_pb_as_destroy(p->as);
+        p->as = NULL;
+    }
+    m4k_surface_owner_exit(p->pid);
+
     /* Send SIGCHLD to parent */
     mkrn_process_t *parent = mkrn_process_find((pid_t)p->ppid);
     if (parent) {
         mkrn_kill((pid_t)p->ppid, M4K_SIGCHLD);
+        if (parent->state_tags & M4K_WAIT_CHILD)
+            mkrn_process_wakeup(parent);
     }
 
     process_ctrl.process_count--;
@@ -825,34 +848,17 @@ void mkrn_process_exit(int status)
 
     current->exit_status = status;
     mkrn_process_reap(current);
-    mkrn_process_t *dying = current;
 
     /* Switch to the next task */
     mkrn_process_t *next = mkrn_process_dequeue_live();
     if (next) {
-        /* Publish the handoff BEFORE any logging: mkrn_console_write
-         * paths can deliver interrupts whose handlers dereference
-         * `current`, which would still point at the reaped zombie
-         * PCB below.  The dying PCB stays valid until waitpid reaps
-         * it, so reading its fields after the switch is safe. */
         current = next;
         g_current_process = next;
         next->state_tags &= ~(M4K_SCHED_READY | M4K_SCHED_SLEEPING);
         next->state_tags |= M4K_SCHED_RUNNING;
 
         mkrn_set_kernel_stack(next->kernel_stack);
-
-        mkrn_console_write("[SW]save=0x");
-        mkrn_console_write_hex(dying->thread_esp);
-        mkrn_console_write(" kstk=0x");
-        mkrn_console_write_hex(next->kernel_stack);
-        mkrn_console_write(" next=");
-        mkrn_console_write_dec(next->pid);
-        mkrn_console_write(" esp=0x");
-        mkrn_console_write_hex(next->thread_esp);
-        mkrn_console_write(" state=0x");
-        mkrn_console_write_hex((uint32_t)next->state_tags);
-        mkrn_console_write("\n");
+        mkrn_pb_switch(next->as);
 
         asm volatile(
             "movl %0, %%esp\n"
@@ -874,7 +880,7 @@ void mkrn_process_exit(int status)
      * runnable work pending.  Park with interrupts enabled and
      * re-probe the queue after every wake-up. */
     for (;;) {
-        asm volatile("hlt");
+        M4K_HLT();
 
         mkrn_process_t *next = mkrn_process_dequeue_live();
         if (!next)
@@ -886,6 +892,7 @@ void mkrn_process_exit(int status)
         next->state_tags |= M4K_SCHED_RUNNING;
 
         mkrn_set_kernel_stack(next->kernel_stack);
+        mkrn_pb_switch(next->as);
 
         asm volatile(
             "movl %0, %%esp\n"
@@ -1105,10 +1112,25 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags)
         child->envp = NULL;
     }
 
-    /* Memory address space */
-    if (!(flags & RFMEM)) {
-        /* FIXME: proper address space copy would need paging support */
+    /* Address space: a private passby copy of the parent's — same
+     * VMAs, same read-only ranges, fresh frames holding the same bytes
+     * for every resident page.  The child resumes at the same user
+     * esp/ebp as the parent: its stack is a private copy of the SAME
+     * virtual addresses, so nothing is relocated.  A parent without an
+     * address space (never exec'd) gives the child an empty one. */
+    child->as = parent->as ? mkrn_pb_as_copy(parent->as)
+                           : mkrn_pb_as_alloc();
+    if (!child->as) {
+        M4K_LOG_ERROR("fork: address space copy failed");
+        mkrn_free(child);
+        return -1;
     }
+    child->image_lo = parent->image_lo;
+    child->image_hi = parent->image_hi;
+    child->brk_cur = parent->brk_cur;
+    child->brk_end = parent->brk_end;
+    /* The child's user stack lives in its own address space. */
+    child->user_stack_base = 0;
 
     /* Private kernel stack for the child.  TSS esp0 is per-process
      * (set on each context switch), so the child's future syscalls
@@ -1116,38 +1138,22 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags)
      * still-pending ISR frame.  The child's resume block lives on the
      * top of this stack and is consumed once at first resume.
      *
-     * Both child stacks come from the buddy zone, NOT the linker
+     * The kernel stack comes from the buddy zone, NOT the linker
      * heap: the heap's free-list bookkeeping is known-fragile
-     * (u32UsedMemory has been observed at 56MB on a 4MB heap), and a
-     * ghost free block can overlap the parent's live user stack —
-     * the fork-time byte copy then memcpy'd the parent's stack ONTO
-     * ITSELF through the overlapping window (rep movsl smear), the
-     * child resumed on an all-zero frame and #UD'd at pc=3.
-     * Page-granular buddy allocations are disjoint by construction. */
+     * (u32UsedMemory has been observed at 56MB on a 4MB heap).  Page-
+     * granular buddy allocations are disjoint by construction.  (The
+     * old fork also copied 64KB of user stack here and rebased the
+     * saved-ebp chain; with passby the copy is virtual and exact.) */
     uint32_t kstack_pages = (M4K_STACK_SIZE + 0xFFF) >> 12;
     uint32_t *kstack = (uint32_t *)mkrn_memory_alloc_page(kstack_pages);
     if (!kstack) {
         M4K_LOG_ERROR("fork: kstack alloc failed");
+        mkrn_pb_as_destroy(child->as);
         mkrn_free(child);
         return -1;
     }
     child->kernel_stack = (uint32_t)kstack + M4K_STACK_SIZE;
 
-    /* The child resumes in user mode right after the fork syscall,
-     * with eax = 0 (child side).  It runs the parent's saved frame
-     * chain (the legacy wrappers execute
-     * `mov %eax,-0x4(%ebp); ...; leave; ret` right after `int $0x80`),
-     * so it inherits the parent's user esp/ebp — relocated onto a
-     * private byte-for-byte copy of the parent's stack (see below) so
-     * the two processes never clobber each other's live frames.
-     *
-     * Scheduler resume protocol (mkrn_process_yield): esp is restored
-     * to thread_esp, then pop ebx / pop esi / pop edi / pop ebp / ret.
-     * So thread_esp must point at a block laid out (low -> high):
-     *   [ebx][esi][edi][ebp][trampoline-ret]      <- yield pops + ret
-     *   [eax][ebx][ecx][edx][esi][edi][ebp]       <- mkrn_fork_child_restore pops
-     *   [eip][cs][eflags][esp][ss]                <- iret frame
-     */
     uint32_t ueip    = parent->user_frame[0];
     uint32_t ucs     = parent->user_frame[1];
     uint32_t ueflags = parent->user_frame[2];
@@ -1156,48 +1162,25 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags)
     uint32_t uebp    = parent->user_frame[5];
     uint32_t child_top = child->kernel_stack;
 
-    /* Private user stack for the child: a byte-for-byte copy of the
-     * parent's stack.  Without this, the child resumes on the parent's
-     * live frames and its continuation (m4k_spawn + wrapper calls)
-     * pushes INTO the parent's saved-ebp/return-address slots, so the
-     * parent later unwinds garbage when it resumes.  The resume esp/ebp
-     * are remapped into the copy at the same relative offset. */
-    if (parent->user_stack_base) {
-        uint32_t upages = (M4K_STACK_SIZE + 0xFFF) >> 12;
-        uint32_t *ustack = (uint32_t *)mkrn_memory_alloc_page(upages);
-        if (ustack) {
-            mkrn_memcpy(ustack, (void *)parent->user_stack_base,
-                        M4K_STACK_SIZE);
-            uint32_t orig_base = parent->user_stack_base;
-            uint32_t new_base = (uint32_t)ustack;
-            child->user_stack_base = new_base;
-            child->mem_kb += M4K_STACK_SIZE >> 10;
-            uesp = new_base + (uesp - orig_base);
-            uebp = new_base + (uebp - orig_base);
-            /* The byte copy still contains the parent's absolute frame
-             * pointers; rebase every saved ebp in the chain the child
-             * will unwind (each [ebp] slot up to the outermost frame). */
-            uint32_t p = uebp;
-            while (p >= new_base &&
-                   p < new_base + M4K_STACK_SIZE) {
-                uint32_t v = *(uint32_t *)p;
-                if (v < orig_base ||
-                    v >= orig_base + M4K_STACK_SIZE)
-                    break;
-                v = new_base + (v - orig_base);
-                *(uint32_t *)p = v;
-                p = v;
-            }
-        }
-    }
-
+    /* The child resumes in user mode right after the fork syscall,
+     * with eax = 0 (child side).  It inherits the parent's user
+     * esp/ebp as-is: those addresses now refer to the child's own
+     * (copied) stack pages.
+     *
+     * Scheduler resume protocol (mkrn_process_yield): esp is restored
+     * to thread_esp, then pop ebx / pop esi / pop edi / pop ebp / ret.
+     * So thread_esp must point at a block laid out (low -> high):
+     *   [ebx][esi][edi][ebp][trampoline-ret]      <- yield pops + ret
+     *   [eax][ebx][ecx][edx][esi][edi][ebp]       <- mkrn_fork_child_restore pops
+     *   [eip][cs][eflags][esp][ss]                <- iret frame
+     */
     uint32_t *f = (uint32_t *)child_top;
     *--f = uss;
-    *--f = uesp;                  /* user esp: resume on the child's stack copy */
+    *--f = uesp;                  /* user esp: same VA, child's own frame */
     *--f = ueflags;
     *--f = ucs;
     *--f = ueip;
-    *--f = uebp;                  /* user ebp: rebased into the stack copy */
+    *--f = uebp;                  /* user ebp: same VA, child's own frame */
     *--f = 0;                     /* edi */
     *--f = 0;                     /* esi */
     *--f = 0;                     /* edx */
@@ -1223,10 +1206,8 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags)
         mkrn_memory_free_page(
             (void *)(child->kernel_stack - M4K_STACK_SIZE),
             (M4K_STACK_SIZE + 0xFFF) >> 12);
-        if (child->user_stack_base)
-            mkrn_memory_free_page(
-                (void *)child->user_stack_base,
-                (M4K_STACK_SIZE + 0xFFF) >> 12);
+        mkrn_pb_as_destroy(child->as);
+        child->as = NULL;
         mkrn_free(child);
         return -1;
     }
@@ -1239,7 +1220,6 @@ pid_t mkrn_fork_status(uint64_t inherit_mask, uint32_t flags)
 
 pid_t mkrn_waitpid(pid_t pid, int *status, int options)
 {
-    (void)options; /* blocking wait only for now */
 
     /* ECHILD check up front: if no matching child exists at all,
      * POSIX says return -1 — the old code yield()-spun forever on
@@ -1249,7 +1229,7 @@ pid_t mkrn_waitpid(pid_t pid, int *status, int options)
         int has_child = 0;
         pid_t mypid = mkrn_process_get_pid();
         for (mkrn_process_t *p = all_procs; p; p = p->next) {
-            if (p->ppid == mypid && p != current
+            if ((pid_t)p->ppid == mypid && p != current
                 && (pid == -1 || (uint32_t)pid == p->pid)) {
                 has_child = 1;
                 break;
@@ -1275,19 +1255,16 @@ pid_t mkrn_waitpid(pid_t pid, int *status, int options)
             }
         }
 
-        if (!child) {
-            if (options & M4K_WNOHANG)
-                return 0;
-            /* FIXME: block on WAIT_CHILD */
-            mkrn_process_yield();
-            continue;
-        }
-
-        /* Check if child has exited */
+        if (!child)
+            return -1;
         if (!(child->state_tags & M4K_ZOMBIE)) {
             if (options & M4K_WNOHANG)
                 return 0;
-            mkrn_process_yield();
+            /* Recheck the requested PID after any child exits. Keep a
+             * bounded timer fallback for a saturated ready queue. */
+            current->state_tags |= M4K_WAIT_CHILD;
+            mkrn_process_sleep(250);
+            current->state_tags &= ~M4K_WAIT_CHILD;
             continue;
         }
 
@@ -1377,51 +1354,23 @@ int mkrn_setns(const char *path, const char *target, uint32_t flags)
  * syscall was actually execve() — it replaced the caller's image, which
  * is why "spawn a second app" never produced a second PID.
  *
- * Without an MMU a process's link address is its physical address, so
- * two live copies of the same binary cannot coexist.  Rather than
- * silently scribbling over the first copy, mkrn_elf_load_into() compares
- * the new image window against every live process and fails the spawn.
- * That is a documented limitation of the flat model, not a bug in this
- * path; paging removes it.
+ * Only the ELF headers are staged: the segments are file-backed VMAs of
+ * the child's passby address space and are paged in on first touch.
+ * Because address spaces are private at the PTE level, two live copies
+ * of the same binary simply share a link address on different frames.
  */
 pid_t mkrn_spawn(const char *path, char *const argv[],
-                 char *const envp[], uint32_t flags)
+                char *const envp[], uint32_t flags)
 {
     (void)flags;
 
     if (!path || !current)
         return -1;
 
-    int fd = mkrn_vfs_open(path, M4K_O_RDONLY);
-    if (fd < 0) {
-        M4K_LOG_ERROR("spawn: open failed");
-        return -1;
-    }
-
-    const uint32_t cap = 1u << 20;      /* largest known ELF ~363 KB */
-    u8 *elf_buf = (u8 *)mkrn_memory_alloc_page(cap >> 12);
-    if (!elf_buf) {
-        M4K_LOG_ERROR("spawn: staging alloc failed");
-        mkrn_vfs_close(fd);
-        return -1;
-    }
-
-    u32 total = 0;
-    for (;;) {
-        int n = mkrn_vfs_read(fd, elf_buf + total, cap - total);
-        if (n < 0)
-            break;
-        if (n == 0)
-            break;
-        total += (u32)n;
-        if (total >= cap)
-            break;
-    }
-    mkrn_vfs_close(fd);
-
-    if (total == 0 || total >= cap) {
-        M4K_LOG_ERROR("spawn: read failed or ELF too large");
-        mkrn_memory_free_page(elf_buf, cap >> 12);
+    uint8_t *hdr = NULL;
+    uint32_t hdr_len = 0;
+    if (mkrn_elf_read_headers(path, &hdr, &hdr_len) != 0) {
+        M4K_LOG_ERROR("spawn: cannot read ELF headers");
         return -1;
     }
 
@@ -1429,7 +1378,7 @@ pid_t mkrn_spawn(const char *path, char *const argv[],
         (mkrn_process_t *)mkrn_alloc(sizeof(mkrn_process_t));
     if (!child) {
         M4K_LOG_ERROR("spawn: pcb alloc failed");
-        mkrn_memory_free_page(elf_buf, cap >> 12);
+        mkrn_memory_free_page(hdr, (hdr_len + 0xFFF) >> 12);
         return -1;
     }
     mkrn_memset(child, 0, sizeof(mkrn_process_t));
@@ -1456,7 +1405,7 @@ pid_t mkrn_spawn(const char *path, char *const argv[],
     if (!kstack) {
         M4K_LOG_ERROR("spawn: kernel stack alloc failed");
         mkrn_free(child);
-        mkrn_memory_free_page(elf_buf, cap >> 12);
+        mkrn_memory_free_page(hdr, (hdr_len + 0xFFF) >> 12);
         return -1;
     }
     child->kernel_stack = (uint32_t)kstack + M4K_STACK_SIZE;
@@ -1466,14 +1415,14 @@ pid_t mkrn_spawn(const char *path, char *const argv[],
         if (*s == '/')
             base = s + 1;
 
-    if (mkrn_elf_load_into(child, elf_buf, total, base) != 0) {
+    int rc = mkrn_elf_load_into(child, hdr, hdr_len, base, path);
+    mkrn_memory_free_page(hdr, (hdr_len + 0xFFF) >> 12);
+    if (rc != 0) {
         M4K_LOG_ERROR("spawn: ELF load refused");
         mkrn_memory_free_page(kstack, (M4K_STACK_SIZE + 0xFFF) >> 12);
         mkrn_free(child);
-        mkrn_memory_free_page(elf_buf, cap >> 12);
         return -1;
     }
-    mkrn_memory_free_page(elf_buf, cap >> 12);
 
     /* The loader marks its target RUNNING because execve() hands control
      * straight back to it.  A spawned child has never run: it must be
@@ -1487,9 +1436,8 @@ pid_t mkrn_spawn(const char *path, char *const argv[],
         M4K_LOG_ERROR("spawn: ready queue full");
         proc_registry_remove(child);
         process_ctrl.process_count--;
-        if (child->user_stack_base)
-            mkrn_memory_free_page((void *)child->user_stack_base,
-                                  (M4K_STACK_SIZE + 0xFFF) >> 12);
+        mkrn_pb_as_destroy(child->as);
+        child->as = NULL;
         mkrn_memory_free_page((void *)(child->kernel_stack - M4K_STACK_SIZE),
                               (M4K_STACK_SIZE + 0xFFF) >> 12);
         mkrn_free(child);
@@ -1532,11 +1480,12 @@ int mkrn_process_get_priority(pid_t pid)
 
 /* ── Program break ──
  *
- * The heap lives between the loaded image and the next 1 MiB slot
- * boundary (see execve.c), so it can never reach a neighbouring
- * fixed-address image.  Requests outside that window are refused
- * rather than silently granted — without an MMU there is no page fault
- * to catch the mistake later. */
+ * The heap is the anonymous VMA between the loaded image and the user
+ * stack's guard page (see execve.c).  Address spaces are private, so
+ * there is no neighbouring fixed-address image to stay clear of; the
+ * window is the largest it can be, and a page inside it costs nothing
+ * until it is first touched.  Nothing is zeroed here: anonymous pages
+ * are born zero when passby fills them. */
 uint32_t mkrn_process_brk(uint32_t addr)
 {
     mkrn_process_t *p = current;
@@ -1550,9 +1499,6 @@ uint32_t mkrn_process_brk(uint32_t addr)
         return (uint32_t)-1;            /* no brk window for this image */
     if (addr < p->image_hi || addr > p->brk_end)
         return (uint32_t)-1;
-
-    if (addr > p->brk_cur)
-        mkrn_memset((void *)p->brk_cur, 0, addr - p->brk_cur);
 
     p->brk_cur = addr;
     return p->brk_cur;

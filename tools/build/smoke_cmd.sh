@@ -5,7 +5,7 @@ ISO=$(ls -t output/m4kk1_*full-test.iso | head -1)
 SOCK=/tmp/m4k_net.sock
 OUT=logs/smoke_cmd_$(date +%H%M%S).log
 rm -f "$SOCK"
-qemu-system-i386 -cdrom "$ISO" -m 512 -vga std \
+qemu-system-i386 -cdrom "$ISO" -m 2048 -vga std \
   -netdev user,id=n0 -device e1000,netdev=n0 \
   -serial unix:"$SOCK",server=on,wait=off \
   -display none -no-reboot &

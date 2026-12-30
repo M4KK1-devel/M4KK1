@@ -33,7 +33,8 @@ void musr_cmd_ifconfig(int argc, char **argv)
     out_puts("eth0: ");
     if (!up) {
         out_puts("down\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
     ip_str(ip, b);
     out_puts("inet ");
@@ -45,5 +46,5 @@ void musr_cmd_ifconfig(int argc, char **argv)
     ip_str(gw, b);
     out_puts(b);
     out_puts("\n");
-    return 0;
+    musr_cmd_status = 0;
 }

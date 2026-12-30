@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Scan all M4KK1 user ELFs for flat-address-space LOAD overlaps.
+"""Scan all M4KK1 user ELFs for address-layout violations.
 
-The kernel has no MMU: every user ELF runs at its link-time address
-and two live processes whose LOAD segments overlap WILL corrupt each
-other (see the fm@c0xD00000 vs cptest@0xE00000 .bss smear).  This
-guard parses every ELF listed below with readelf and fails (exit 1)
-when any two LOAD ranges [vaddr, vaddr+memsz) intersect.
+Since passby (docs/design/mmu-plan.md) every process has a private
+address space built on demand: each PT_LOAD segment becomes a VMA of
+the rolling window (8..32 MiB) and gets physical frames on first
+touch.  Two programs may therefore share a link address — several
+instances of one binary do by design — so pairwise LOAD overlaps are
+reported for information only.
 
-Also checks each ELF stays inside the user window
-[0x400000, 0x3000000) and does not touch the reserved ramdisk
-[0x2000000, 0x3000000).
+What IS fatal is anything the loader (kernel/execve.c) would refuse:
+
+  * a LOAD segment outside the rolling window [0x800000, 0x2000000),
+  * a LOAD segment touching the fixed user stack or its guard page
+    [0x1EEE000, 0x1F00000),
+  * an image whose end leaves no heap window below the guard page
+    (mkrn_elf_load_into fails such an image: brk_hi <= brk_lo).
 """
 
 import re
@@ -19,35 +24,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# (display name, path, concurrent) — every ELF that can be exec'd.
-# concurrent=True: the GUI/desktop family — these processes are alive
-# at the same time (copland + sprach + terminal + cptest + fm + altr +
-# calcg + m4shg), so ANY pairwise LOAD overlap is fatal and fails the
-# build.  concurrent=False: legacy / mutually-exclusive programs
-# (shell-zone share at 0x800000, pcc's fat console image) — overlaps
-# among them or with the concurrent set are reported as warnings only,
-# matching the long-standing shipped behaviour.
-ELFS = [
-    ("copland", "usr/src/cmd/copland.elf", True),
-    ("sprach", "usr/src/sprach/sprach_stack", True),
-    ("terminal", "usr/src/cmd/terminal.elf", True),
-    ("cptest", "usr/src/cmd/cptest.elf", True),
-    ("fm", "usr/src/cmd/fm.elf", True),
-    ("altr", "usr/src/cmd/altr.elf", True),
-    ("calcg", "usr/src/cmd/calc_gui.elf", True),
-    ("m4shg", "m4sh/m4shg.elf", True),
-    ("m4sh", "m4sh/m4sh.elf", False),
-    ("m4sht", "m4sh/m4sht.elf", False),
-    ("login", "usr/src/cmd/login.elf", False),
-    ("mdm", "usr/src/cmd/mdm.elf", False),
-    ("mdm_mini", "usr/src/cmd/mdm_mini.elf", False),
-    ("pcc", "usr/src/tools/pcc/pcc.elf", False),
-    ("heaptest", "usr/src/cmd/heaptest.elf", False),
-]
+ROLL_LO = 0x800000
+ROLL_HI = 0x2000000
+STACK_GUARD = 0x1EEE000      # guard page below the 64 KiB user stack
+STACK_TOP = 0x1F00000
 
-USER_WIN_LO = 0x400000
-USER_WIN_HI = 0x2000000   # ramdisk starts here — user ELFs must stay below
-ABS_HI = 0x3000000
+# Every ELF that can be exec'd, besides the desktop family's builds.
+EXTRA = [
+    ("sprach", "usr/src/sprach/sprach_stack"),
+    ("m4shg", "m4sh/m4shg.elf"),
+    ("m4sh", "m4sh/m4sh.elf"),
+    ("m4sht", "m4sh/m4sht.elf"),
+    ("pcc", "usr/src/tools/pcc/pcc.elf"),
+]
 
 
 def load_segments(path: Path):
@@ -68,11 +57,37 @@ def load_segments(path: Path):
 
 
 def main():
-    spans = []          # (name, concurrent, lo, hi)
+    elifs = []
+    for p in sorted((ROOT / "usr" / "bin").iterdir()):
+        if not p.is_file():
+            continue
+        try:
+            magic = p.read_bytes()[:4]
+        except OSError:
+            continue
+        if magic == b"ELF":
+            elifs.append((p.stem, str(p.relative_to(ROOT))))
+    # build-tree images that the ISO packs from their build directory
+    for pat in ("usr/src/cmd/*.elf", "usr/src/cmd/altr/*.elf",
+                "usr/src/tools/pcc/*.elf", "m4sh/*.elf"):
+        for p in sorted(ROOT.glob(pat)):
+            elifs.append((p.stem, str(p.relative_to(ROOT))))
+    elifs += EXTRA
+    # Only images the build script actually produces: stale .elf files
+    # left in the tree by older builds are not part of the ISO.
+    build = (ROOT / "tools" / "build" / "build_krn.sh").read_text()
+    elifs = [e for e in elifs if e[0] in build]
+
+    seen = set()
+    elifs = [e for e in elifs
+             if not (e[1] in seen or seen.add(e[1]))]
+
+    spans = []          # (name, lo, hi)
+    images = []         # (name, lo, hi)
     errors = []
     warnings = []
 
-    for name, rel, conc in ELFS:
+    for name, rel in elifs:
         p = ROOT / rel
         if not p.exists():
             continue                    # optional ELFs (m4sht etc.)
@@ -84,43 +99,48 @@ def main():
         if not segs:
             errors.append(f"{name}: no PT_LOAD (broken ELF?)")
             continue
+        img_lo, img_hi = 1 << 32, 0
         for lo, sz in segs:
             hi = lo + sz
-            spans.append((name, conc, lo, hi))
-            if lo < USER_WIN_LO:
+            spans.append((name, lo, hi))
+            img_lo = min(img_lo, lo)
+            img_hi = max(img_hi, hi)
+            if lo < ROLL_LO or hi > ROLL_HI:
                 errors.append(
-                    f"{name}: segment 0x{lo:x} below user window"
-                    f" (kernel space)")
-            if hi > USER_WIN_HI and lo < ABS_HI:
+                    f"{name}: segment [0x{lo:x},0x{hi:x}) outside the"
+                    f" rolling window [0x{ROLL_LO:x},0x{ROLL_HI:x})")
+            if lo < STACK_TOP and hi > STACK_GUARD:
                 errors.append(
-                    f"{name}: segment [0x{lo:x},0x{hi:x}) reaches into"
-                    f" reserved ramdisk [0x2000000,0x3000000)")
+                    f"{name}: segment [0x{lo:x},0x{hi:x}) overlaps the"
+                    f" user stack / guard [0x{STACK_GUARD:x},0x{STACK_TOP:x})")
+        images.append((name, img_lo, img_hi))
+        if img_hi > STACK_GUARD:
+            errors.append(
+                f"{name}: image ends at 0x{img_hi:x}, no heap window"
+                f" below 0x{STACK_GUARD:x}")
 
-    # pairwise overlap check
+    # pairwise overlap: legal under passby, reported for information
     for i in range(len(spans)):
         for j in range(i + 1, len(spans)):
-            n1, c1, lo1, hi1 = spans[i]
-            n2, c2, lo2, hi2 = spans[j]
+            n1, lo1, hi1 = spans[i]
+            n2, lo2, hi2 = spans[j]
             if n1 == n2:
-                continue                 # same ELF's own segments
+                continue             # same ELF's own segments
             if lo1 < hi2 and lo2 < hi1:
-                msg = (f"OVERLAP {n1} [0x{lo1:x},0x{hi1:x}) X "
-                       f"{n2} [0x{lo2:x},0x{hi2:x})")
-                if c1 and c2:
-                    errors.append(msg + "  [concurrent — FATAL]")
-                else:
-                    warnings.append(msg + "  [legacy/mutex — tolerated]")
+                warnings.append(
+                    f"OVERLAP {n1} [0x{lo1:x},0x{hi1:x}) X "
+                    f"{n2} [0x{lo2:x},0x{hi2:x})  [private AS — ok]")
 
     for w in warnings:
-        print("  WARN " + w)
+        print("  NOTE " + w)
     if errors:
-        print("=== ELF OVERLAP CHECK: FAIL ===")
+        print("=== ELF LAYOUT CHECK: FAIL ===")
         for e in errors:
             print("  " + e)
         return 1
-    print("=== ELF overlap check: OK "
-          f"({len(spans)} segments, {len(set(n for n, _, _, _ in spans))}"
-          f" ELFs, {len(warnings)} tolerated legacy overlaps)")
+    print("=== ELF layout check: OK "
+          f"({len(spans)} segments, {len(images)} ELFs,"
+          f" {len(warnings)} shared link ranges)")
     return 0
 
 

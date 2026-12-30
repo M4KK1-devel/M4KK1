@@ -9,6 +9,16 @@
 #include <m4k/state.h>
 #include <m4k/types.h>
 #include <namespace.h>
+#include <ata.h>
+#include <ahci.h>
+#include <nvme.h>
+#include <paging.h>
+#include <cap_handle.h>
+
+extern void mkrn_yafs_dev_get_stats(int *persistent, uint32_t *total_blocks,
+                                    uint32_t *used_blocks, uint64_t *hits,
+                                    uint64_t *misses, uint64_t *writes);
+extern int mkrn_yafs_snap_count(void);
 
 #define PROCFS_MAX_FILES 64
 #define PROCFS_FD_BASE   1000
@@ -21,6 +31,18 @@
 #define FT_CWD      3
 #define FT_NS       4
 #define FT_CTL      5
+#define FT_DISKS    6
+#define FT_YBLOCKS  7
+#define FT_POWER    8
+#define FT_TLB      9
+#define FT_HANDLES  10
+
+/* Mobile/Desktop power & battery 4-state telemetry (mobile-architecture.md §4) */
+static int g_pwr_battery_present = 1;
+static int g_pwr_level = 84;
+static int g_pwr_ac_online = 0;
+static int g_pwr_low_power = 0;
+static int g_pwr_temp_c = 38;
 
 typedef struct {
     int fd;
@@ -150,6 +172,58 @@ int mkrn_procfs_open(const char *path, int flags, int *out_fd)
     /* Handle directory listing of /sys/proc/ itself */
     const char *p = path;
     while (*p == '/') p++;
+    /* Handle /proc/disks, /sys/proc/disks, /proc/yafs_blocks */
+    if (strcmp(p, "proc/disks") == 0 || strcmp(p, "sys/proc/disks") == 0) {
+        procfs_file_t *pf = procfs_alloc_file();
+        if (!pf) return -1;
+        pf->pid = 0;
+        pf->file_type = FT_DISKS;
+        mkrn_strncpy(pf->name, path, PROCFS_MAX_NAME - 1);
+        pf->name[PROCFS_MAX_NAME - 1] = '\0';
+        *out_fd = pf->fd;
+        return 0;
+    }
+    if (strcmp(p, "proc/yafs_blocks") == 0 ||
+        strcmp(p, "sys/proc/yafs_blocks") == 0) {
+        procfs_file_t *pf = procfs_alloc_file();
+        if (!pf) return -1;
+        pf->pid = 0;
+        pf->file_type = FT_YBLOCKS;
+        mkrn_strncpy(pf->name, path, PROCFS_MAX_NAME - 1);
+        pf->name[PROCFS_MAX_NAME - 1] = '\0';
+        *out_fd = pf->fd;
+        return 0;
+    }
+    if (strcmp(p, "proc/power") == 0 || strcmp(p, "sys/proc/power") == 0) {
+        procfs_file_t *pf = procfs_alloc_file();
+        if (!pf) return -1;
+        pf->pid = 0;
+        pf->file_type = FT_POWER;
+        mkrn_strncpy(pf->name, path, PROCFS_MAX_NAME - 1);
+        pf->name[PROCFS_MAX_NAME - 1] = '\0';
+        *out_fd = pf->fd;
+        return 0;
+    }
+    if (strcmp(p, "proc/tlb") == 0 || strcmp(p, "sys/proc/tlb") == 0) {
+        procfs_file_t *pf = procfs_alloc_file();
+        if (!pf) return -1;
+        pf->pid = 0;
+        pf->file_type = FT_TLB;
+        mkrn_strncpy(pf->name, path, PROCFS_MAX_NAME - 1);
+        pf->name[PROCFS_MAX_NAME - 1] = '\0';
+        *out_fd = pf->fd;
+        return 0;
+    }
+    if (strcmp(p, "proc/handles") == 0 || strcmp(p, "sys/proc/handles") == 0) {
+        procfs_file_t *pf = procfs_alloc_file();
+        if (!pf) return -1;
+        pf->pid = 0;
+        pf->file_type = FT_HANDLES;
+        mkrn_strncpy(pf->name, path, PROCFS_MAX_NAME - 1);
+        pf->name[PROCFS_MAX_NAME - 1] = '\0';
+        *out_fd = pf->fd;
+        return 0;
+    }
     if (strcmp(p, "sys/proc") == 0 || strcmp(p, "sys/proc/") == 0) {
         procfs_file_t *pf = procfs_alloc_file();
         if (!pf) return -1;
@@ -238,10 +312,244 @@ static procfs_file_t *procfs_find_by_fd(int fd)
     return NULL;
 }
 
+static void procfs_append_str(char *dst, int cap, int *pos, const char *s)
+{
+    while (*s && *pos < cap - 1)
+        dst[(*pos)++] = *s++;
+}
+
+static void procfs_append_u32(char *dst, int cap, int *pos, uint32_t v)
+{
+    char tmp[12];
+    int n = 0;
+    if (v == 0) {
+        if (*pos < cap - 1)
+            dst[(*pos)++] = '0';
+        return;
+    }
+    while (v > 0 && n < 12) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (n > 0 && *pos < cap - 1)
+        dst[(*pos)++] = tmp[--n];
+}
+
+static void procfs_append_hex(char *dst, int cap, int *pos, uint32_t v)
+{
+    static const char hx[] = "0123456789abcdef";
+    char tmp[8];
+    int n = 0;
+    if (v == 0) {
+        if (*pos < cap - 1)
+            dst[(*pos)++] = '0';
+        return;
+    }
+    while (v > 0 && n < 8) {
+        tmp[n++] = hx[v & 0xFu];
+        v >>= 4;
+    }
+    while (n > 0 && *pos < cap - 1)
+        dst[(*pos)++] = tmp[--n];
+}
+
+static int procfs_slice(procfs_file_t *pf, const char *src, uint32_t total,
+                        void *dst, uint32_t count)
+{
+    if (!pf || !src || !dst)
+        return -1;
+    if ((uint32_t)pf->read_offset >= total)
+        return 0;
+    uint32_t rem = total - (uint32_t)pf->read_offset;
+    uint32_t to_copy = (rem < count) ? rem : count;
+    mkrn_memcpy(dst, src + pf->read_offset, to_copy);
+    pf->read_offset += (int)to_copy;
+    return (int)to_copy;
+}
+
 int mkrn_procfs_read(int fd, void *buf, uint32_t count)
 {
     procfs_file_t *pf = procfs_find_by_fd(fd);
     if (!pf) return -1;
+
+    if (pf->file_type == FT_DISKS) {
+        static char dbuf[2048];
+        int pos = 0;
+        int cap = (int)sizeof(dbuf);
+
+        for (uint8_t d = 0; d < M4K_ATA_MAX_DRIVES; d++) {
+            const mkrn_ata_drive_t *drv = mkrn_ata_get_drive(d);
+            if (!drv || !drv->present)
+                continue;
+            uint32_t mb = (uint32_t)(drv->sectors >> 11);
+            procfs_append_str(dbuf, cap, &pos, "DISK ");
+            procfs_append_str(dbuf, cap, &pos, drv->name);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_u32(dbuf, cap, &pos, (uint32_t)drv->channel);
+            procfs_append_str(dbuf, cap, &pos, drv->lba48 ? " lba48 " : " lba28 ");
+            procfs_append_u32(dbuf, cap, &pos, (uint32_t)drv->sectors);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_u32(dbuf, cap, &pos, mb);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_u32(dbuf, cap, &pos, (uint32_t)drv->reads);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_u32(dbuf, cap, &pos, (uint32_t)drv->writes);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_u32(dbuf, cap, &pos, (uint32_t)drv->errors);
+            procfs_append_str(dbuf, cap, &pos, " ");
+            procfs_append_str(dbuf, cap, &pos,
+                              drv->model[0] ? drv->model : "ATA Disk");
+            procfs_append_str(dbuf, cap, &pos, "\n");
+
+            mkrn_partition_t parts[M4K_MAX_PARTITIONS];
+            int np = mkrn_ata_get_partitions(d, parts, M4K_MAX_PARTITIONS);
+            for (int i = 0; i < np; i++) {
+                if (!parts[i].valid)
+                    continue;
+                procfs_append_str(dbuf, cap, &pos, "PART ");
+                procfs_append_str(dbuf, cap, &pos, drv->name);
+                procfs_append_str(dbuf, cap, &pos, " ");
+                procfs_append_u32(dbuf, cap, &pos, (uint32_t)parts[i].index);
+                procfs_append_str(dbuf, cap, &pos,
+                                  parts[i].scheme == M4K_PART_SCHEME_GPT
+                                  ? " gpt " : " mbr ");
+                procfs_append_hex(dbuf, cap, &pos, (uint32_t)parts[i].type);
+                procfs_append_str(dbuf, cap, &pos, " ");
+                procfs_append_u32(dbuf, cap, &pos, (uint32_t)parts[i].lba_start);
+                procfs_append_str(dbuf, cap, &pos, " ");
+                procfs_append_u32(dbuf, cap, &pos, (uint32_t)parts[i].lba_count);
+                procfs_append_str(dbuf, cap, &pos, "\n");
+            }
+        }
+
+        for (int a = 0; a < mkrn_ahci_count(); a++) {
+            const mkrn_ahci_ctrl_t *ac = mkrn_ahci_get(a);
+            if (!ac || !ac->present) continue;
+            procfs_append_str(dbuf, cap, &pos, "CTRL ");
+            procfs_append_str(dbuf, cap, &pos, ac->name);
+            procfs_append_str(dbuf, cap, &pos, " ahci 0x");
+            procfs_append_hex(dbuf, cap, &pos, ac->abar);
+            procfs_append_str(dbuf, cap, &pos, " probe-only\n");
+        }
+        for (int v = 0; v < mkrn_nvme_count(); v++) {
+            const mkrn_nvme_ctrl_t *nc = mkrn_nvme_get(v);
+            if (!nc || !nc->present) continue;
+            procfs_append_str(dbuf, cap, &pos, "CTRL ");
+            procfs_append_str(dbuf, cap, &pos, nc->name);
+            procfs_append_str(dbuf, cap, &pos, " nvme 0x");
+            procfs_append_hex(dbuf, cap, &pos, nc->bar0);
+            procfs_append_str(dbuf, cap, &pos, " probe-only\n");
+        }
+
+        int persistent = 0;
+        uint32_t total_blk = 0, used_blk = 0;
+        uint64_t hits = 0, misses = 0, writes = 0;
+        mkrn_yafs_dev_get_stats(&persistent, &total_blk, &used_blk,
+                                &hits, &misses, &writes);
+        procfs_append_str(dbuf, cap, &pos, "YAFS ");
+        procfs_append_u32(dbuf, cap, &pos, (uint32_t)(persistent ? 1 : 0));
+        procfs_append_str(dbuf, cap, &pos, " ");
+        procfs_append_u32(dbuf, cap, &pos, total_blk);
+        procfs_append_str(dbuf, cap, &pos, " ");
+        procfs_append_u32(dbuf, cap, &pos, used_blk);
+        procfs_append_str(dbuf, cap, &pos, " ");
+        procfs_append_u32(dbuf, cap, &pos, (uint32_t)hits);
+        procfs_append_str(dbuf, cap, &pos, " ");
+        procfs_append_u32(dbuf, cap, &pos, (uint32_t)misses);
+        procfs_append_str(dbuf, cap, &pos, "\n");
+        dbuf[pos] = '\0';
+        return procfs_slice(pf, dbuf, (uint32_t)pos, buf, count);
+    }
+
+    if (pf->file_type == FT_YBLOCKS) {
+        static char yb[256];
+        int persistent = 0;
+        uint32_t total_blk = 0, used_blk = 0;
+        uint64_t hits = 0, misses = 0, writes = 0;
+        mkrn_yafs_dev_get_stats(&persistent, &total_blk, &used_blk,
+                                &hits, &misses, &writes);
+        if (total_blk == 0) total_blk = 1;
+        uint32_t used_cells = (used_blk * 168u) / total_blk;
+        if (used_cells > 168u) used_cells = 168u;
+        uint32_t snap_cells = (uint32_t)mkrn_yafs_snap_count();
+        if (snap_cells > 16u) snap_cells = 16u;
+        for (uint32_t i = 0; i < 168u; i++) {
+            if (i < snap_cells)
+                yb[i] = 'S';
+            else if (i < used_cells)
+                yb[i] = 'U';
+            else
+                yb[i] = '.';
+        }
+        yb[168] = '\n';
+        yb[169] = '\0';
+        return procfs_slice(pf, yb, 169u, buf, count);
+    }
+
+    if (pf->file_type == FT_POWER) {
+        static char pbuf[512];
+        int pos = 0;
+        int cap = (int)sizeof(pbuf);
+        const char *st = "normal";
+        const char *col = "white";
+        if (!g_pwr_battery_present) {
+            st = "none";
+            col = "hidden";
+        } else if (g_pwr_ac_online) {
+            st = "charging";
+            col = "green";
+        } else if (g_pwr_level <= 20) {
+            st = "critical";
+            col = "red";
+        } else if (g_pwr_low_power) {
+            st = "low_power";
+            col = "yellow";
+        }
+        procfs_append_str(pbuf, cap, &pos, "present=");
+        procfs_append_u32(pbuf, cap, &pos, (uint32_t)g_pwr_battery_present);
+        procfs_append_str(pbuf, cap, &pos, "\nlevel=");
+        procfs_append_u32(pbuf, cap, &pos, (uint32_t)g_pwr_level);
+        procfs_append_str(pbuf, cap, &pos, "\nstate=");
+        procfs_append_str(pbuf, cap, &pos, st);
+        procfs_append_str(pbuf, cap, &pos, "\ncolor=");
+        procfs_append_str(pbuf, cap, &pos, col);
+        procfs_append_str(pbuf, cap, &pos, "\nac_online=");
+        procfs_append_u32(pbuf, cap, &pos, (uint32_t)g_pwr_ac_online);
+        procfs_append_str(pbuf, cap, &pos, "\nlow_power=");
+        procfs_append_u32(pbuf, cap, &pos, (uint32_t)g_pwr_low_power);
+        procfs_append_str(pbuf, cap, &pos, "\ntemp_c=");
+        procfs_append_u32(pbuf, cap, &pos, (uint32_t)g_pwr_temp_c);
+        procfs_append_str(pbuf, cap, &pos, "\npower_state=");
+        procfs_append_str(pbuf, cap, &pos, g_pwr_low_power ? "LowPower" : "Active");
+        procfs_append_str(pbuf, cap, &pos, "\nsource=simulated\n");
+        return procfs_slice(pf, pbuf, (uint32_t)pos, buf, count);
+    }
+
+    if (pf->file_type == FT_TLB) {
+        static char tbuf[384];
+        int pos = 0;
+        int cap = (int)sizeof(tbuf);
+        uint32_t invlpg_cnt = 0, cr3_cnt = 0, cr4_pge_cnt = 0;
+        int pge_active = 0;
+        mkrn_paging_tlb_stats(&invlpg_cnt, &cr3_cnt, &cr4_pge_cnt, &pge_active);
+        procfs_append_str(tbuf, cap, &pos, "pge_enabled=");
+        procfs_append_u32(tbuf, cap, &pos, (uint32_t)pge_active);
+        procfs_append_str(tbuf, cap, &pos, "\ninvlpg_flushes=");
+        procfs_append_u32(tbuf, cap, &pos, invlpg_cnt);
+        procfs_append_str(tbuf, cap, &pos, "\ncr3_flushes=");
+        procfs_append_u32(tbuf, cap, &pos, cr3_cnt);
+        procfs_append_str(tbuf, cap, &pos, "\ncr4_pge_flushes=");
+        procfs_append_u32(tbuf, cap, &pos, cr4_pge_cnt);
+        procfs_append_str(tbuf, cap, &pos, "\nmode=CR4.PGE+adaptive_invlpg\n");
+        return procfs_slice(pf, tbuf, (uint32_t)pos, buf, count);
+    }
+
+    if (pf->file_type == FT_HANDLES) {
+        static char hbuf[1024];
+        int len = mkrn_handle_format_proc(hbuf, (int)sizeof(hbuf));
+        if (len < 0) len = 0;
+        return procfs_slice(pf, hbuf, (uint32_t)len, buf, count);
+    }
 
     if (pf->read_offset > 0)
         return 0;
@@ -527,11 +835,13 @@ int mkrn_procfs_write(int fd, const void *buf, uint32_t count)
         if (*np == '-') { sign = -1; np++; }
         unsigned int nice_val = 0;
         if (mkrn_kstrtouint(np, 10, &nice_val) < 0)
-            nice_val = 0;
+            return -1;
         nice = sign * (int)nice_val;
-        /* FIXME: implement actual niceness scheduling */
-        (void)sign;
-        (void)proc;
+        uint8_t prio = M4K_PRIO_NORMAL;
+        if (nice < 0) prio = M4K_PRIO_HIGH;
+        else if (nice > 0) prio = M4K_PRIO_LOW;
+        if (mkrn_process_set_priority(proc->pid, prio) != 0)
+            return -1;
         return (int)count;
     }
 
@@ -543,9 +853,9 @@ int mkrn_procfs_write(int fd, const void *buf, uint32_t count)
     }
 
     if (strncmp(line, "chroot ", 7) == 0) {
-        /* FIXME: implement per-process root */
-        M4K_LOG_INFO("chroot not yet implemented\n");
-        return (int)count;
+        /* Explicit error for unsupported control operation (R2-15) */
+        M4K_LOG_INFO("chroot not supported\n");
+        return -1;
     }
 
     if (strncmp(line, "setenv ", 7) == 0) {

@@ -28,7 +28,7 @@
  *
  * Protocol compatibility (unchanged from altr v1):
  *   - surface width 640 (sprach ga dispatch key)
- *   - key mailbox at 0x00620000, magic "ALT1"
+ *   - key mailbox at 0x04041000, magic "ALT1"
  *   - Copland client model (own pixel buffer)
  *
  * Copyright (c) 2026 Yaku Makki
@@ -46,27 +46,36 @@
 extern int out_fd;
 extern char cwd[256];
 
-/* ── Window geometry ── */
+/* ── Window geometry (Vioxide v11de, protocol-stable width 640) ── */
 #define AL2_W            640
 #define AL2_H            460
 #define AL2_TITLE_H      20
 #define AL2_TABS_H       22
 #define AL2_ACTBAR_W     26
-#define AL2_SIDEBAR_W    170
+#define AL2_SIDEBAR_W    136
+#define AL2_PANEL_W      246         /* Vioxide right IDE split panel */
 #define AL2_STATUS_H     18
-#define AL2_MINIMAP_W    64
-#define AL2_FIND_H       24
-#define AL2_GUTTER_W     36          /* line-number column */
+#define AL2_MINIMAP_W    44
+#define AL2_FIND_H       36          /* find row + replace row */
+#define AL2_GUTTER_W     32          /* line-number column */
 
-/* edit-area metrics */
+/* edit-area metrics (dynamic helpers in draw.c respect sidebar & v11de panel) */
 #define AL2_CH_W         6
 #define AL2_CH_H         12
-#define AL2_TEXT_X       (AL2_ACTBAR_W + AL2_SIDEBAR_W + AL2_GUTTER_W + 8)
+#define AL2_TEXT_X       (AL2_ACTBAR_W + (S.sidebar_open ? AL2_SIDEBAR_W : 0) + AL2_GUTTER_W + 6)
 #define AL2_TEXT_Y       (AL2_TITLE_H + AL2_TABS_H + 6)
-#define AL2_TEXT_W       (AL2_W - AL2_TEXT_X - AL2_MINIMAP_W - 8)
-#define AL2_COLS         (AL2_TEXT_W / AL2_CH_W)
+#define AL2_TEXT_W       (AL2_W - AL2_TEXT_X - (S.v11de_panel ? AL2_PANEL_W : 0) - (S.minimap_on ? AL2_MINIMAP_W : 0) - 8)
+#define AL2_COLS         ((AL2_TEXT_W > 36 ? AL2_TEXT_W : 36) / AL2_CH_W)
 #define AL2_ROWS         ((AL2_H - AL2_TEXT_Y - AL2_STATUS_H \
                            - AL2_FIND_H - 10) / AL2_CH_H)
+
+/* Vioxide (v11de) right IDE panel modes (Week 2 drafts 6.jpg & 7.jpg) */
+#define V11_PANE_NONE     0
+#define V11_PANE_RENDERER 1          /* IDE Feature 1: Live UI/UX Renderer + Log */
+#define V11_PANE_GIT      2          /* IDE Feature 2: Git Commit Graph */
+#define V11_PANE_QEMU     3          /* IDE Feature 3: Embedded QEMU VM & Debug Log */
+#define V11_PANE_HEX      4          /* IDE Feature 4: Hex / Oct / Bin Viewer */
+#define V11_PANE_AI       5          /* IDE Feature 5: Native AI Plugin Chat & API */
 
 /* ── VSCode Dark+ palette (BGRA) ── */
 #define C_BG            0x001E1E1E   /* editor background */
@@ -80,7 +89,12 @@ extern char cwd[256];
 #define C_STATUS_BG     0x000070A0   /* status bar (VSCode blue) */
 #define C_PANEL_BG      0x00181818   /* reserved */
 #define C_BORDER        0x003C3C3C   /* 1px separators */
-#define C_SELBG         0x00264F78   /* selection / list selection */
+/* The explorer sits on a near-black sidebar.  A mid blue (the old
+ * 0x264F78) stayed grey in that context and was indistinguishable
+ * from the unfocused row, so focus was effectively invisible.  These
+ * two are the dark-theme equivalents of UA_BLUE_TINT2 / UA_FILL3. */
+#define C_SELBG         0x00122D4A   /* focused row: dark blue tint */
+#define C_SELBG_DIM     0x00262626   /* selected row, focus elsewhere */
 #define C_CURSOR        0x00AEAFAD   /* block/beam cursor */
 #define C_LINENO        0x00858585   /* gutter numbers */
 #define C_LINENO_CUR    0x00C6C6C6   /* current line number */
@@ -111,7 +125,7 @@ extern char cwd[256];
 #define C_SYN_MATCH     0x00623315   /* find-match bg      */
 
 /* ── key mailbox (protocol-stable) ── */
-#define AL_MB_ADDR      0x00620000u
+#define AL_MB_ADDR      0x04041000u
 #define AL_MB_MAGIC     0x414C5431u   /* "ALT1" */
 #define AL_MB_SIZE      64
 
@@ -140,14 +154,33 @@ struct al_doc {
 };
 
 /* ── editor-wide state (main.c owns) ── */
-enum al_focus { FOC_EDITOR, FOC_TREE, FOC_FIND, FOC_PALETTE, FOC_TABS };
+enum al_focus { FOC_EDITOR, FOC_TREE, FOC_OPEN, FOC_FIND, FOC_PALETTE,
+                FOC_TABS, FOC_AI };
 enum al_mode { MODE_NORMAL, MODE_INSERT };
+
+/* ── command palette ──
+ * One table drives the dropdown and Enter/Tab/1..9 selection.  The old
+ * code painted a fixed "Save file" highlight from an index that was
+ * never assigned while execution used a separate prefix switch — the
+ * highlight was decoration, not focus. */
+#define AL_NCMDS 14
+struct al_cmd { int id; const char *label; const char *hint; };
+extern const struct al_cmd al_cmds[AL_NCMDS];
 
 struct al_state {
     struct al_doc docs[AL_MAX_DOCS];
     int cur_doc;                  /* index into docs[] */
     int sidebar_open;             /* explorer toggle (Ctrl+B) */
     int minimap_on;               /* Ctrl+M */
+    int v11de_panel;              /* 0=hidden, 1..5=Renderer/Git/QEMU/Hex/AI */
+    int hex_base;                 /* 0=HEX, 1=OCT, 2=BIN */
+    int git_sel;                  /* selected commit index */
+    int qemu_running;             /* embedded QEMU VM state */
+    int ai_cfg_open;              /* API settings view inside AI panel */
+    char ai_input[64];
+    int ai_input_len;
+    char ai_reply[96];
+    char ai_api_url[48];
     int palette_on;               /* Ctrl+Shift+P command palette */
     char palette_buf[80];
     int palette_len;
@@ -156,8 +189,11 @@ struct al_state {
     char find_pat[64];
     int find_len;
     char find_rep[64];
-    int find_rep_on;              /* toggle replace field */
-    int find_case;                /* ignore case by default */
+    int find_rep_len;
+    int find_rep_on;              /* replace row visible */
+    int find_field;               /* 0 = pattern, 1 = replace */
+    int find_case;                /* 0 = ignore case (default) */
+    int open_sel;                 /* Open Editors row */
     int match_line, match_col;    /* current find match */
     int nmatches;                 /* count for status */
     enum al_focus focus;
@@ -166,9 +202,9 @@ struct al_state {
     uint32_t status_col;
 
     /* Unsaved-changes prompt.  Before this existed, Ctrl+Q and Ctrl+W
-     * threw the buffer away without a word — the WM never asks either
-     * (altr deliberately has no close box, see the `has_close = 0`
-     * carve-out in sprach.c), so there was no path that cared.  kind:
+     * threw the buffer away without a word.  The WM traffic light now
+     * opts into COPLAND_SURF_CONFIRM_CLOSE, so a red-dot close lands
+     * here too instead of killing the process behind its back.  kind:
      * 0 = none, 1 = quit, 2 = close tab.  doc = which buffer asked. */
     int confirm_kind;
     int confirm_doc;
@@ -177,7 +213,7 @@ struct al_state {
 extern struct al_state S;
 
 /* ── draw.c ── */
-extern uint32_t al_buf[AL2_W * AL2_H];
+extern uint32_t *al_buf;
 void al_rect(int x, int y, int w, int h, uint32_t c);
 void al_char(int x, int y, char ch, uint32_t c);
 void al_str(int x, int y, const char *s, uint32_t c);
@@ -207,6 +243,9 @@ int  al_find_next(const char *pat, int from_line, int from_col,
 int  al_find_prev(const char *pat, int from_line, int from_col,
                   int *mline, int *mcol);
 int  al_count_matches(const char *pat);
+int  al_match_ordinal(void);
+int  al_replace_one(void);        /* replace current match, move to next */
+int  al_replace_all(void);        /* returns number of replacements */
 
 /* ── files.c ── */
 struct al_tree_ent {
@@ -235,6 +274,14 @@ void al_key(unsigned char ch);
 void al_exec_palette(void);
 void al_do_find(int dir);        /* dir: +1 next, -1 prev */
 
+/* palette table (shared with draw.c so paint and execute cannot drift) */
+int  al_cmd_match(int i, const char *q);
+int  al_cmd_visible(int row);     /* command index for visible row, -1 end */
+int  al_cmd_visible_rows(void);
+void al_cmd_run(int i);
+int  al_palette_arg_mode(void);   /* save/open/goto <arg> being typed */
+void al_palette_seed(const char *text);
+
 /* main.c: called by keys.c on palette commands */
 void altr_load(const char *path);
 void altr_save_cur(void);
@@ -245,5 +292,13 @@ int  altr_any_dirty(void);
 void altr_confirm_open(int kind, int doc);
 int  altr_confirm_key(unsigned char ch);   /* 1 = key consumed */
 void draw_confirm(void);
+
+/* ── Vioxide (v11de) 5-feature IDE panes (vioxide.c) ── */
+void v11de_init(void);
+void v11de_draw_panel(void);
+void v11de_build_ccf(void);
+int  v11de_click(int lx, int ly);          /* returns 1 if consumed */
+int  v11de_wheel(int lx, int ly, int dz);  /* returns 1 if scrolled */
+int  v11de_key_ai(unsigned char ch);       /* returns 1 if consumed */
 
 #endif /* _M4KK1_CMD_ALTR_ALTR_H_ */

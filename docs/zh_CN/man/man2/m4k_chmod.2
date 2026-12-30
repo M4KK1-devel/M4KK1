@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_chmod.2
-.TH M4K_CHMOD 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_CHMOD 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_chmod \- 修改文件权限位
 .SH 概要
 .nf
-#include <m4k/syscall.h>
-int m4k_chmod(const char *path, int mode);
+int m4k_chmod(const char *p, int m);
 .fi
 .SH 描述
 修改 path 的权限位。需要文件属主或 root。
@@ -15,5 +13,5 @@ int m4k_chmod(const char *path, int mode);
 .TP
 .B M4K_EPERM
 非属主且非 root
-.SH 参见
-
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_CHMOD (0x4D000028)

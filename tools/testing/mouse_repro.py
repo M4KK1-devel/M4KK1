@@ -12,7 +12,7 @@ if os.path.exists(QMP):
 
 # boot QEMU with a display-less machine but QMP control
 qemu = subprocess.Popen(
-    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
      "-vga", "std", "-display", "none",
      "-serial", "file:" + SER,
      "-qmp", "tcp:127.0.0.1:4444,server,nowait"],

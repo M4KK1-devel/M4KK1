@@ -5,7 +5,7 @@ LOG = "/tmp/gw_serial.log"
 
 proc = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:" + LOG,
      "-S", "-gdb", "tcp::1234", "-gdb-stdio"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -5,26 +5,10 @@
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
  *
- * Sprach is the desktop shell / window manager.  It runs as a child of
- * the Copland display server (fork + exec) at 0x900000 and talks to
- * Copland through the shared-memory protocol in libcopland.h:
- *
- *   - windows are Copland surfaces whose pixel buffers live in Sprach's
- *     own BSS (clients render, the server composites via gfx blit);
- *   - every frame Sprach paints its windows, pushes MOVE commands for
- *     the mode layout, bumps shm->heartbeat for the Copland watchdog
- *     and polls the keyboard (a syscall, which also cooperatively
- *     yields the CPU back to Copland).
- *
- * Desktop layout (Mac OS styled, 2026-08-12 refactor):
- *   - top menubar   : MENUBAR_H px, system name + HH:MM:SS clock;
- *   - bottom dock   : TASKBAR_H px, window buttons + terminal launch;
- *   - work area     : between menubar and dock (WORK_AREA_Y..SCREEN_H).
- *
- * Three layout modes are compiled from one core (sprach.c) plus a mode
- * file: sprach_mode_stack.c (overlapping, active-on-top), sprach_mode_
- * tiling.c (non-overlapping grid) and sprach_mode_scroll.c (a virtual
- * canvas scrolled under a fixed viewport).
+ * Copland launches Sprach as a separate process. Shared arena buffers
+ * hold pixels. The WM publishes damage and heartbeat via libcopland.
+ * The shipping build links stacking mode. Tiling and scrolling are
+ * alternative layout implementations.
  */
 
 #ifndef SPRACH_H
@@ -32,17 +16,22 @@
 
 #include <stdint.h>
 #include "../lib/libcopland.h"
+#include "../lib/ui_motion.h"
 
 /* ── Screen geometry ── */
 
 #define SPRACH_WINDOW_COUNT 3
-#define SPRACH_MBMENU_COUNT 3   /* Window / Desktop / Help dropdowns */
+#define SPRACH_MBMENU_COUNT 4   /* Global App Menubar: AppName + up to 3 app menus */
 #define SPRACH_WIN_W        256
 #define SPRACH_WIN_H        192
 #define SPRACH_TITLE_H      20   /* = UA_TITLE_H: one chrome */
-#define SCREEN_W            800
-#define SCREEN_H            600
-#define MENUBAR_H           24
+#ifndef M4K_FB_WIDTH
+#define M4K_FB_WIDTH 800
+#define M4K_FB_HEIGHT 600
+#endif
+#define SCREEN_W M4K_FB_WIDTH
+#define SCREEN_H M4K_FB_HEIGHT
+#define MENUBAR_H           30
 
 /* ── Menubar context slot ──
  * macOS puts the front app's name between the system menu and the app
@@ -161,6 +150,11 @@ struct sprach_anim {
     uint32_t start;     /* tick the glide begins (stagger support) */
     int      from_x, from_y;
     int      to_x, to_y;
+    /* Flexible motion: caller-selectable easing curve (UA_EASE_*) and
+     * an opacity fade that accompanies a show glide.  opacity 0 is the
+     * legacy "fully opaque" sentinel, so a fade ends by restoring 0. */
+    int      ease;
+    int      fade;      /* 1 = interpolate surface opacity */
 };
 
 /* ── Client window registry ──
@@ -180,11 +174,19 @@ struct sprach_anim {
  * v2 protocol handshake lands; the rest of the WM no longer depends
  * on the width table at all.
  */
-#define SPRACH_CLIENT_MAX 16
+#define SPRACH_CLIENT_MAX 32
 
-/* Notification history depth — enough to cover a boot plus a few
- * interactions without turning the popup into a log viewer. */
-#define SPRACH_NOTIFY_MAX 8
+/* Notification history depth — scrollable via mouse wheel (Sys+N). */
+#define SPRACH_NOTIFY_MAX 16
+
+/* Unified full-screen overlay modes (mutually exclusive on lp_slot) */
+#define OVERLAY_NONE       0
+#define OVERLAY_LAUNCHPAD  1   /* Sys+R: 7x4 Launchpad + quick bar      */
+#define OVERLAY_COVERFLOW  2   /* Sys+Tab: perspective Coverflow switch */
+#define OVERLAY_MISSION    3   /* Sys+Space (1st): current desktop tile */
+#define OVERLAY_VDESKS     4   /* Sys+Space (2nd): 2x2 virtual desktops */
+#define OVERLAY_LOCK       5   /* Sys+L: lock screen + Autonomous card  */
+#define OVERLAY_BYPASS     6   /* Sys+Z: Bypass instant transfer panel  */
 
 struct sprach_client {
     int slot;           /* compositor slot, -1 = free entry */
@@ -197,6 +199,7 @@ struct sprach_client {
     int maximized;      /* stretched over the work area */
     int nx, ny, nw, nh; /* geometry to restore on un-maximise */
     const char *title;  /* dock/tooltip/Alt+Tab label */
+    int owner_pid;      /* surface arena identity, independent of package name */
     int app;            /* sp_catalog[] index, -1 = unknown app */
 };
 
@@ -254,6 +257,11 @@ struct sprach_ctx {
      * was last painted with (init -2 to force the first paint). */
     int dock_hover;
     int dock_hover_painted;
+    /* Smooth dock lift: eased 0..4 px, target follows dock_hover.  A
+     * ua_motion instance makes the hover lift continuous instead of
+     * a one-pixel jump, and the taskbar repaints only while it moves. */
+    struct ua_motion dock_lift;
+    int dock_lift_value;
 
     /* Taskbar redraw caching: only repaint when state actually changes */
     int last_tbar_active;    /* active window index (-1 = terminal focus) */
@@ -332,10 +340,48 @@ struct sprach_ctx {
     int panel_slot;      /* Copland surface slot (-1 = uninit) */
     int panel_mode;      /* APP_PANEL_ABOUT / APP_PANEL_PREFS */
 
-    /* Launchpad overlay (Dock grid icon click): 1 = open.  Drawn on
-     * its own surface (lp_slot) covering the work area. */
+    /* Launchpad / full-screen overlay surface (lp_slot). */
     int lp_open;
     int lp_slot;         /* Copland surface slot (-1 = uninit) */
+    int overlay_mode;    /* OVERLAY_* (0 = none) */
+    int lp_page;         /* Launchpad 7x4 page index */
+    int cf_sel;          /* Sys+Tab Coverflow focused index */
+    int preview_desktop_mode; /* Sys+Shift+D peek state */
+    int brightness;      /* Control Center brightness (0..100, def 67) */
+    int np_playing;      /* Now Playing play/pause state */
+    int notify_scroll;   /* Notification Center scroll offset */
+    int bat_pct;         /* Battery percent (0..100; 0 = desktop/AC) */
+    int bat_state;       /* 0=none 1=normal 2=charging 3=powersave 4=low */
+
+    /* Week 2 Lock Screen -> Frosted Card-Flip Login (5.jpg) & Quick Control */
+#define SPRACH_LOCK_MAX_USERS 8
+    int lock_stage;      /* 0 = Lock Screen, 1 = Card-Flip Login */
+    int lock_user;       /* active index into lock_usernames[] */
+    int lock_user_count; /* parsed accounts from /etc/passwd.db */
+    char lock_usernames[SPRACH_LOCK_MAX_USERS][24];
+
+    char lock_err_msg[40];
+    char lock_pw[64];
+    int lock_pw_len;
+    int focus_mb_painted;/* cached focus hash for Global App Menubar */
+    int update_progress; /* 0 = idle, 1..100 = silent background update */
+    int dnd_on;          /* Quick Control DND / silent toggle */
+
+    /* Appearance (/etc/m4kk1.conf) hot-link (15.jpg) */
+    int ap_radius;            /* corner radius 0..16 (def 8) */
+    int ap_gaps_in;           /* inner tiling gap 0..16 (def 4) */
+    int ap_gaps_out;          /* outer margin 0..24 (def 8) */
+    int ap_dyn_opacity;       /* 0 = opaque, 1 = translucent (def 1) */
+    int ap_blur_passes;       /* blur passes 0..4 (def 2) */
+    int ap_blur_size;         /* blur kernel 0..16 (def 4) */
+    uint32_t ap_active_border;   /* active border RGB */
+    uint32_t ap_inactive_border; /* inactive border RGB */
+    uint32_t ap_conf_hash;       /* FNV-1a change detector */
+    int ap_conf_loaded;          /* 1 once applied */
+
+    /* Mobile Shell Mode (form_factor=mobile in /etc/m4kk1.conf or Sys+M) */
+    int mobile_mode;             /* 0 = desktop (default), 1 = mobile shell */
+    int mb_hover_zone;           /* cached menubar hover pill zone (-1 = none) */
 
     /* Per-window virtual desktop assignment (wins[].desktop uses this
      * range too).  Desktop 0 is the initial one. */
@@ -396,6 +442,14 @@ struct sprach_ctx {
     int client_drag_slot;
     int client_drag_dx, client_drag_dy;
 
+    /* Client-surface bottom-right corner resize drag (M2). */
+    int client_resize_slot;
+    int client_resize_dw, client_resize_dh;
+
+    /* Global Light/Dark theme change tracker & active session index (M2). */
+    uint32_t last_ui_theme;
+    int active_session_idx;
+
     /* Motion interpolation (window show/hide glide).  A small pool so
      * a second minimize/restore does not cancel the first and
      * teleport it; each entry glides one surface.  `win` is a window
@@ -416,7 +470,7 @@ struct sprach_ctx {
     struct sprach_client clients[SPRACH_CLIENT_MAX];
     uint32_t clients_state;   /* hash of (slot,hidden,desktop) for repaint */
 
-    /* Alt+Tab overlay: 1 while the switcher plate is on screen.
+    /* Alt+Tab overlay: 1 while the switcher pill is on screen.
      * alt_sel is the highlighted entry of the current cycle, alt_n the
      * entry count captured when the chord fired (the list is frozen so
      * the highlight cannot jump under the user's eyes). */
@@ -425,8 +479,6 @@ struct sprach_ctx {
     int alt_n;
     int alt_slot[SPRACH_CLIENT_MAX + 1];   /* -1 = the terminal */
     uint32_t alt_tick;        /* tick of the last chord press */
-    uint32_t alt_commit_tick; /* deferred focus commit (key release) */
-    int sw_slot;              /* Alt+Tab switcher surface (-1 = uninit) */
 };
 
 /* ── Application catalog ──
@@ -467,7 +519,8 @@ extern const int sp_catalog_n;
 
 /* Core services (sprach.c) */
 int sprach_create_window(struct sprach_ctx *ctx, int idx, int x, int y,
-                         uint32_t title, uint32_t body);void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w);
+                         uint32_t title, uint32_t body);
+void sprach_paint_window(struct sprach_ctx *ctx, struct sprach_window *w);
 void sprach_commit_layout(struct sprach_ctx *ctx);
 int sprach_create_taskbar(struct sprach_ctx *ctx);
 void sprach_draw_taskbar(struct sprach_ctx *ctx);
@@ -502,11 +555,12 @@ void sprach_clients_sync(struct sprach_ctx *ctx);
 struct sprach_client *sprach_client_by_slot(struct sprach_ctx *ctx, int slot);
 void sprach_client_minimize(struct sprach_ctx *ctx, struct sprach_client *c);
 void sprach_client_restore(struct sprach_ctx *ctx, struct sprach_client *c);
-void sprach_client_close(struct sprach_ctx *ctx, struct sprach_client *c);
+/* Returns 1 when the client was asked to close immediately, 0 when a
+ * CONFIRM_CLOSE client is keeping its window and focus for a prompt. */
+int sprach_client_close(struct sprach_ctx *ctx, struct sprach_client *c);
 void sprach_alt_tab(struct sprach_ctx *ctx, int backward);
-void sprach_alt_tick(struct sprach_ctx *ctx);   /* hides an expired plate */
+void sprach_alt_tick(struct sprach_ctx *ctx);   /* hides an expired pill */
 void sprach_alt_close(struct sprach_ctx *ctx);
-int  sprach_create_switcher(struct sprach_ctx *ctx);
 void sprach_launch_app(struct sprach_ctx *ctx, int cat_idx);
 
 /* Mode interface (one mode file per binary) */

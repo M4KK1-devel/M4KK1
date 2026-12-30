@@ -9,20 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../include/memory.h"
-
-/*
- * dword 粒度搬运 + 字节尾巴，同 usr 侧 musr_copy32 路线。
- * 内联 rep movsl：dword 计数装入 ECX，方向标志由硬件 ABI 保证清除。
- */
-static inline void
-mkrn_copy32(uint32_t *pDest, const uint32_t *pSrc, size_t n)
-{
-    __asm__ __volatile__(
-        "rep movsl"
-        : "+D"(pDest), "+S"(pSrc), "+c"(n)
-        :
-        : "memory");
-}
+#include <machdep.h>
 
 void *
 mkrn_memcpy(void *pDest, const void *pSrc, size_t n)
@@ -32,7 +19,7 @@ mkrn_memcpy(void *pDest, const void *pSrc, size_t n)
     size_t nD = n >> 2;
 
     if (nD)
-        mkrn_copy32((uint32_t *)pD, (const uint32_t *)pS, nD);
+        mkrn_arch_copy32((uint32_t *)pD, (const uint32_t *)pS, nD);
 
     for (size_t i = n & ~(size_t)3; i < n; i++)
         pD[i] = pS[i];
@@ -50,7 +37,7 @@ mkrn_memmove(void *pDest, const void *pSrc, size_t n)
         size_t nD = n >> 2;
 
         if (nD)
-            mkrn_copy32((uint32_t *)pD, (const uint32_t *)pS, nD);
+            mkrn_arch_copy32((uint32_t *)pD, (const uint32_t *)pS, nD);
 
         for (size_t i = n & ~(size_t)3; i < n; i++)
             pD[i] = pS[i];
@@ -60,17 +47,6 @@ mkrn_memmove(void *pDest, const void *pSrc, size_t n)
             pD[i - 1] = pS[i - 1];
     }
     return pDest;
-}
-
-/* dword 粒度填充 + 字节尾巴，同 usr 侧 musr_fill32 路线 */
-static inline void
-mkrn_fill32(uint32_t *pDest, size_t n, uint32_t c)
-{
-    __asm__ __volatile__(
-        "rep stosl"
-        : "+D"(pDest), "+c"(n)
-        : "a"(c)
-        : "memory");
 }
 
 void *
@@ -84,7 +60,7 @@ mkrn_memset(void *pS, int c, size_t n)
         uint32_t pat = (uint32_t)v;
         pat |= pat << 8;
         pat |= pat << 16;
-        mkrn_fill32((uint32_t *)p, nD, pat);
+        mkrn_arch_fill32((uint32_t *)p, nD, pat);
     }
 
     for (size_t i = n & ~(size_t)3; i < n; i++)

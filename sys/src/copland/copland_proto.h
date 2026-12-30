@@ -23,7 +23,12 @@
 
 /* ── Fixed shared addresses (see spec-wire-format §4.2) ── */
 
-#define COPLAND_CONN_BASE      0x00720000u
+#define COPLAND_CONN_BASE      0x04020000u
+/* Client connections live in the shared window (one fixed 16 KiB area
+ * per table slot; mirrors M4K_LAYOUT_CONN_AREA in m4k_layout.h) so the
+ * daemon can read a client's rings across address spaces. */
+#define COPLAND_CONN_AREA      0x04080000u
+#define COPLAND_CONN_STRIDE    0x00004000u
 #define COPLAND_CONN_MAGIC     0x43434F4Eu   /* 'CCON' */
 #define COPLAND_CTBL_MAGIC     0x4354424Cu   /* 'CTBL' */
 #define COPLAND_PROTO_VERSION  1u
@@ -49,7 +54,8 @@ enum cp_interface {
 	CP_IF_SEAT,
 	CP_IF_POINTER,
 	CP_IF_KEYBOARD,
-	CP_IF_OUTPUT
+	CP_IF_OUTPUT,
+	CP_IF_TOUCH
 };
 
 /* ── Object ID rules (spec-wire-format §2.x) ── */
@@ -123,7 +129,8 @@ enum cp_region_req {
 enum cp_seat_req {
 	CP_SEAT_GET_POINTER = 0,
 	CP_SEAT_GET_KEYBOARD = 1,
-	CP_SEAT_RELEASE = 2
+	CP_SEAT_RELEASE = 2,
+	CP_SEAT_GET_TOUCH = 3
 };
 enum cp_seat_evt {
 	CP_SEAT_CAPABILITIES = 0
@@ -156,6 +163,16 @@ enum cp_output_evt {
 	CP_OUTPUT_MODE = 1,
 	CP_OUTPUT_SCALE = 2,
 	CP_OUTPUT_DONE = 3
+};
+enum cp_touch_req {
+	CP_TOUCH_RELEASE = 0
+};
+enum cp_touch_evt {
+	CP_TOUCH_DOWN = 0,
+	CP_TOUCH_UP = 1,
+	CP_TOUCH_MOTION = 2,
+	CP_TOUCH_FRAME = 3,
+	CP_TOUCH_CANCEL = 4
 };
 
 /* ── Global error codes (spec-protocol §2) ── */
@@ -288,13 +305,13 @@ void cp_conn_table_init(void);
  * call.  Assigns client_id, stamps server_pid. */
 int  cp_conn_table_poll(struct cp_conn *out[], int max);
 
-/* Client: publish the caller-owned (static, zeroed) conn and
- * register it in a free table slot.  conn rings must be initialized
- * by the caller first (cp_client_conn_init).  Returns 0 or -1 when
- * the table is full/invalid. */
-int  cp_client_connect(struct cp_conn *conn, uint32_t client_pid);
+/* Client: claim a free table slot and publish the connection that
+ * belongs to it in the shared window (COPLAND_CONN_AREA + slot *
+ * COPLAND_CONN_STRIDE), rings empty and valid.  Returns the
+ * connection, or NULL when the table is full/invalid. */
+struct cp_conn *cp_client_connect(uint32_t client_pid);
 
-/* Client helper: initialize a static conn to valid empty state. */
+/* Client helper: initialize a conn area to valid empty state. */
 void cp_client_conn_init(struct cp_conn *conn);
 
 #endif /* _M4KK1_COPLAND_PROTO_H_ */

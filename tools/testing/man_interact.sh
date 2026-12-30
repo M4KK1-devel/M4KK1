@@ -13,7 +13,7 @@ rm -f "$LOG"
 
 # feed commands after boot delay via a coprocess-style pipe:
 { sleep 25; printf 'man ls\n'; sleep 4; printf 'man man\n'; sleep 4; printf 'man -l\n'; sleep 4; } | \
-timeout 55 qemu-system-i386 -cdrom "$ISO" -m 512 -vga std \
+timeout 55 qemu-system-i386 -cdrom "$ISO" -m 2048 -vga std \
     -nographic -serial mon:stdio -no-reboot -display none > "$LOG" 2>&1
 
 echo "=== man ls output ==="

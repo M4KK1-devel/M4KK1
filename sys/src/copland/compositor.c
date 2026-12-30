@@ -37,7 +37,7 @@ cp_evt_send(struct cp_client *cl, struct cp_msgbuf *m)
 
 	if (cp_msg_finish(m) < 0)
 		return;
-	cp_ring_init(&r, &cl->conn->req_head, &cl->conn->evt_tail,
+	cp_ring_init(&r, &cl->conn->evt_head, &cl->conn->evt_tail,
 		     cl->conn->evt_data, cl->conn->evt_size);
 	cp_ring_write(&r, cp_scratch, m->len);
 }
@@ -115,7 +115,10 @@ cp_find_region(struct cp_compositor *c, uint32_t obj_id)
 
 	for (i = 0; i < CP_MAX_REGIONS; i++)
 		if (c->regions[i].obj_id == obj_id
-		    && c->regions[i].obj_id != 0)
+		    && c->regions[i].obj_id != 0
+		    && (c->lookup_client_id == 0
+			|| c->regions[i].client_id
+			   == c->lookup_client_id))
 			return &c->regions[i];
 	return 0;
 }
@@ -576,6 +579,7 @@ cp_handle_pool(struct cp_compositor *c, struct cp_client *cl,
 	case CP_POOL_DESTROY:
 		for (i = 0; i < CP_MAX_BUFFERS; i++) {
 			if (c->buffers[i].obj_id != 0
+			    && c->buffers[i].client_id == cl->client_id
 			    && c->buffers[i].pool_obj == obj) {
 				cp_objmap_remove(&cl->map,
 						 c->buffers[i].obj_id);
@@ -612,6 +616,7 @@ cp_handle_buffer(struct cp_compositor *c, struct cp_client *cl,
 	case CP_BUFFER_DESTROY:
 		for (i = 0; i < CP_MAX_SURFACES; i++) {
 			if (c->surfaces[i].obj_id != 0
+			    && c->surfaces[i].client_id == cl->client_id
 			    && (c->surfaces[i].buffer_obj == obj
 				|| c->surfaces[i].pending_buffer == obj)) {
 				c->surfaces[i].buffer_obj = 0;
@@ -652,6 +657,14 @@ cp_handle_surface(struct cp_compositor *c, struct cp_client *cl,
 		cp_zlist_remove(c, (int)(s - c->surfaces));
 		cp_frame_accum(c, s->x, s->y, s->w, s->h);
 		cp_objmap_remove(&cl->map, obj);
+		s->mapped = 0;
+		s->visible = 0;
+		s->buffer_obj = 0;
+		s->pending_buffer = 0;
+		s->dmg_w = 0;
+		s->dmg_h = 0;
+		s->pdmg_w = 0;
+		s->pdmg_h = 0;
 		s->obj_id = 0;
 		break;
 	case CP_SURFACE_ATTACH: {
@@ -1016,9 +1029,12 @@ cp_compositor_dispatch(struct cp_compositor *c, struct cp_client *cl)
 /* ══════════ Frame: atomic apply + composite + callbacks ══════════ */
 
 void
-cp_compositor_paint(struct cp_compositor *c)
+cp_compositor_paint_rect(struct cp_compositor *c,
+			 int rx, int ry, int rw, int rh)
 {
 	int i, zi;
+	int rx2 = rx + rw;
+	int ry2 = ry + rh;
 
 	/* bottom .. top */
 	for (zi = 0; zi < (int)c->zcount; zi++) {
@@ -1030,6 +1046,11 @@ cp_compositor_paint(struct cp_compositor *c)
 		s = &c->surfaces[i];
 		if (s->obj_id == 0 || !s->mapped || !s->visible)
 			continue;
+		if (rw > 0 && rh > 0) {
+			if (s->x + s->w <= rx || s->x >= rx2
+			    || s->y + s->h <= ry || s->y >= ry2)
+				continue;
+		}
 		/* Scope buffer/pool lookup to the surface's owner
 		 * (BUGFIX client-scoped lookup): client-chosen ids
 		 * collide across clients, and the paint path runs
@@ -1054,12 +1075,37 @@ cp_compositor_paint(struct cp_compositor *c)
 					(uint32_t)(p->addr + b->offset));
 		}
 #endif
-		if (cp_backend && cp_backend->blit)
-			cp_backend->blit(s->x, s->y, s->w, s->h,
-			    (const uint8_t *)(uintptr_t)(p->addr
-			    + b->offset),
-			    b->stride);
+		if (cp_backend && cp_backend->blit) {
+			if (rw > 0 && rh > 0) {
+				int ix0 = s->x > rx ? s->x : rx;
+				int iy0 = s->y > ry ? s->y : ry;
+				int ix1 = (s->x + s->w) < rx2 ? (s->x + s->w) : rx2;
+				int iy1 = (s->y + s->h) < ry2 ? (s->y + s->h) : ry2;
+				int iw = ix1 - ix0;
+				int ih = iy1 - iy0;
+				if (iw > 0 && ih > 0) {
+					int dx = ix0 - s->x;
+					int dy = iy0 - s->y;
+					const uint8_t *src =
+						(const uint8_t *)(uintptr_t)(p->addr + b->offset)
+						+ (uint32_t)dy * b->stride
+						+ (uint32_t)dx * 4u;
+					cp_backend->blit(ix0, iy0, iw, ih, src, b->stride);
+				}
+			} else {
+				cp_backend->blit(s->x, s->y, s->w, s->h,
+				    (const uint8_t *)(uintptr_t)(p->addr
+				    + b->offset),
+				    b->stride);
+			}
+		}
 	}
+}
+
+void
+cp_compositor_paint(struct cp_compositor *c)
+{
+	cp_compositor_paint_rect(c, 0, 0, 0, 0);
 }
 
 void
@@ -1078,7 +1124,7 @@ cp_compositor_frame(struct cp_compositor *c)
 
 		if (cp_backend && cp_backend->wallpaper)
 			cp_backend->wallpaper(dx, dy, dw, dh);
-		cp_compositor_paint(c);
+		cp_compositor_paint_rect(c, dx, dy, dw, dh);
 		c->frame_dirty = 0;
 	}
 

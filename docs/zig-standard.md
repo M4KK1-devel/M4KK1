@@ -1,8 +1,12 @@
-# M4KK1 Zig 规范 v1.0
+# Zig 绘制模块的 C 接口
 
-适用范围：M4KK1 仓库内所有 Zig 源码（`.zig`）。目标平台：i386
-freestanding（无 MMU、无 libc、无 lib Zig），由 GNU ld 链接进现有
-ELF 构建链。版本基线：Zig 0.13.0。
+[i386 构建](../tools/build/build_krn.sh)通过 ZIG_BIN 选择编译器。排查绘制问题时先保存构建日志并核对实际选择的对象。可选 Zig 热路径和独立 Sprach 的 GCC 路径应分别验证。
+
+    make iso
+    make -C usr/src/sprach
+    python3 tools/build/zig_equivalence_test.py
+
+变更前先确认外部符号、参数宽度、裁剪坐标和像素格式。下列约束用于审查跨语言改动。
 
 ## 1. 定位与边界
 

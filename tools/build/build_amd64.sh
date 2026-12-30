@@ -59,6 +59,50 @@ CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter \
 -mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only"
 ASFLAGS="-f elf64"
 
+echo "=== [amd64] building Ring 3 ELF64 PIE test userland ==="
+U64_CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -nostdlib -nostdinc \
+-fPIE -fno-stack-protector -fno-builtin -mno-red-zone -m64 \
+-mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only"
+gcc $U64_CFLAGS -c "$ARCH_DIR/user64_test.c" -o "$OBJ/user64_test.o"
+ld -m elf_x86_64 -pie -nostdlib -z max-page-size=0x1000 -e _start \
+   -o "$OBJ/user64_test.elf" "$OBJ/user64_test.o"
+xxd -i "$OBJ/user64_test.elf" | \
+    sed 's/build_objs_amd64_user64_test_elf/user64_test_elf/g' > "$OBJ/user64_elf.c"
+gcc $CFLAGS -c "$OBJ/user64_elf.c" -o "$OBJ/user64_elf.o"
+
+echo "=== [amd64] building independent ELF64 userland + initrd64.tar ==="
+INITRD_DIR="$OBJ/initrd64"
+rm -rf "$INITRD_DIR"
+mkdir -p "$INITRD_DIR/bin" "$INITRD_DIR/lib" "$INITRD_DIR/etc"
+
+gcc $U64_CFLAGS -c "usr/src/user64/hello64.c" -o "$OBJ/hello64.o"
+ld -m elf_x86_64 -pie -nostdlib -z max-page-size=0x1000 -e _start \
+   -o "$INITRD_DIR/bin/hello64" "$OBJ/hello64.o"
+
+gcc $U64_CFLAGS -c "usr/src/user64/sh64.c" -o "$OBJ/sh64.o"
+ld -m elf_x86_64 -pie -nostdlib -z max-page-size=0x1000 -e _start \
+   -o "$INITRD_DIR/bin/sh64" "$OBJ/sh64.o"
+
+U64_PIC_CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -nostdlib -nostdinc \
+-fPIC -fno-stack-protector -fno-builtin -mno-red-zone -m64 \
+-mno-sse -mno-sse2 -mno-mmx -mgeneral-regs-only"
+gcc $U64_PIC_CFLAGS -c "usr/src/user64/libmath64.c" -o "$OBJ/libmath64.o"
+ld -m elf_x86_64 -shared --hash-style=sysv -nostdlib -z max-page-size=0x1000 \
+   -o "$INITRD_DIR/lib/libmath64.lf" "$OBJ/libmath64.o"
+
+printf 'M4KK1 4P1 64-bit Userspace Ready\n' > "$INITRD_DIR/etc/motd"
+cat > "$INITRD_DIR/etc/rc64.4sh" <<'EOF'
+echo [SH64] rc64.4sh starting
+uname
+ls
+cat /etc/motd
+run /bin/hello64
+cat /tmp/hello64.txt
+dltest /lib/libmath64.lf
+EOF
+
+tar --format=ustar -cf "$OBJ/iso/boot/initrd64.tar" -C "$INITRD_DIR" bin lib etc
+
 echo "=== [amd64] assembling boot/isr ==="
 nasm $ASFLAGS "$ARCH_DIR/boot.asm" -o "$OBJ/boot.o"
 nasm $ASFLAGS "$ARCH_DIR/isr.asm"  -o "$OBJ/isr.o"
@@ -70,7 +114,7 @@ echo "=== [amd64] linking ==="
 ld -m elf_x86_64 -nostdlib -z max-page-size=0x1000 \
    -T "$ARCH_DIR/linker64.ld" \
    -o "$OUTPUT_DIR/$BASE.krn" \
-   "$OBJ/boot.o" "$OBJ/isr.o" "$OBJ/kmain64.o"
+   "$OBJ/boot.o" "$OBJ/isr.o" "$OBJ/kmain64.o" "$OBJ/user64_elf.o"
 
 echo "=== [amd64] building ISO ==="
 cp "$OUTPUT_DIR/$BASE.krn" "$OBJ/iso/boot/m4kk1.krn"
@@ -83,6 +127,7 @@ terminal_output serial
 
 menuentry "M4KK1 amd64 (long mode)" {
     multiboot /boot/m4kk1.krn
+    module /boot/initrd64.tar
     boot
 }
 EOF

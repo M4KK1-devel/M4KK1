@@ -18,7 +18,7 @@ time.sleep(1)
 
 qemu = [
     "qemu-system-i386",
-    "-cdrom", ISO, "-m", "512", "-vga", "std",
+    "-cdrom", ISO, "-m", "2048", "-vga", "std",
     "-display", "none",
     "-serial", "file:" + SER,
     "-monitor", "unix:%s,server=on,nowait" % MON,

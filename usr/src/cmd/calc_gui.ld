@@ -1,13 +1,14 @@
 /* M4KK1 4P1 - calc_gui.ld
- * Calculator moved to the new GUI-app window at 0x3700000
- * (0x3000000..0x4000000, buddy zone starts above) — its old
- * 0xE80000 slot overlapped the pcc mutex zone. */
+Calculator loads at 0x1700000 in the rolling window (8..32 MiB): address spaces
+ * are private page tables (passby), so neither its old 0xE80000 slot
+ * (pcc mutex zone) nor the GUI-app passthrough window is needed.
+ */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x3700000;
+    . = 0x1700000;
 
     .text : {
         *(.text*)

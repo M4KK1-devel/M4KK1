@@ -153,11 +153,17 @@ int mkrn_net_send_ethernet(u8 *dst_mac, u16 type, u8 *data, u16 len);
  */
 void mkrn_net_poll(void);
 
-/* TCP functions (minimal client, net/tcp.c) */
+/* TCP functions (client + server, net/tcp.c) */
 void mkrn_tcp_init(void);
 
-/* UDP functions */
-int mkrn_udp_send(u32 src_ip, u16 src_port, u32 dst_ip, u16 dst_port, u8 *data, u16 len);
+/* UDP functions (net/udp.c) */
+void mkrn_udp_init(void);
+int  mkrn_udp_open(void);
+int  mkrn_udp_bind(int id, u16 port);
+int  mkrn_udp_close(int id);
+int  mkrn_udp_sendto(int id, u32 dst_ip, u16 dst_port, const u8 *data, u16 len);
+int  mkrn_udp_recvfrom(int id, u8 *buf, u16 maxlen, u32 *src_ip, u16 *src_port);
+int  mkrn_udp_send(u32 src_ip, u16 src_port, u32 dst_ip, u16 dst_port, u8 *data, u16 len);
 void mkrn_udp_handle_packet(u8 *packet, u16 len, u32 src_ip, u32 dst_ip);
 
 /* ICMP functions */
@@ -183,12 +189,15 @@ u32 mkrn_net_get_gateway(void);
 u32 mkrn_net_get_netmask(void);
 void mkrn_net_set_ip(u32 ip, u32 netmask, u32 gateway);
 
-/* Minimal TCP client API (net/tcp.c) */
+/* TCP client + server API (net/tcp.c) */
 int mkrn_tcp_connect(u32 remote_ip, u16 remote_port);
+int mkrn_tcp_listen(u16 local_port);
+int mkrn_tcp_accept(int listen_id, u32 *peer_ip, u16 *peer_port);
 int mkrn_tcp_send(int conn_id, const u8 *data, int len);
 int mkrn_tcp_recv(int conn_id, u8 *buf, int maxlen);
 int mkrn_tcp_state(int conn_id);
 int mkrn_tcp_close(int conn_id);
+int mkrn_tcp_get_peer(int conn_id, u32 *peer_ip, u16 *peer_port);
 
 /* ICMP echo (net/net.c) */
 int mkrn_icmp_send_echo_request(u32 dst_ip, u16 id, u16 seq);

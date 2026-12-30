@@ -1,11 +1,10 @@
-.\" M4KK1 4P1 - m4k_play_pcm.2
-.TH M4K_PLAY_PCM 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_PLAY_PCM 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_play_pcm \- 播放原始 PCM 音频（SB16）
 .SH 概要
-.B #include "m4sh.h"
-.PP
-.B int m4k_play_pcm(const void *buf, uint32_t len);
+.nf
+int m4k_play_pcm(const void *buf, uint32_t len);
+.fi
 .SH 描述
 经 SB16 DSP（8-bit 无符号、单声道、22050Hz）以单周期 DMA 播放
 .I buf
@@ -26,3 +25,5 @@ fire-and-forget 方式返回（DMA 仍会播完）。
 0x4D00005E
 .SH 参见
 .BR m4k_beep (2)
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_PLAY_PCM (0x4D00005E)

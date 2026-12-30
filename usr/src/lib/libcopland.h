@@ -21,13 +21,13 @@
 
 /* ── Fixed shared-memory region ── */
 
-#define COPLAND_SHM_BASE      0x00700000u
+#define COPLAND_SHM_BASE      0x04000000u
 #define COPLAND_SHM_MAGIC     0x434F504Cu   /* 'COPL' */
 #define COPLAND_VERSION       1
 
 /* ── Limits ── */
 
-#define COPLAND_MAX_SURFACES  16
+#define COPLAND_MAX_SURFACES  32
 #define COPLAND_CMD_RING_SIZE 32
 
 /* ── Terminal input mailbox ──
@@ -41,7 +41,7 @@
  * scheduling, so no locks are required.  Address sits just above the
  * Copland shared region, in free user RAM. */
 
-#define TERM_MAILBOX_BASE   0x00710000u
+#define TERM_MAILBOX_BASE   0x04010000u
 #define TERM_MAILBOX_MAGIC  0x5445524Du   /* 'TERM' */
 #define TERM_MAILBOX_SIZE   256
 
@@ -78,6 +78,20 @@ struct term_mailbox {
  * retire real clients.  It travels with the surface struct, so unlike
  * a cached slot number it survives raise-to-front relocations. */
 #define COPLAND_SURF_CHROME   0x00000004u
+
+/* CONFIRM_CLOSE is set by a CLIENT on its own surface when it wants to
+ * mediate the close request (e.g. an editor with unsaved buffers).  The
+ * WM still sets CLOSED, but keeps VISIBLE and leaves focus with the app
+ * until the app clears CLOSED after showing its own confirmation.  A
+ * plain client never sets this flag, so its close path is unchanged. */
+#define COPLAND_SURF_CONFIRM_CLOSE 0x00000008u
+
+/* RESIZABLE is set by a client that allocated headroom (buffer_stride >= max_w)
+ * and honours WM resize updates.  RESIZED is raised by the WM whenever it
+ * changes s->w / s->h during a corner drag; the client repaints at the new
+ * dimensions and clears RESIZED. */
+#define COPLAND_SURF_RESIZABLE 0x00000010u
+#define COPLAND_SURF_RESIZED   0x00000020u
 
 /* ── Window surface ── */
 
@@ -120,6 +134,20 @@ struct copland_surface {
     uint32_t opacity;
     uint32_t radius;
     uint32_t shadow;
+    /* Frosted glass: backdrop blur radius (0 = none, 1..8).  The
+     * compositor defocuses the REAL backdrop inside the surface rect
+     * just before blending it, so translucent chrome no longer leaks
+     * readable glyphs from the windows underneath.  Tail-appended to
+     * keep every earlier field offset stable (no-MMU ELF pairs). */
+    uint32_t blur;
+    /* Dynamic resize bounds (M2, tail-appended for ABI stability).
+     * 0 means "use default floor (160x100)" or "not resizable". */
+    int32_t  min_w, min_h;
+    int32_t  max_w, max_h;
+    /* Developer "View Source" metadata (#6, tail-appended for ABI stability):
+     * Ctrl+Shift+Right-Click on any window jumps Altr directly to src_file:src_line. */
+    char     src_file[48];
+    uint32_t src_line;
 };
 
 /* ── IPC commands ── */
@@ -170,7 +198,14 @@ struct copland_shm {
      * together, but keeping the field order append-only preserves
      * compatibility with older ELF pairs). */
     uint32_t wallpaper_theme;      /* 0 = classic blue gradient */
+    /* UI appearance theme (M2, tail-appended): 0 = Light, 1 = Dark. */
+    uint32_t ui_theme;
+    uint32_t ui_generation;
+    uint32_t ui_scale_pct; /* zero also means 100% for legacy producers */
 };
+
+#define COPLAND_THEME_LIGHT  0u
+#define COPLAND_THEME_DARK   1u
 
 /* ── Accessors ── */
 
@@ -187,6 +222,28 @@ static inline uint32_t shm_wallpaper_theme(void)
     if (shm->magic != COPLAND_SHM_MAGIC)
         return 0;
     return shm->wallpaper_theme;
+}
+
+static inline uint32_t shm_ui_theme(void)
+{
+    struct copland_shm *shm = copland_shm_get();
+    if (shm->magic != COPLAND_SHM_MAGIC)
+        return COPLAND_THEME_LIGHT;
+    return shm->ui_theme ? COPLAND_THEME_DARK : COPLAND_THEME_LIGHT;
+}
+
+static inline void shm_set_ui_theme(uint32_t theme)
+{
+    struct copland_shm *shm = copland_shm_get();
+    if (shm->magic != COPLAND_SHM_MAGIC)
+        return;
+    uint32_t next = theme ? COPLAND_THEME_DARK : COPLAND_THEME_LIGHT;
+    if (!shm->ui_scale_pct) shm->ui_scale_pct = 100;
+    if (shm->ui_theme != next || !shm->ui_generation) {
+        shm->ui_theme = next;
+        shm->ui_generation++;
+    }
+    shm->dirty = 1;
 }
 
 /* Find a free surface slot; returns index or -1.  The caller fills

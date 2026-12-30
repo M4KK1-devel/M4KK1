@@ -53,12 +53,61 @@ typedef struct {
 #define M4K_ELFCLASS64      2
 #define M4K_ELFDATA2LSB     1
 #define M4K_ET_EXEC         2
+#define M4K_ET_DYN          3
 #define M4K_EM_386          3
+#define M4K_EM_X86_64       62
 #define M4K_EV_CURRENT      1
 
 #define M4K_PT_NULL         0
 #define M4K_PT_LOAD         1
+#define M4K_PT_DYNAMIC      2
+#define M4K_PT_INTERP       3
 
 #define M4K_PF_X            1
 #define M4K_PF_W            2
 #define M4K_PF_R            4
+
+/* Dynamic section tags (ELF32) */
+#define M4K_DT_NULL         0
+#define M4K_DT_NEEDED       1
+#define M4K_DT_PLTRELSZ     2
+#define M4K_DT_PLTGOT       3
+#define M4K_DT_STRTAB       5
+#define M4K_DT_SYMTAB       6
+#define M4K_DT_STRSZ        10
+#define M4K_DT_SYMENT       11
+#define M4K_DT_REL          17
+#define M4K_DT_RELSZ        18
+#define M4K_DT_RELENT       19
+#define M4K_DT_PLTREL       20
+#define M4K_DT_JMPREL       23
+
+/* i386 dynamic relocation types */
+#define M4K_R_386_NONE      0
+#define M4K_R_386_32        1
+#define M4K_R_386_PC32      2
+#define M4K_R_386_GLOB_DAT  6
+#define M4K_R_386_JMP_SLOT  7
+#define M4K_R_386_RELATIVE  8
+
+#define M4K_ELF32_R_SYM(i)  ((i) >> 8)
+#define M4K_ELF32_R_TYPE(i) ((uint8_t)(i))
+
+typedef struct {
+    int32_t  d_tag;
+    uint32_t d_val;
+} __attribute__((packed)) mkrn_elf32_dyn_t;
+
+typedef struct {
+    uint32_t r_offset;
+    uint32_t r_info;
+} __attribute__((packed)) mkrn_elf32_rel_t;
+
+typedef struct {
+    uint32_t st_name;
+    uint32_t st_value;
+    uint32_t st_size;
+    uint8_t  st_info;
+    uint8_t  st_other;
+    uint16_t st_shndx;
+} __attribute__((packed)) mkrn_elf32_sym_t;

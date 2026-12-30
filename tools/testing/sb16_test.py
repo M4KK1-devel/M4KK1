@@ -52,7 +52,7 @@ def main():
             "qemu-system-i386",
             "-boot", "d",
             "-cdrom", ISO,
-            "-m", "512",
+            "-m", "2048",
             "-display", "none",
             "-serial", "stdio",
             "-device", "sb16",

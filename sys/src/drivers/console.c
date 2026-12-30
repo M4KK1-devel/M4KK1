@@ -252,6 +252,26 @@ serial_putchar(char c)
         : "eax", "edx", "memory");
 }
 
+#define COM1_DATA_PORT 0x3F8u
+#define COM1_LSR_PORT  0x3FDu
+#define COM1_LSR_DR    0x01u
+
+int
+mkrn_console_serial_read_nonblock(void)
+{
+    if (vga_read_register(COM1_LSR_PORT) & COM1_LSR_DR)
+        return (int)vga_read_register(COM1_DATA_PORT);
+    return -1;
+}
+
+uint8_t
+mkrn_console_serial_read_blocking(void)
+{
+    while (!(vga_read_register(COM1_LSR_PORT) & COM1_LSR_DR))
+        ;
+    return vga_read_register(COM1_DATA_PORT);
+}
+
 void
 mkrn_console_init(void)
 {

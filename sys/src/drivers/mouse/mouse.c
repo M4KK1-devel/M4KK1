@@ -12,11 +12,13 @@
 #include "../../include/kernel.h"
 #include "../../include/idt.h"
 #include "../../include/video.h"
+#include "../../include/input.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include "../../include/string.h"
 
 extern void pic_unmask_irq(uint32_t irq_num);
+extern uint32_t mkrn_keyboard_get_modifiers(void);
 
 /* ── Mouse event ring buffer ── */
 #define MOUSE_EVENT_BUF_SIZE 128
@@ -42,7 +44,7 @@ static volatile uint32_t mouse_event_tail = 0;
 #define MOUSE_STATUS_OBF        0x01
 #define MOUSE_STATUS_IBF        0x02
 
-#define MOUSE_PACKET_SIZE       3
+#define MOUSE_PACKET_SIZE_MAX   4
 
 #define MOUSE_LEFT_BUTTON       0x01
 #define MOUSE_RIGHT_BUTTON      0x02
@@ -55,11 +57,13 @@ static volatile uint32_t mouse_event_tail = 0;
 typedef struct {
     bool     initialized;
     bool     has_wheel;
+    uint8_t  device_id;
+    uint8_t  packet_size;
     int32_t  x_movement;
     int32_t  y_movement;
     int8_t   z_movement;
     uint8_t  buttons;
-    uint8_t  packet[MOUSE_PACKET_SIZE];
+    uint8_t  packet[MOUSE_PACKET_SIZE_MAX];
     uint8_t  packet_index;
     int32_t  x_position;
     int32_t  y_position;
@@ -99,29 +103,12 @@ mouse_wait_ready(void)
 }
 
 static bool
-mouse_send_command(uint8_t u8Command)
-{
-    if (!mouse_wait_ready())
-        return false;
-    outb(MOUSE_COMMAND_PORT, u8Command);
-    return true;
-}
-
-static bool
 mouse_send_data(uint8_t u8Data)
 {
     if (!mouse_wait_ready())
         return false;
     outb(MOUSE_DATA_PORT, u8Data);
     return true;
-}
-
-static uint8_t
-mouse_read_data(void)
-{
-    while (!(inb(MOUSE_STATUS_PORT)
-             & MOUSE_STATUS_OBF)) { }
-    return inb(MOUSE_DATA_PORT);
 }
 
 static uint8_t
@@ -177,14 +164,24 @@ mouse_process_packet(uint8_t *pPacket)
     mouse_state.x_movement = xm;
     mouse_state.y_movement = ym;
 
-    if (mouse_state.has_wheel
-        && mouse_state.packet_index > 3)
-    {
-        mouse_state.z_movement =
-            (int8_t)pPacket[3];
-        if (pPacket[0] & MOUSE_X_OVERFLOW)
-            mouse_state.z_movement -= 256;
+    int32_t dz_ev = 0;
+    if (mouse_state.has_wheel) {
+        if (mouse_state.device_id == 0x04) {
+            /* IntelliMouse Explorer (ID 0x04): signed 4-bit delta in bits 0..3 */
+            int8_t raw = (int8_t)(pPacket[3] & 0x0Fu);
+            if (raw & 0x08)
+                raw = (int8_t)(raw | 0xF0);
+            dz_ev = (int32_t)raw;
+        } else {
+            /* IntelliMouse (ID 0x03): signed 8-bit delta (+1 down, -1 up) */
+            dz_ev = (int32_t)(int8_t)pPacket[3];
+        }
+        if (dz_ev > 127)
+            dz_ev = 127;
+        if (dz_ev < -127)
+            dz_ev = -127;
     }
+    mouse_state.z_movement = (int8_t)dz_ev;
 
     mouse_state.x_position +=
         mouse_state.x_movement;
@@ -200,16 +197,58 @@ mouse_process_packet(uint8_t *pPacket)
     if (mouse_state.y_position > 599)
         mouse_state.y_position = 599;
 
-    uint32_t next_tail = (mouse_event_tail + 1) % MOUSE_EVENT_BUF_SIZE;
-    if (next_tail != mouse_event_head) {
-        mouse_event_buf[mouse_event_tail].dx = mouse_state.x_movement;
-        mouse_event_buf[mouse_event_tail].dy = mouse_state.y_movement;
-        mouse_event_buf[mouse_event_tail].buttons = mouse_state.buttons;
-        mouse_event_buf[mouse_event_tail].dz =
-            (uint8_t)(int8_t)mouse_state.z_movement;
-        mouse_state.z_movement = 0;   /* each notch fires once */
-        mouse_event_tail = next_tail;
+    /* Coalesce consecutive pure motion events (no button change, no wheel)
+     * so rapid mouse movement never backs up the ring buffer and lags the WM. */
+    bool coalesced = false;
+    if (dz_ev == 0 && mouse_event_head != mouse_event_tail) {
+        uint32_t last = (mouse_event_tail + MOUSE_EVENT_BUF_SIZE - 1)
+                        % MOUSE_EVENT_BUF_SIZE;
+        struct m4k_mouse_event *prev = &mouse_event_buf[last];
+        if (prev->buttons == mouse_state.buttons && prev->dz == 0) {
+            int32_t nx = (int32_t)prev->dx + mouse_state.x_movement;
+            int32_t ny = (int32_t)prev->dy + mouse_state.y_movement;
+            if (nx >= -32768 && nx <= 32767 &&
+                ny >= -32768 && ny <= 32767) {
+                prev->dx = (int16_t)nx;
+                prev->dy = (int16_t)ny;
+                coalesced = true;
+            }
+        }
     }
+    if (!coalesced) {
+        uint32_t next_tail = (mouse_event_tail + 1) % MOUSE_EVENT_BUF_SIZE;
+        if (next_tail != mouse_event_head) {
+            mouse_event_buf[mouse_event_tail].dx =
+                (int16_t)mouse_state.x_movement;
+            mouse_event_buf[mouse_event_tail].dy =
+                (int16_t)mouse_state.y_movement;
+            mouse_event_buf[mouse_event_tail].buttons = mouse_state.buttons;
+            mouse_event_buf[mouse_event_tail].dz = (uint8_t)(int8_t)dz_ev;
+            mouse_event_tail = next_tail;
+        }
+    }
+    mouse_state.z_movement = 0;   /* each notch fires once */
+    mkrn_input_push_mouse(mouse_state.x_movement, mouse_state.y_movement,
+                          dz_ev, mouse_state.buttons);
+}
+
+static bool
+mouse_write_cmd(uint8_t cmd)
+{
+    if (!mouse_wait_ready())
+        return false;
+    outb(MOUSE_COMMAND_PORT, 0xD4);
+    if (!mouse_wait_ready())
+        return false;
+    outb(MOUSE_DATA_PORT, cmd);
+    return mouse_wait_response() == MOUSE_ACK;
+}
+
+static void
+mouse_send_rate_raw(uint8_t rate)
+{
+    mouse_write_cmd(0xF3);
+    mouse_write_cmd(rate);
 }
 
 void
@@ -220,11 +259,16 @@ mkrn_mouse_handler(void)
         return;
 
     uint8_t u8Data = inb(MOUSE_DATA_PORT);
+    /* Bit 3 of byte 0 is always 1 in valid PS/2 packets; drop out-of-sync
+     * bytes (e.g. stray ACKs) so the stream never permanently desyncs. */
+    if (mouse_state.packet_index == 0 && !(u8Data & 0x08))
+        return;
+
     mouse_state.packet[mouse_state.packet_index++] =
         u8Data;
 
     if (mouse_state.packet_index
-        >= MOUSE_PACKET_SIZE)
+        >= mouse_state.packet_size)
     {
         mouse_process_packet(mouse_state.packet);
         mouse_state.packet_index = 0;
@@ -238,6 +282,8 @@ mkrn_mouse_init(void)
     mkrn_memset(&mouse_state, 0, sizeof(mouse_state));
     mouse_state.x_position = 400;
     mouse_state.y_position = 300;
+    mouse_state.packet_size = 3;
+    mouse_state.sample_rate = 100;
 
     mouse_wait_ready();
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0xA8), "d"((uint16_t)0x64));
@@ -246,17 +292,37 @@ mkrn_mouse_init(void)
         inb(MOUSE_DATA_PORT);
 
     /* PS/2 init must write cmd byte in two steps due to QEMU 11 quirk.
-       Step 1: disable mouse, configure device, then enable. */
+       Step 1: keep IRQ12 masked while probing wheel ID & enabling stream. */
     mouse_wait_ready();
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0x60), "d"((uint16_t)0x64));
     mouse_wait_ready();
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0x45), "d"((uint16_t)0x60));
 
-    mouse_wait_ready();
-    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0xD4), "d"((uint16_t)0x64));
-    mouse_wait_ready();
-    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0xF4), "d"((uint16_t)0x60));
-    mouse_wait_response();
+    /* IntelliMouse wheel activation sequence: set sample rate 200, 100, 80,
+     * then Get Device ID (0xF2).  ID 0x03 (or 0x04 Explorer) enables 4-byte
+     * packets with signed wheel delta in byte 3. */
+    mouse_send_rate_raw(200);
+    mouse_send_rate_raw(100);
+    mouse_send_rate_raw(80);
+    uint8_t dev_id = 0;
+    if (mouse_write_cmd(0xF2))
+        dev_id = mouse_wait_response();
+    mouse_state.device_id = dev_id;
+    if (dev_id == 0x03 || dev_id == 0x04) {
+        mouse_state.has_wheel = true;
+        mouse_state.packet_size = 4;
+    } else {
+        mouse_state.has_wheel = false;
+        mouse_state.packet_size = 3;
+    }
+
+    /* Set comfortable reporting rate & enable packet streaming (0xF4). */
+    mouse_send_rate_raw(100);
+    mouse_write_cmd(0xF4);
+
+    /* Flush any stray response bytes before unmasking IRQ12. */
+    for (int _i = 0; _i < 32 && (inb(MOUSE_STATUS_PORT) & MOUSE_STATUS_OBF); _i++)
+        inb(MOUSE_DATA_PORT);
 
     mouse_wait_ready();
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0x60), "d"((uint16_t)0x64));
@@ -273,7 +339,11 @@ mkrn_mouse_init(void)
     pic_unmask_irq(12);
 
     mouse_state.initialized = true;
-    M4K_LOG_INFO("PS/2 mouse driver initialized\n");
+    mkrn_console_write(mouse_state.has_wheel
+                       ? "PS/2 mouse driver initialized (wheel=yes, id=0x"
+                       : "PS/2 mouse driver initialized (wheel=no, id=0x");
+    mkrn_console_write_hex((uint32_t)mouse_state.device_id);
+    mkrn_console_write(")\n");
 }
 
 bool
@@ -350,6 +420,11 @@ mkrn_mouse_get_event(struct m4k_mouse_event *ev)
         return false;
 
     *ev = mouse_event_buf[mouse_event_head];
+    /* Pack live keyboard modifier bits (Shift/Ctrl/Alt/Super) into
+     * upper nibble of buttons (bits 4..7) without disturbing mouse
+     * button bits 0..2, enabling Ctrl+Wheel virtual desktop switch. */
+    ev->buttons = (uint8_t)((ev->buttons & 0x0Fu) |
+                            ((mkrn_keyboard_get_modifiers() & 0x0Fu) << 4));
     mouse_event_head = (mouse_event_head + 1) % MOUSE_EVENT_BUF_SIZE;
     return true;
 }

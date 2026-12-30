@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_chown.2
-.TH M4K_CHOWN 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_CHOWN 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_chown \- 修改文件属主
 .SH 概要
 .nf
-#include <m4k/syscall.h>
-int m4k_chown(const char *path, uint32_t uid, uint32_t gid);
+int m4k_chown(const char *p, uint32_t u, uint32_t g);
 .fi
 .SH 描述
 修改 path 的属主 UID 与属组 GID。仅 root 可用。
@@ -17,3 +15,5 @@ int m4k_chown(const char *path, uint32_t uid, uint32_t gid);
 非 root 调用
 .SH 参见
 .BR m4k_chmod (2)
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_CHOWN (0x4D000029)

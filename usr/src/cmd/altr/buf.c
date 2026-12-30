@@ -214,6 +214,96 @@ int al_count_matches(const char *pat)
     return n;
 }
 
+/* Replace one match in a line, rebuilding through a temp so a longer
+ * replacement cannot shift the tail over unread bytes (and a shorter
+ * one cannot leave a stale character behind). */
+static int replace_at(char *line, int pos, int plen, const char *rep)
+{
+    char tmp[AL_MAX_LINELEN];
+    int len = al_strlen(line);
+    int rlen = al_strlen(rep);
+    int o = 0;
+
+    for (int i = 0; i < pos; i++) {
+        if (o >= AL_MAX_LINELEN - 1) return 0;
+        tmp[o++] = line[i];
+    }
+    for (int i = 0; rep[i]; i++) {
+        if (o >= AL_MAX_LINELEN - 1) return 0;
+        tmp[o++] = rep[i];
+    }
+    for (int i = pos + plen; i < len; i++) {
+        if (o >= AL_MAX_LINELEN - 1) return 0;
+        tmp[o++] = line[i];
+    }
+    tmp[o] = 0;
+    for (int i = 0; i <= o; i++) line[i] = tmp[i];
+    return 1;
+}
+
+/* 1-based ordinal of the current match, for the find widget's n/m. */
+int al_match_ordinal(void)
+{
+    struct al_doc *d = al_cur();
+    if (!d || !S.find_pat[0] || S.match_line < 0 ||
+        S.match_line >= d->nlines) return 0;
+    int n = 0;
+    for (int ln = 0; ln <= S.match_line; ln++) {
+        int upto = (ln == S.match_line) ? S.match_col : al_line_len(d, ln);
+        for (int c = 0; c < upto; c++)
+            n += match_at(d->lines[ln], c, S.find_pat);
+    }
+    return n + 1;
+}
+
+int al_replace_one(void)
+{
+    struct al_doc *d = al_cur();
+    if (!d || !S.find_pat[0]) return 0;
+    int ln = S.match_line, col = S.match_col;
+    if (ln < 0 || ln >= d->nlines ||
+        !match_at(d->lines[ln], col, S.find_pat)) {
+        al_do_find(1);
+        if (S.match_line < 0) return 0;
+        ln = S.match_line;
+        col = S.match_col;
+    }
+    if (!replace_at(d->lines[ln], col, al_strlen(S.find_pat), S.find_rep)) {
+        musr_strncpy(S.status, "line too long to replace",
+                     sizeof(S.status) - 1);
+        S.status_col = C_MSG_ERR;
+        return 0;
+    }
+    d->dirty = 1;
+    S.nmatches = al_count_matches(S.find_pat);
+    al_do_find(1);
+    return 1;
+}
+
+int al_replace_all(void)
+{
+    struct al_doc *d = al_cur();
+    if (!d || !S.find_pat[0]) return 0;
+    int plen = al_strlen(S.find_pat);
+    int rlen = al_strlen(S.find_rep);
+    int n = 0;
+    for (int ln = 0; ln < d->nlines; ln++) {
+        char *line = d->lines[ln];
+        for (int c = 0; line[c]; ) {
+            if (!match_at(line, c, S.find_pat)) { c++; continue; }
+            if (!replace_at(line, c, plen, S.find_rep)) break;
+            n++;
+            c += rlen ? rlen : 1;
+        }
+    }
+    if (n) {
+        d->dirty = 1;
+        S.nmatches = al_count_matches(S.find_pat);
+        S.match_line = S.match_col = -1;
+    }
+    return n;
+}
+
 /* ── doc open (load file contents; scratch when unreadable) ── */
 struct al_doc *al_doc_open(const char *path)
 {

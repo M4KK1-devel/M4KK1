@@ -264,6 +264,7 @@ mkrn_timer_get_uptime(void)
 void
 mkrn_timer_handler(uint32_t *frame)
 {
+    (void)frame;
     u32TimerTicks++;
     u64TimerNanoseconds +=
         (1000000000ULL / u32TimerFrequency);

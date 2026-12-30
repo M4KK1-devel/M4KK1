@@ -1,98 +1,23 @@
-.TH M4KK1 7 "桌面交互指南"
+.TH DESKTOP 7 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
-桌面交互指南 \- Sprach 窗口管理器与桌面应用的快捷键、菜单与操作说明
-.SH 概述
-本文档描述 M4KK1 桌面环境（Copland 显示服务器 + Sprach WM + MDM 登录器）的交互功能：
-Bar 菜单、Dock 快速启动、启动台（Launchpad）、文件管理器（fm）、虚拟桌面、壁纸主题、
-系统托盘与桌面图标。
-.\" 规则键（Rule）
-规则键（\fBRule\fR）即键盘上的 Win/Meta 键，在当前键位映射中与 \fBAlt\fR 同一修饰位。
-.SH Bar 菜单
-点击 Bar 左上角 "M4KK1" 品牌文字弹出下拉菜单：
+desktop \- 使用 Sprach 桌面和外接显示器
+.SH 描述
+登录由 MDM 处理。Sprach 管理桌面、窗口和焦点，Copland 合成表面并提交画面。
+.SH 快捷键
 .TP
-.B 关于本机 (About This PC)
-弹出信息面板，显示 OS/内核版本（uname）、内存总量/已用/空闲（sysinfo，单位 KB）、
-构建日期与 CPU 型号。
+.B Sys+R
+打开启动器。用方括号键切换页面，输入名称筛选应用。
 .TP
-.B 系统设置 (System Settings)
-弹出壁纸主题选择面板：六套主题色块（经典蓝/海洋/暮紫/石墨/沙漠/森林），
-两行三列排布，当前主题以高亮框标记。点击色块即时切换壁纸（主题 id 经
-copland_shm 共享，Copland 合成器全量与增量两条路径同步换色），桌面图标层
-背景随之重绘。
+.B Sys+E
+打开 Files。
 .TP
-.B 锁定屏幕 (Lock Screen)
-结束当前会话，屏幕交还 MDM 登录器。
+.B Sys+N
+打开控制与通知面板。
 .TP
-.B 关机 (Shut Down)
-结束会话后由 Copland 发起 magic 门控的 reboot 系统调用（int 0x80, nr 0x6D，
-magic1=0x01234567 magic2=0x89ABCDEF）。QEMU std i386 无 ACPI 关机，
-warm reset 是该硬件唯一的机器级重启。
-.SH Dock 快速启动
+.B Ctrl+Alt+T
+打开终端。
 .TP
-.B Rule+1 .. Rule+9
-激活 Dock 左起第 N 个应用图标：已有实例则提升窗口，否则启动新实例。
-.SH 启动台 (Launchpad)
-点击 Dock 网格图标打开全屏 4 列应用网格。应用列表在打开时实时扫描
-\fI/bin\fR 与 \fI/usr/bin\fR（两目录同一目标，自动去重），排除以 . 开头的文件及
-WM 内部组件（sprach/copland/login/mdm 等）。每个应用显示 32x32 图标（icons.c）
-与名称。点击图标启动对应程序并自动关闭启动台；按 Esc 或点击背景关闭。
-.SH 文件管理器 (fm)
-默认路径为当前用户主目录（passwd.db 中 uid 对应的 home 字段，root 为 /export/root）。
-.TP
-.B Ctrl+T / Ctrl+W
-新建标签页 / 关闭当前标签页。
-.TP
-.B Ctrl+Tab
-在已用标签页间循环切换（也可直接点击标签条）。
-.TP
-.B Ctrl+L
-聚焦地址栏，输入路径回车跳转；Esc 取消。
-.TP
-.B Ctrl+H
-切换隐藏文件（. 开头）显示。
-.TP
-.B Enter / j / k
-打开选中项 / 向下、向上移动选择。
-.TP
-.B 鼠标单击 / 双击
-单击选中行或切换标签页；双击进入目录或打开文件。
-.TP
-文件类型
-目录显示文件夹图标；\ .txt 显示文本图标；\ .c/.h 显示代码图标；其余显示通用文件图标。
-双击文本类文件进入内置只读预览（前 24 行），Esc/Enter/q 退出预览。
-（m4k_spawn 不支持 argv，故无法以路径参数调起 sead；预览为等效替代。）
-.SH 虚拟桌面
-.TP
-.B Rule+Shift+1 / 2 / 3 / 4
-切换到第 1\-4 个虚拟桌面。窗口按所属桌面显示/隐藏，Bar 中间显示 "Desktop N"。
-.SH 壁纸
-MDM 登录屏与 Sprach 桌面背景统一使用 \fBgui_draw_wallpaper()\fR 绘制的
-主题化渐变，活动主题 id 经 copland_shm 共享。共六套主题：
-经典蓝（0x000044 → 0x0066FF）、海洋、暮紫、石墨、沙漠、森林。
-切换入口：Bar 菜单 → 系统设置（见上）。
-.SH 系统托盘
-Bar 右侧时钟左边有三个状态图标，点击各自弹出控制面板：
-.TP
-.B 音量
-喇叭字形；面板显示软件音量电平条与 "-" / "+" 按钮（点击 ±10，
-范围 0-100；尚无音频硬件）。
-.TP
-.B 网络
-信号条字形，实时反映 \fIS_NETINFO\fR 接口状态：up 时三格全亮，
-down 时灰显加叉。面板显示 eth0 状态与 IP 地址，随 Bar 每秒重绘刷新。
-.TP
-.B 蓝牙
-卢恩字形；面板提供 Radio On/Off 软件开关（点击切换，图标同步亮/灰），
-并显示适配器检测结果。QEMU i386 无 class-0xD 无线控制器，诚实报告
-"Adapter: none"。
-.SH 桌面设置持久化
-壁纸主题、音量与蓝牙开关保存于 \fI/etc/desktop.cfg\fR（纯文本
-key=value）。任意变更即时写盘；Sprach 启动时在首次绘制前读回，
-开机即显示上次保存的壁纸。
-.SH 桌面图标
-工作区壁纸上以单层 surface 显示应用图标网格（复用启动台的 /bin 扫描
-与图标资产），始终位于窗口 Z 序最底层。单击图标启动对应程序；仅当点击
-未被任何面板、菜单或窗口接管时才落到桌面图标。
-.SH 另见
-.BR copland (7),
-.BR sprach (7)
+.B Alt+Tab
+切换窗口。
+.SH SENSELESS
+在双显示控制器环境中，登录后外屏显示桌面。Sys+M 挂起或恢复外屏，Sys+L 锁定会话。

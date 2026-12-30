@@ -39,6 +39,27 @@ extern uint32_t icon_list[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_editor[ICON_SIZE * ICON_SIZE];
 extern uint32_t icon_net[ICON_SIZE * ICON_SIZE];
 
+/* 2026-12 manuscript system emblem & ecosystem icons */
+extern uint32_t icon_m4kk1[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_turing[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_papers[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_autonomous[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_cylinder[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_stacks[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_write[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_demos[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_charts[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_notes[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_pkgmgr[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_mail[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_todo[ICON_SIZE * ICON_SIZE];
+
+/* Week 2 common file format & drive icons (4.jpg) */
+extern uint32_t icon_archive[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_markdown[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_iso[ICON_SIZE * ICON_SIZE];
+extern uint32_t icon_audio[ICON_SIZE * ICON_SIZE];
+
 void icons_init(void);
 
 #endif /* ICONS_H */

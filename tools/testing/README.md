@@ -1,71 +1,21 @@
-# M4KK1 测试套件
+# 如何判断一次构建能否提交
 
-## 目录结构
+从仓库根目录执行。先确认磁盘、编译器、GRUB 和 QEMU 可用，保存当前提交、工作区差异、构建模式和串口记录。测试可能共享输出路径，应按顺序运行。
 
-```
-tools/testing/
-├── README.md               # 本文件
-├── test_all.sh             # 回归套件入口（make test）
-├── test_selftest.sh        # S5/S6 白箱断言（make test-selftest）
-├── test_persist.sh         # S6 跨重启持久化（make test-persist）
-├── test_amd64.sh           # S4 amd64 启动断言（make test-amd64）
-├── target/                 # 目标机测试 (在 M4KK1 上运行)
-│   ├── run_all.sh          # 入口：执行所有测试
-│   ├── lib/
-│   │   └── test_util.m4sh  # 通用测试函数
-│   ├── syscall/            # 系统调用测试
-│   ├── fs/                 # 文件系统测试
-│   ├── proc/               # /sys/proc 测试
-│   └── stress/             # 压力测试
-├── host/                   # 宿主机测试 (在 WSL/Linux 上运行)
-│   ├── check_arch_purity.sh    # S0 架构纯度闸门（make check-arch）
-│   ├── arch_purity_baseline.txt# 该闸门的基线（只减不增）
-│   ├── check_elf.py        # ELF 格式检查
-│   ├── check_style.sh      # C 代码风格检查
-│   └── qemu_runner.sh      # QEMU 自动化测试
-└── fixtures/               # 测试数据文件
-```
+| 改动 | 命令 | 要检查的结果 |
+| --- | --- | --- |
+| 所有改动 | make iso，make test | 完整镜像、产物、源码检查、宿主测试及 guest 启动。查看 FAIL 和 SKIP |
+| 进程或内存 | make test-selftest | 自测汇总 fail=0，串口没有 panic 或异常 |
+| ATA、VFS、YAFS | make test-persist | 同一测试盘两次启动，计数从 1 到 2，重挂载可读 |
+| 架构 | make check-arch 和对应的 [架构测试](../../arch/README.md) | 无新增通用层裸硬件依赖，各目标单独记录 |
+| 窗口与输入 | make -C usr/src/sprach | 完整构建后链接三种布局，再用 desktop_bench.py --help 选择场景 |
+| 图标 | bash tools/testing/test_prism.sh，python3 tools/testing/test_week1_icons.py | 对照生成资源、回退路径和原生截图 |
 
-## 使用方法
+## 手工验证
 
-### 在 M4KK1 上运行测试
+1. 使用正式镜像启动，记录 QEMU 参数、分辨率和首次可输入画面。大改动连续启动至少三次。
+2. 在客体内执行 ls /、who、cat /etc/passwd。只记录判断结果，勿提交账户内容。涉及编译器时核查 pcc -v。
+3. 测试 Files 和 Terminal 之间的焦点恢复，分别检查主题切换和空闲重绘。帧率用真实呈现记录计算，注明样本和加速方式。
+4. 区分失败、跳过和已通过。回归脚本退出成功后仍要核对跳过项。自测镜像只能在隔离环境中使用。
 
-```sh
-cd /tools/testing/target
-sh run_all.sh
-```
-
-### 在宿主机上运行测试
-
-```sh
-cd tools/testing/host
-./check_style.sh
-./check_arch_purity.sh            # 架构无关层不得新增裸 x86 构造
-./check_elf.py ../../m4kk1.krn
-./qemu_runner.sh
-```
-
-### 白箱验收（S4/S5/S6）
-
-三者都以「启动 QEMU → 读串口日志 → 断言 → 一旦看到 summary 立刻关掉 VM」
-的方式工作，因此几秒内完成，而不是等满超时。
-
-```sh
-make test-selftest    # 15 项：FS 探测 / brk / nice / spawn / 持久计数
-make test-persist     # 同一磁盘两次启动，文件系统必须存活
-make test-amd64       # 20 项：CPUID / EFER / 分页 / PIT / LAPIC / #PF
-```
-
-断言本身编译进内核（`-DM4K_SELFTEST`）：
-`sys/src/kernel/selftest.c`（i386）与 `sys/src/arch/amd64/kmain64.c`（amd64）。
-它们走的是系统真正使用的代码路径，不是外部探针，因此属于白箱测试。
-
-判定规则（三个脚本一致）：
-
-- 必须出现 `SELFTEST SUMMARY ... fail=0`（或 `AMD64 SELFTEST SUMMARY ... fail=0`）
-- 不得出现任何 `SELFTEST FAIL`
-- 不得出现 `KERNEL PANIC` 或 `[EXC]`
-- 关键正向标记必须存在（例如 `YAFS DEV: 32-block round-trip OK`、
-  `Existing YAFS found`、`long mode`）
-
-缺少 QEMU 时脚本输出 `SKIP` 并返回 0，**不**会把未执行的检查算作通过。
+[回归脚本](test_all.sh) · [桌面驱动](desktop_bench.py) · [双启动测试](test_persist.sh)

@@ -28,7 +28,7 @@ def diff(a, b):
 def main():
     subprocess.run(["rm", "-f", MON], check=False)
     proc = subprocess.Popen(
-        ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+        ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
          "-display", "none", "-serial", "file:/tmp/probe_ser.log",
          "-monitor", "unix:%s,server=on,nowait" % MON],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

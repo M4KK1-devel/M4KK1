@@ -6,7 +6,7 @@ ISO = (sorted(glob.glob("/mnt/f/M4KK1/output/m4kk1_*-full-test.iso")) or [""])[-
 SOCK = "/tmp/m4sh_dbg.sock"
 subprocess.run(["rm", "-f", SOCK], check=False)
 proc = subprocess.Popen(["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-    "-m", "512", "-display", "none",
+    "-m", "2048", "-display", "none",
     "-serial", f"unix:{SOCK},server=on,wait=off"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for _ in range(60):

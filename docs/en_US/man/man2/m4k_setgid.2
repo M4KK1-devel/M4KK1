@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_setgid.2
-.TH M4K_SETGID 2 "2026-07-22" "M4KK1 1.0" "M4KK1 System Calls"
+.TH M4K_SETGID 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH NAME
 m4k_setgid \- set group ID
 .SH SYNOPSIS
 .nf
-#include <m4k/syscall.h>
-int m4k_setgid(gid_t gid);
+int m4k_setgid(uint32_t g);
 .fi
 .SH DESCRIPTION
 Set the real GID and effective GID of the calling process.
@@ -18,3 +16,5 @@ Caller lacks privilege
 .SH SEE ALSO
 .BR m4k_setuid (2),
 .BR m4k_getgid (2)
+.SH ENTRY POINT
+i386 / int 0x4D / M4K_SYS_SETGID (0x4D000025)

@@ -12,28 +12,12 @@
 #include <console.h>
 #include <string.h>
 
-static const char *sig_name(int sig)
-{
-    switch (sig) {
-    case M4K_SIGABRT: return "SIGABRT";
-    case M4K_SIGKILL: return "SIGKILL";
-    case M4K_SIGTERM: return "SIGTERM";
-    case M4K_SIGSTOP: return "SIGSTOP";
-    case M4K_SIGCONT: return "SIGCONT";
-    case M4K_SIGTRAP: return "SIGTRAP";
-    case M4K_SIGCHLD: return "SIGCHLD";
-    case M4K_SIGPIPE: return "SIGPIPE";
-    case M4K_SIGUSR1: return "SIGUSR1";
-    case M4K_SIGUSR2: return "SIGUSR2";
-    default: return "UNKNOWN";
-    }
-}
-
 int mkrn_signal_is_fatal(int sig)
 {
     switch (sig) {
     case M4K_SIGKILL:
     case M4K_SIGABRT:
+    case M4K_SIGSEGV:
         return 1;
     default:
         return 0;
@@ -69,6 +53,7 @@ int mkrn_signal_default_action(int sig)
     case M4K_SIGABRT:
     case M4K_SIGKILL:
     case M4K_SIGPIPE:
+    case M4K_SIGSEGV:
         return 1; /* terminate */
     case M4K_SIGSTOP:
         return 2; /* stop */

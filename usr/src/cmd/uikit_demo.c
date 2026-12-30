@@ -24,10 +24,9 @@ char cwd[256] = "/";
 #define UK_W 428
 #define UK_H 320
 
-#define UK_MB_ADDR   0x006E0000u
+#define UK_MB_ADDR   0x0404D000u
 #define UK_MB_MAGIC  0x554B4954u   /* "UKIT" */
 
-static uint32_t uk_buf[UK_W * UK_H];
 
 static void uk_label(struct ui_surf *s, int x, int y, const char *t)
 {
@@ -176,7 +175,7 @@ void _start(void)
     app.mb_addr = UK_MB_ADDR;
     app.mb_magic = UK_MB_MAGIC;
     app.title = "UI Kit";
-    app.buf = uk_buf;
+    app.buf = ga_surface_pixels(UK_W, UK_H);
 
     if (ga_init(&app) != 0) {
         ser_puts("[UKIT] surface claim failed\n");

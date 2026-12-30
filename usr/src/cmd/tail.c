@@ -100,12 +100,37 @@ void musr_cmd_tail(int ac, char **av)
         }
     }
 
-    if (!file) {
-        out_puts("usage: tail [-n N] file   (stdin not supported)\n");
-        return;
-    }
     if (tail_lines < 0)
         tail_lines = 0;
+
+    if (!file) {
+        /* Support piped stdin when no file operand is given (R3-12) */
+        static char sbuf[8192];
+        int len = 0;
+        while (len < (int)sizeof(sbuf) - 1) {
+            int r = musr_sc_read(0, sbuf + len, (int)sizeof(sbuf) - 1 - len);
+            if (r <= 0)
+                break;
+            len += r;
+        }
+        sbuf[len] = '\0';
+        int nl = 0;
+        for (int k = 0; k < len; k++)
+            if (sbuf[k] == '\n') nl++;
+        if (len > 0 && sbuf[len - 1] != '\n')
+            nl++;
+        int sk = nl - tail_lines;
+        if (sk < 0) sk = 0;
+        int cur = 0, pos = 0;
+        while (pos < len && cur < sk) {
+            if (sbuf[pos] == '\n') cur++;
+            pos++;
+        }
+        if (pos < len)
+            musr_sc_write(out_fd, sbuf + pos, len - pos);
+        musr_cmd_status = 0;
+        return;
+    }
 
     cwd_to_abs(file, abs, 256);
     total = tail_count(abs);
@@ -115,6 +140,7 @@ void musr_cmd_tail(int ac, char **av)
         out_puts(file);
         out_puts(": not found\n");
         c_rst();
+        musr_cmd_status = 1;
         return;
     }
     skip = total - tail_lines;

@@ -9,7 +9,7 @@ if [ -z "$ISO" ]; then echo "NO ISO"; exit 2; fi
 LOG=/tmp/m4kk1_man_smoke.log
 rm -f "$LOG"
 
-timeout 60 qemu-system-i386 -cdrom "$ISO" -m 512 -vga std \
+timeout 60 qemu-system-i386 -cdrom "$ISO" -m 2048 -vga std \
   -serial "file:$LOG" -display none > /dev/null 2>&1
 
 echo "=== man install line ==="

@@ -402,24 +402,31 @@ cp_client_conn_init(struct cp_conn *conn)
 	conn->magic = COPLAND_CONN_MAGIC; /* publish last */
 }
 
-int
-cp_client_connect(struct cp_conn *conn, uint32_t client_pid)
+struct cp_conn *
+cp_client_connect(uint32_t client_pid)
 {
 	struct cp_conn_table *t = cp_table_get();
+	struct cp_conn *conn;
 	uint32_t i;
 
-	if (t->magic != COPLAND_CONN_MAGIC
-	    || conn->magic != COPLAND_CONN_MAGIC)
-		return -1;
-	conn->client_pid = client_pid;
+	if (t->magic != COPLAND_CONN_MAGIC)
+		return 0;
 	for (i = 0; i < CP_CONN_SLOTS; i++) {
 		if (!t->slots[i].in_use) {
+			conn = (struct cp_conn *)(uintptr_t)
+				(COPLAND_CONN_AREA + i * COPLAND_CONN_STRIDE);
+			/* Claim the slot first, then build the conn in
+			 * its shared area; the server adopts a slot only
+			 * once the conn carries the magic, so it never
+			 * sees a half-initialised ring. */
 			t->slots[i].client_pid = client_pid;
 			t->slots[i].conn_addr = (uint32_t)(uintptr_t)conn;
 			t->slots[i].pad = 0;
-			t->slots[i].in_use = 1;    /* publish last */
-			return 0;
+			t->slots[i].in_use = 1;
+			cp_client_conn_init(conn);
+			conn->client_pid = client_pid;
+			return conn;
 		}
 	}
-	return -1;                          /* table full */
+	return 0;                             /* table full */
 }

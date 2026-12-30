@@ -1,12 +1,14 @@
 /* M4KK1 4P1 - sysmon.ld
- * sysmon loads at 0x3100000 in the new GUI-app window
- * (0x3000000..0x4000000, buddy zone starts above). */
+sysmon loads at 0x1000000 in the rolling window (8..32 MiB): address spaces are
+ * private page tables (passby), so the old GUI-app passthrough window
+ * is no longer needed and every image stays inside the rolling zone.
+ */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x3100000;
+    . = 0x1000000;
 
     .text : {
         *(.text*)

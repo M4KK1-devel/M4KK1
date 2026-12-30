@@ -152,26 +152,31 @@ void musr_boot_setup(void)
 
     fd = musr_sc_open("/export/cfg/groups.db", O_CREAT | O_WRONLY);
     if (fd >= 0) {
-        musr_sc_write(fd, "prime:1001:testuser,root\n", 24);
-        musr_sc_write(fd, "staff:1002:\n", 12);
+        static const char g1[] = "prime:1001:testuser,root\n";
+        static const char g2[] = "staff:1002:\n";
+        musr_sc_write(fd, g1, sizeof(g1) - 1);
+        musr_sc_write(fd, g2, sizeof(g2) - 1);
         musr_sc_close(fd);
     }
 
     fd = musr_sc_open("/export/PATH/testuser", O_CREAT | O_WRONLY);
     if (fd >= 0) {
-        musr_sc_write(fd, "/home/testuser/bin:/usr/local/bin:/bin", 38);
+        static const char p1[] = "/home/testuser/bin:/usr/local/bin:/bin";
+        musr_sc_write(fd, p1, sizeof(p1) - 1);
         musr_sc_close(fd);
     }
 
     fd = musr_sc_open("/export/PATH/root", O_CREAT | O_WRONLY);
     if (fd >= 0) {
-        musr_sc_write(fd, "/bin:/sbin:/usr/bin:/usr/sbin", 28);
+        static const char p2[] = "/bin:/sbin:/usr/bin:/usr/sbin";
+        musr_sc_write(fd, p2, sizeof(p2) - 1);
         musr_sc_close(fd);
     }
 
     fd = musr_sc_open("/export/cfg/testuser/welcome.txt", O_CREAT | O_WRONLY);
     if (fd >= 0) {
-        musr_sc_write(fd, "Welcome, testuser! This is your config directory.\n", 50);
+        static const char w1[] = "Welcome, testuser! This is your config directory.\n";
+        musr_sc_write(fd, w1, sizeof(w1) - 1);
         musr_sc_close(fd);
     }
 

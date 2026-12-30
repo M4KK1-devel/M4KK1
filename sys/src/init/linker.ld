@@ -41,6 +41,10 @@ SECTIONS {
 
     /* 内核结束标记 */
     __kernel_end = .;
+    /* PDE 2 becomes the rolling user window when paging is enabled.
+       Leave room for page alignment and the bootstrap stack. */
+    ASSERT(ALIGN(__kernel_end, 4096) + 32768 <= 0x00800000,
+           "i386 kernel image and bootstrap stack cross the 8 MiB paging boundary")
 
     /* 内核堆空间 */
     .kernel_heap ALIGN(4096) : {

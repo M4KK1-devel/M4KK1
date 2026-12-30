@@ -34,7 +34,7 @@ def seg_data(path):
 subprocess.run(["rm", "-f", QMP, LOG, "/tmp/dv_*.dump"], check=False)
 proc = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:" + LOG,
      "-qmp", "unix:%s,server=on,nowait" % QMP],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

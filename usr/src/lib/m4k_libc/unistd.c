@@ -10,7 +10,7 @@
 #include "include/unistd.h"
 #include "include/errno.h"
 
-/* M4KK1 syscall interface */
+/* M4KK1 native syscall interface (int 0x4D) */
 static inline long m4k_syscall1(long num, long a1)
 {
     long ret;
@@ -32,70 +32,100 @@ static inline long m4k_syscall3(long num, long a1, long a2, long a3)
     return ret;
 }
 
-/* Syscall numbers */
-#define SYS_READ        0x4D000009
-#define SYS_WRITE       0x4D00000A
-#define SYS_OPEN        0x4D00000B
-#define SYS_CLOSE       0x4D00000C
+/* M4KK1 I/O & POSIX-compat syscall interface (int 0x80, M4K_SC_*) */
+static inline long m4k_sc80_1(long num, long a1)
+{
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(num), "b"(a1) : "memory");
+    return ret;
+}
+
+static inline long m4k_sc80_2(long num, long a1, long a2)
+{
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(num), "b"(a1), "c"(a2) : "memory");
+    return ret;
+}
+
+static inline long m4k_sc80_3(long num, long a1, long a2, long a3)
+{
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(num), "b"(a1), "c"(a2), "d"(a3) : "memory");
+    return ret;
+}
+
+/* Native 0x4D syscall numbers (from sys/src/include/m4k_syscall.h) */
 #define SYS_EXIT        0x4D000001
 #define SYS_GETPID      0x4D000004
 #define SYS_GETPPID     0x4D000006
 #define SYS_GETUID      0x4D000020
-#define SYS_GETGID      0x4D000022
 #define SYS_GETEUID     0x4D000021
+#define SYS_GETGID      0x4D000022
 #define SYS_GETEGID     0x4D000023
 #define SYS_SETUID      0x4D000024
 #define SYS_SETGID      0x4D000025
-#define SYS_UNLINK      0x4D000015
-#define SYS_RMDIR       0x4D000013
-#define SYS_CHDIR       0x4D000011
-#define SYS_GETCWD      0x4D000010
-#define SYS_PIPE        0x4D000028
-#define SYS_DUP2        0x4D00002A
+#define SYS_SYMLINK     0x4D000047
+#define SYS_READLINK    0x4D000048
 #define SYS_SLEEP       0x4D00005B
+
+/* 0x80 syscall numbers (from sys/src/include/syscall.h, R2-13) */
+#define SC80_FORK       0x02
+#define SC80_READ       0x03
+#define SC80_WRITE      0x04
+#define SC80_OPEN       0x05
+#define SC80_CLOSE      0x06
+#define SC80_EXECVE     0x08
+#define SC80_GETCWD     0x10
+#define SC80_CHDIR      0x11
+#define SC80_RMDIR      0x13
+#define SC80_UNLINK     0x15
+#define SC80_PIPE       0x28
+#define SC80_DUP2       0x2A
+#define SC80_LSEEK      0x73
 
 ssize_t read(int fd, void *buf, size_t count)
 {
-    return (ssize_t)m4k_syscall3(SYS_READ, fd, (long)buf, count);
+    return (ssize_t)m4k_sc80_3(SC80_READ, fd, (long)buf, (long)count);
 }
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
-    return (ssize_t)m4k_syscall3(SYS_WRITE, fd, (long)buf, count);
+    return (ssize_t)m4k_sc80_3(SC80_WRITE, fd, (long)buf, (long)count);
 }
 
 int close(int fd)
 {
-    return (int)m4k_syscall1(SYS_CLOSE, fd);
+    return (int)m4k_sc80_1(SC80_CLOSE, fd);
 }
 
 int open(const char *pathname, int flags, ...)
 {
-    return (int)m4k_syscall2(SYS_OPEN, (long)pathname, flags);
+    return (int)m4k_sc80_2(SC80_OPEN, (long)pathname, flags);
 }
 
 off_t lseek(int fd, off_t offset, int whence)
 {
-    (void)fd;
-    (void)offset;
-    (void)whence;
-    errno = ENOSYS;
-    return -1;
+    long r = m4k_sc80_3(SC80_LSEEK, fd, (long)offset, whence);
+    if (r < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (off_t)r;
 }
 
 pid_t fork(void)
 {
-    errno = ENOSYS;
-    return -1;
+    return (pid_t)m4k_sc80_1(SC80_FORK, 0);
 }
 
 int execve(const char *filename, char *const argv[], char *const envp[])
 {
-    (void)filename;
-    (void)argv;
-    (void)envp;
-    errno = ENOSYS;
-    return -1;
+    long r = m4k_sc80_3(SC80_EXECVE, (long)filename, (long)argv, (long)envp);
+    if (r < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    return (int)r;
 }
 
 int execv(const char *filename, char *const argv[])
@@ -156,22 +186,27 @@ int setgid(gid_t gid)
 
 char *getcwd(char *buf, size_t size)
 {
-    return (char *)m4k_syscall2(SYS_GETCWD, (long)buf, size);
+    long r = m4k_sc80_2(SC80_GETCWD, (long)buf, (long)size);
+    if (r < 0) {
+        errno = ERANGE;
+        return NULL;
+    }
+    return buf;
 }
 
 int chdir(const char *path)
 {
-    return (int)m4k_syscall1(SYS_CHDIR, (long)path);
+    return (int)m4k_sc80_1(SC80_CHDIR, (long)path);
 }
 
 int unlink(const char *pathname)
 {
-    return (int)m4k_syscall1(SYS_UNLINK, (long)pathname);
+    return (int)m4k_sc80_1(SC80_UNLINK, (long)pathname);
 }
 
 int rmdir(const char *pathname)
 {
-    return (int)m4k_syscall1(SYS_RMDIR, (long)pathname);
+    return (int)m4k_sc80_1(SC80_RMDIR, (long)pathname);
 }
 
 int link(const char *oldpath, const char *newpath)
@@ -184,24 +219,17 @@ int link(const char *oldpath, const char *newpath)
 
 int symlink(const char *oldpath, const char *newpath)
 {
-    (void)oldpath;
-    (void)newpath;
-    errno = ENOSYS;
-    return -1;
+    return (int)m4k_syscall2(SYS_SYMLINK, (long)oldpath, (long)newpath);
 }
 
 int readlink(const char *path, char *buf, size_t bufsiz)
 {
-    (void)path;
-    (void)buf;
-    (void)bufsiz;
-    errno = ENOSYS;
-    return -1;
+    return (int)m4k_syscall3(SYS_READLINK, (long)path, (long)buf, (long)bufsiz);
 }
 
 int pipe(int pipefd[2])
 {
-    return (int)m4k_syscall1(SYS_PIPE, (long)pipefd);
+    return (int)m4k_sc80_1(SC80_PIPE, (long)pipefd);
 }
 
 int dup(int oldfd)
@@ -213,7 +241,7 @@ int dup(int oldfd)
 
 int dup2(int oldfd, int newfd)
 {
-    return (int)m4k_syscall2(SYS_DUP2, oldfd, newfd);
+    return (int)m4k_sc80_2(SC80_DUP2, oldfd, newfd);
 }
 
 unsigned int sleep(unsigned int seconds)

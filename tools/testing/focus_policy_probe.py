@@ -162,7 +162,7 @@ def main():
 
     print(f'[boot] {iso}')
     qemu = subprocess.Popen(
-        ['qemu-system-i386', '-cdrom', iso, '-m', '512', '-vga', 'std',
+        ['qemu-system-i386', '-cdrom', iso, '-m', '2048', '-vga', 'std',
          '-display', 'none',
          '-serial', f'unix:{SER_SOCK},server=on,wait=off',
          '-qmp', f'unix:{QMP_SOCK},server=on,wait=off', '-no-reboot'],

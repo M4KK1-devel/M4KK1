@@ -25,7 +25,7 @@ LOG = "/tmp/m4sh_ver2.log"
 
 subprocess.run(["rm", "-f", SER_SOCK, LOG], check=False)
 proc = subprocess.Popen(["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-    "-m", "512", "-display", "none",
+    "-m", "2048", "-display", "none",
     "-serial", f"unix:{SER_SOCK},server=on,wait=off"],
     stdout=open(LOG, "wb"), stderr=subprocess.STDOUT)
 print("booting", ISO, flush=True)

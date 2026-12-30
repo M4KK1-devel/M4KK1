@@ -61,8 +61,9 @@ int mkrn_session_create(const char *tty, uint32_t uid, const char *username)
             strncpy(sessions[i].tty, tty, 31);
             sessions[i].tty[31] = '\0';
             sessions[i].uid = uid;
+            extern uint64_t mkrn_timer_get_ticks(void);
             sessions[i].pid = mkrn_process_get_pid();
-            sessions[i].login_time = 1721124309; /* FIXME: real time */
+            sessions[i].login_time = ((uint32_t)mkrn_timer_get_ticks()) / 1000u;
             strncpy(sessions[i].username, username, 63);
             sessions[i].username[63] = '\0';
             M4K_LOG_INFO("Session created on ");

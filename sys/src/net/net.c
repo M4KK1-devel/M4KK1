@@ -22,7 +22,6 @@ static mkrn_net_device_t *net_default_dev = 0;
 static u32 net_local_ip  = 0x0A00020F;   /* 10.0.2.15 */
 static u32 net_netmask   = 0xFFFFFF00;   /* 255.255.255.0 */
 static u32 net_gateway   = 0x0A000202;   /* 10.0.2.2 */
-static u8  net_gate_mac[6] = {0,0,0,0,0,0};
 
 /* ── Checksum ── */
 static u16 net_ip_id = 1;
@@ -100,8 +99,77 @@ static int net_send_ip_eth(u32 dst_ip, u8 *pkt, u16 len)
     return mkrn_net_send_ethernet(dst_mac, M4K_ETH_TYPE_IP, pkt, len);
 }
 
+/* ── Loopback packet queue ──
+ * Delivery to 127.0.0.1 or our own local IP bypasses Ethernet/ARP and
+ * queues into a small ring drained from mkrn_net_poll() (and at top-level
+ * exit of mkrn_net_send_packet) so TCP/UDP loopback never recurses onto
+ * static scratch frames. */
+#define NET_LO_SLOTS 16
+#define NET_LO_MAX   1520
+
+typedef struct {
+    u32 src_ip;
+    u32 dst_ip;
+    u16 len;
+    u8  protocol;
+    u8  data[NET_LO_MAX];
+} net_lo_pkt_t;
+
+static net_lo_pkt_t net_lo_ring[NET_LO_SLOTS];
+static u32 net_lo_head = 0;
+static u32 net_lo_tail = 0;
+static int net_lo_draining = 0;
+
+static void net_lo_drain(void)
+{
+    if (net_lo_draining)
+        return;
+    net_lo_draining = 1;
+    while (net_lo_head != net_lo_tail) {
+        net_lo_pkt_t *p = &net_lo_ring[net_lo_head];
+        u32 src = p->src_ip;
+        u32 dst = p->dst_ip;
+        u16 len = p->len;
+        u8  proto = p->protocol;
+        static u8 copy[NET_LO_MAX];
+        for (u16 i = 0; i < len; i++)
+            copy[i] = p->data[i];
+        net_lo_head = (net_lo_head + 1u) % NET_LO_SLOTS;
+
+        if (proto == M4K_IP_PROTOCOL_ICMP)
+            mkrn_icmp_handle_packet(copy, len, src, dst);
+        else if (proto == M4K_IP_PROTOCOL_TCP)
+            mkrn_tcp_handle_packet(copy, len, src, dst);
+        else if (proto == M4K_IP_PROTOCOL_UDP)
+            mkrn_udp_handle_packet(copy, len, src, dst);
+    }
+    net_lo_draining = 0;
+}
+
+static int net_lo_enqueue(u32 dst_ip, u8 protocol, u8 *data, u16 len)
+{
+    if (len > NET_LO_MAX)
+        return -1;
+    u32 next = (net_lo_tail + 1u) % NET_LO_SLOTS;
+    if (next == net_lo_head)
+        return -1;
+    net_lo_pkt_t *p = &net_lo_ring[net_lo_tail];
+    p->src_ip = (dst_ip == 0x7F000001u) ? 0x7F000001u : net_local_ip;
+    p->dst_ip = dst_ip;
+    p->protocol = protocol;
+    p->len = len;
+    for (u16 i = 0; i < len; i++)
+        p->data[i] = data[i];
+    net_lo_tail = next;
+    net_lo_drain();
+    return 0;
+}
+
 int mkrn_net_send_packet(u32 dst_ip, u8 protocol, u8 *data, u16 len)
 {
+    if (dst_ip == 0x7F000001u || dst_ip == net_local_ip)
+        return net_lo_enqueue(dst_ip, protocol, data, len);
+
     /* data points at the transport payload; build the IP header in
      * front of it inside a scratch frame. */
     static u8 frame[1600];
@@ -125,15 +193,7 @@ int mkrn_net_send_packet(u32 dst_ip, u8 protocol, u8 *data, u16 len)
 }
 
 /* ── Frame ingress (called by e1000 RX) ── */
-void mkrn_udp_handle_packet(uint8_t *packet, uint16_t len,
-                            uint32_t src_ip, uint32_t dst_ip)
-{
-    /* UDP not used yet; keep the ingress contract satisfied. */
-    (void)packet;
-    (void)len;
-    (void)src_ip;
-    (void)dst_ip;
-}
+/* mkrn_udp_handle_packet is now implemented in sys/src/net/udp.c */
 
 void mkrn_net_receive_frame(uint8_t *frame, uint16_t len)
 {
@@ -171,6 +231,7 @@ void mkrn_net_receive_frame(uint8_t *frame, uint16_t len)
 /* ── e1000 backend ops ── */
 static int net_e1000_init(mkrn_net_device_t *dev)
 {
+    (void)dev;
     extern int mkrn_e1000_init(void);
     return mkrn_e1000_init();
 }
@@ -236,6 +297,7 @@ int mkrn_net_send_ethernet(u8 *dst_mac, u16 type, u8 *data, u16 len)
 /* Timer-tick polling hook: timer.c calls this every tick. */
 void mkrn_net_poll(void)
 {
+    net_lo_drain();
     for (int i = 0; i < net_dev_count; i++)
         if (net_devs[i]->poll)
             net_devs[i]->poll(net_devs[i]);
@@ -282,10 +344,19 @@ void mkrn_icmp_handle_packet(u8 *packet, u16 len, u32 src_ip, u32 dst_ip)
 /* ── Stack init ── */
 int mkrn_net_init(void)
 {
+    extern void mkrn_sock_init(void);
+    extern void mkrn_dns_init(void);
     net_dev_count = 0;
     net_default_dev = 0;
     net_ip_id = 1;
+    net_lo_head = 0;
+    net_lo_tail = 0;
+    net_lo_draining = 0;
     mkrn_arp_init();
+    mkrn_tcp_init();
+    mkrn_udp_init();
+    mkrn_sock_init();
+    mkrn_dns_init();
     mkrn_net_device_register(&e1000_dev);
     if (net_default_dev->init(net_default_dev) == 0) {
         net_default_dev->up = 1;

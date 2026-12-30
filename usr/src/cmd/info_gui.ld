@@ -1,11 +1,13 @@
 /* M4KK1 4P1 - info_gui.ld
- * info loads at 0xED00000, clear of the other GUI apps and m4sh variants. */
+info loads at 0x1C80000, inside the rolling window (8..32 MiB) and below
+ * the fixed user stack (0x1EF0000..0x1F00000) it must not overlap.
+ */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x1F90000;
+    . = 0x1C80000;
 
     .text : {
         *(.text*)

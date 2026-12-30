@@ -11,7 +11,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define M4K_LL_MAGIC 0x4D344C4C
+#define M4K_LL_MAGIC          0x4D344C4C
+#define M4K_LF_EXT            ".lf"
+#define M4K_LL_LEGACY_EXT     ".m4ll"
 
 #define M4K_LL_SEGMENT_CODE   1
 #define M4K_LL_SEGMENT_DATA   2

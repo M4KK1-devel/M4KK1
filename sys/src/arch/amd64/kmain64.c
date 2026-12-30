@@ -17,6 +17,19 @@ typedef unsigned short     u16;
 typedef unsigned int       u32;
 typedef unsigned long long u64;
 
+#include "user64_abi.h"
+#include "../../include/m4k_elf64.h"
+#include "../../include/m4k_ramfs64.h"
+
+extern u64 gdt64_tss[2];
+extern u64 kstack_syscall_top;
+extern u64 kernel_resume_rsp;
+extern void syscall64_entry(void);
+extern u64 enter_user64(u64 entry_rip, u64 user_rsp);
+extern void user64_exit_to_kernel(u64 exit_code) __attribute__((noreturn));
+extern const unsigned char user64_test_elf[];
+extern const unsigned int user64_test_elf_len;
+
 #define COM1 0x3F8
 #define PIC1_CMD 0x20
 #define PIC1_DATA 0x21
@@ -355,6 +368,282 @@ static void check_eq(const char *name, u64 want, u64 got)
     }
 }
 
+/* ── M3: 64-bit Userspace ABI (TSS, SYSCALL/SYSRET, Ring 3 PT, ELF64 PIE) ── */
+
+struct tss64 {
+    u32 reserved0;
+    u64 rsp0;
+    u64 rsp1;
+    u64 rsp2;
+    u64 reserved1;
+    u64 ist[7];
+    u64 reserved2;
+    u16 reserved3;
+    u16 iomap_base;
+} __attribute__((packed));
+
+static struct tss64 g_tss64 __attribute__((aligned(16)));
+static u8 g_kstack_ring0[16384] __attribute__((aligned(16)));
+static u8 g_kstack_ring0_child[16384] __attribute__((aligned(16)));
+static u64 g_user_pt[512] __attribute__((aligned(4096)));
+static u64 g_user_pt2[512] __attribute__((aligned(4096)));
+
+static struct m4k_ramfs64 g_ramfs;
+static struct m4k_elf64_loaded g_dlibs[4];
+static int g_user_depth = 0;
+
+static u64 g_user_brk = M4K64_USER_HEAP_BASE;
+static u64 g_u64_writes = 0;
+static u64 g_u64_getpids = 0;
+static u64 g_u64_brks = 0;
+static u64 g_u64_yields = 0;
+static u64 g_u64_unames = 0;
+static u64 g_u64_opens = 0;
+static u64 g_u64_reads = 0;
+static u64 g_u64_spawns = 0;
+static u64 g_u64_dlopens = 0;
+
+struct mb1_info {
+    u32 flags;
+    u32 mem_lower;
+    u32 mem_upper;
+    u32 boot_device;
+    u32 cmdline;
+    u32 mods_count;
+    u32 mods_addr;
+} __attribute__((packed));
+
+struct mb1_mod {
+    u32 mod_start;
+    u32 mod_end;
+    u32 string;
+    u32 reserved;
+} __attribute__((packed));
+
+static void tss64_init(void)
+{
+    for (u64 i = 0; i < sizeof(g_tss64); i++)
+        ((u8 *)&g_tss64)[i] = 0;
+    g_tss64.rsp0 = (u64)&g_kstack_ring0[sizeof(g_kstack_ring0)];
+    g_tss64.iomap_base = sizeof(g_tss64);
+    kstack_syscall_top = g_tss64.rsp0;
+
+    u64 base = (u64)&g_tss64;
+    u64 limit = sizeof(g_tss64) - 1;
+    gdt64_tss[0] = (limit & 0xFFFFULL)
+                 | ((base & 0xFFFFFFULL) << 16)
+                 | (0x89ULL << 40)
+                 | (((limit >> 16) & 0xFULL) << 48)
+                 | (((base >> 24) & 0xFFULL) << 56);
+    gdt64_tss[1] = (base >> 32) & 0xFFFFFFFFULL;
+
+    u16 sel = M4K64_SEL_TSS;
+    __asm__ volatile("ltr %0" : : "r"(sel));
+}
+
+static void syscall64_init(void)
+{
+    /* IA32_EFER.SCE = 1 */
+    u64 efer = rdmsr(0xC0000080u);
+    wrmsr(0xC0000080u, efer | 1ULL);
+    /* IA32_STAR: [47:32] = KCODE (0x08), [63:48] = 0x1B (SS=0x23, CS=0x2B) */
+    u64 star = ((u64)0x001BULL << 48) | ((u64)0x0008ULL << 32);
+    wrmsr(0xC0000081u, star);
+    /* IA32_LSTAR: RIP of SYSCALL entry */
+    wrmsr(0xC0000082u, (u64)syscall64_entry);
+    /* IA32_FMASK: mask IF (0x200) on syscall entry */
+    wrmsr(0xC0000084u, 0x200ULL);
+}
+
+static void user64_map_region(void)
+{
+    u64 cr3 = read_cr3() & ~0xFFFULL;
+    u64 *pml4 = (u64 *)cr3;
+    u64 *pdpt = (u64 *)(pml4[0] & ~0xFFFULL);
+    u64 *pd   = (u64 *)(pdpt[0] & ~0xFFFULL);
+
+    /* Allow user access along PML4[0] -> PDPT[0] -> PD[2..3] (4..8 MiB),
+     * while PD[0] (0..2 MiB kernel) and PD[1] (2..4 MiB) stay U=0! */
+    pml4[0] |= 0x4ULL;
+    pdpt[0] |= 0x4ULL;
+
+    for (u64 i = 0; i < 512; i++) {
+        g_user_pt[i]  = (M4K64_USER_BASE + i * 4096ULL) | 0x07ULL;
+        g_user_pt2[i] = (M4K64_CHILD_BASE + i * 4096ULL) | 0x07ULL;
+    }
+
+    pd[2] = ((u64)g_user_pt) | 0x07ULL;
+    pd[3] = ((u64)g_user_pt2) | 0x07ULL;
+    __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+}
+
+static int user64_valid_buf(u64 ptr, u64 len)
+{
+    if (ptr < M4K64_USER_BASE || ptr + len < ptr)
+        return 0;
+    return (ptr + len) <= M4K64_USER_VA_END;
+}
+
+static int user64_valid_str(u64 ptr, u64 max_len)
+{
+    if (ptr < M4K64_USER_BASE || ptr >= M4K64_USER_VA_END)
+        return 0;
+    const char *s = (const char *)ptr;
+    for (u64 i = 0; i < max_len; i++) {
+        if (ptr + i >= M4K64_USER_VA_END)
+            return 0;
+        if (s[i] == '\0')
+            return 1;
+    }
+    return 0;
+}
+
+static int user64_load_pie(const u8 *img, u64 size, u64 *entry_out)
+{
+    struct m4k_elf64_loaded ld;
+    if (m4k_elf64_load_image(img, size, M4K_EM_X86_64,
+                             M4K64_USER_BASE, M4K64_USER_HEAP_BASE, &ld) != 0)
+        return -1;
+    *entry_out = ld.entry;
+    return 0;
+}
+
+u64 syscall64_dispatch(u64 num, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5)
+{
+    (void)a4; (void)a5;
+    switch (num) {
+    case M4K64_SYS_READ: {
+        g_u64_reads++;
+        if (!user64_valid_buf(a2, a3))
+            return (u64)M4K64_EFAULT;
+        return (u64)m4k_rfs_read(&g_ramfs, (int)a1, (u8 *)a2, a3);
+    }
+    case M4K64_SYS_WRITE: {
+        g_u64_writes++;
+        if (!user64_valid_buf(a2, a3))
+            return (u64)M4K64_EFAULT;
+        if (a1 == 1ULL || a1 == 2ULL) {
+            const char *s = (const char *)a2;
+            for (u64 i = 0; i < a3; i++) {
+                if (s[i] == '\n')
+                    serial_putc('\r');
+                serial_putc(s[i]);
+            }
+            return a3;
+        }
+        return (u64)m4k_rfs_write(&g_ramfs, (int)a1, (const u8 *)a2, a3);
+    }
+    case M4K64_SYS_OPEN: {
+        g_u64_opens++;
+        if (!user64_valid_str(a1, 128ULL))
+            return (u64)M4K64_EFAULT;
+        return (u64)m4k_rfs_open(&g_ramfs, (const char *)a1, a2);
+    }
+    case M4K64_SYS_CLOSE:
+        return (u64)m4k_rfs_close(&g_ramfs, (int)a1);
+    case M4K64_SYS_STAT:
+        if (!user64_valid_str(a1, 128ULL) || !user64_valid_buf(a2, sizeof(struct m4k64_stat)))
+            return (u64)M4K64_EFAULT;
+        return (u64)m4k_rfs_stat(&g_ramfs, (const char *)a1, (struct m4k64_stat *)a2);
+    case M4K64_SYS_GETDENTS:
+        if (!user64_valid_buf(a2, a3 * sizeof(struct m4k64_dirent)))
+            return (u64)M4K64_EFAULT;
+        return (u64)m4k_rfs_getdents(&g_ramfs, (struct m4k64_dirent *)a2, a3);
+    case M4K64_SYS_SPAWN: {
+        g_u64_spawns++;
+        if (g_user_depth >= 1)
+            return (u64)M4K64_ENOMEM;
+        if (!user64_valid_str(a1, 128ULL))
+            return (u64)M4K64_EFAULT;
+        int fidx = m4k_rfs_find(&g_ramfs, (const char *)a1);
+        if (fidx < 0)
+            return (u64)M4K64_ENOENT;
+        struct m4k_elf64_loaded child_ld;
+        if (m4k_elf64_load_image(g_ramfs.files[fidx].data, g_ramfs.files[fidx].size,
+                                 M4K_EM_X86_64, M4K64_CHILD_BASE, M4K64_CHILD_LIMIT,
+                                 &child_ld) != 0)
+            return (u64)M4K64_ENOEXEC;
+        u64 saved_kstack = kstack_syscall_top;
+        u64 saved_resume = kernel_resume_rsp;
+        g_user_depth++;
+        kstack_syscall_top = (u64)&g_kstack_ring0_child[sizeof(g_kstack_ring0_child)];
+        g_tss64.rsp0 = kstack_syscall_top;
+        u64 child_rc = enter_user64(child_ld.entry, M4K64_CHILD_STACK_TOP);
+        kstack_syscall_top = saved_kstack;
+        g_tss64.rsp0 = saved_kstack;
+        kernel_resume_rsp = saved_resume;
+        g_user_depth--;
+        return child_rc;
+    }
+    case M4K64_SYS_DLOPEN: {
+        g_u64_dlopens++;
+        if (!user64_valid_str(a1, 128ULL))
+            return (u64)M4K64_EFAULT;
+        int fidx = m4k_rfs_find(&g_ramfs, (const char *)a1);
+        if (fidx < 0)
+            return (u64)M4K64_ENOENT;
+        int slot = -1;
+        for (int i = 0; i < 4; i++) {
+            if (!g_dlibs[i].in_use) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0)
+            return (u64)M4K64_ENOMEM;
+        u64 base = M4K64_USER_DLIB_BASE + (u64)slot * 0x10000ULL;
+        if (m4k_elf64_load_image(g_ramfs.files[fidx].data, g_ramfs.files[fidx].size,
+                                 M4K_EM_X86_64, base, base + 0x10000ULL,
+                                 &g_dlibs[slot]) != 0)
+            return (u64)M4K64_ENOEXEC;
+        return (u64)slot;
+    }
+    case M4K64_SYS_DLSYM:
+        if (a1 >= 4ULL || !g_dlibs[a1].in_use || !user64_valid_str(a2, 64ULL))
+            return 0ULL;
+        return m4k_elf64_dlsym(&g_dlibs[a1], (const char *)a2);
+    case M4K64_SYS_DLCLOSE:
+        if (a1 >= 4ULL || !g_dlibs[a1].in_use)
+            return (u64)M4K64_EINVAL;
+        g_dlibs[a1].in_use = 0;
+        return 0ULL;
+    case M4K64_SYS_UPTIME:
+        return timer_ticks * 10ULL;
+    case M4K64_SYS_GETPID:
+        g_u64_getpids++;
+        return g_user_depth ? 101ULL : 100ULL;
+    case M4K64_SYS_BRK:
+        g_u64_brks++;
+        if (a1 == 0ULL)
+            return g_user_brk;
+        if (a1 < M4K64_USER_HEAP_BASE || a1 > M4K64_USER_HEAP_LIMIT)
+            return (u64)-1;
+        g_user_brk = a1;
+        return g_user_brk;
+    case M4K64_SYS_YIELD:
+        g_u64_yields++;
+        return 0ULL;
+    case M4K64_SYS_UNAME: {
+        g_u64_unames++;
+        if (!user64_valid_buf(a1, a2))
+            return (u64)M4K64_EFAULT;
+        static const char ustr[] = "M4KK1-amd64";
+        u64 n = 0;
+        while (ustr[n] && n + 1 < a2) {
+            ((char *)a1)[n] = ustr[n];
+            n++;
+        }
+        if (a2 > 0)
+            ((char *)a1)[n] = '\0';
+        return n;
+    }
+    case M4K64_SYS_EXIT:
+        user64_exit_to_kernel(a1);
+    default:
+        return (u64)M4K64_ENOSYS;
+    }
+}
+
 /* ── kernel entry ── */
 
 void kmain64(u64 mb_info, u64 mb_magic)
@@ -485,6 +774,73 @@ void kmain64(u64 mb_info, u64 mb_magic)
         print_dec(io_ver);
         print("\n");
         check("ioapic-present", io_ver != 0 && io_ver != 0xFF);
+    }
+
+    /* ── M3: amd64 Ring 3 Userspace ABI (TSS + SYSCALL/SYSRET + ELF64 PIE) ── */
+    {
+        tss64_init();
+        u16 tr = 0;
+        __asm__ volatile("str %0" : "=r"(tr));
+        check_eq("user64-tss-ltr", M4K64_SEL_TSS, (u64)tr);
+
+        syscall64_init();
+        u64 efer = rdmsr(0xC0000080u);
+        u64 lstar = rdmsr(0xC0000082u);
+        check("user64-syscall-msr", (efer & 1ULL) && lstar == (u64)syscall64_entry);
+
+        user64_map_region();
+        u64 uentry = 0;
+        int lrc = user64_load_pie(user64_test_elf, (u64)user64_test_elf_len, &uentry);
+        check("user64-elf64-loaded", lrc == 0 && uentry >= M4K64_USER_BASE);
+
+        if (lrc == 0) {
+            g_user_brk = M4K64_USER_HEAP_BASE;
+            u64 exit_code = enter_user64(uentry, M4K64_USER_STACK_TOP);
+            check_eq("user64-ring3-exit42", 42ULL, exit_code);
+            check("user64-syscall-getpid", g_u64_getpids >= 1ULL);
+            check("user64-syscall-write",  g_u64_writes >= 1ULL);
+            check("user64-syscall-brk",    g_u64_brks >= 2ULL && g_user_brk == M4K64_USER_HEAP_BASE + 4096ULL);
+            check("user64-syscall-uname",  g_u64_unames >= 1ULL);
+        }
+
+        /* ── E3: Load independent ELF64 files from Multiboot initrd64.tar ── */
+        m4k_rfs_init(&g_ramfs);
+        for (int i = 0; i < 4; i++)
+            g_dlibs[i].in_use = 0;
+        int initrd_files = 0;
+        if (mb_magic == 0x2BADB002ULL && mb_info != 0) {
+            const struct mb1_info *mbi = (const struct mb1_info *)mb_info;
+            if ((mbi->flags & (1U << 3)) && mbi->mods_count > 0 && mbi->mods_addr != 0) {
+                const struct mb1_mod *mod = (const struct mb1_mod *)(u64)mbi->mods_addr;
+                if (mod->mod_end > mod->mod_start) {
+                    initrd_files = m4k_rfs_mount_tar(
+                        &g_ramfs,
+                        (const u8 *)(u64)mod->mod_start,
+                        (u64)(mod->mod_end - mod->mod_start));
+                }
+            }
+        }
+        print("initrd64 files=");
+        print_dec((u64)initrd_files);
+        print("\n");
+        check("user64-initrd-mounted", initrd_files >= 4);
+
+        int sh_idx = m4k_rfs_find(&g_ramfs, "/bin/sh64");
+        check("user64-sh64-found", sh_idx >= 0);
+        if (sh_idx >= 0) {
+            u64 sh_entry = 0;
+            int sh_rc = user64_load_pie(g_ramfs.files[sh_idx].data,
+                                        g_ramfs.files[sh_idx].size, &sh_entry);
+            check("user64-sh64-loaded", sh_rc == 0 && sh_entry >= M4K64_USER_BASE);
+            if (sh_rc == 0) {
+                g_user_brk = M4K64_USER_HEAP_BASE;
+                u64 sh_exit = enter_user64(sh_entry, M4K64_USER_STACK_TOP);
+                check_eq("user64-sh64-exit0", 0ULL, sh_exit);
+                check("user64-file-io", g_u64_opens >= 3ULL && g_u64_reads >= 3ULL);
+                check("user64-child-spawn", g_u64_spawns >= 1ULL);
+                check("user64-dlopen-lf", g_u64_dlopens >= 1ULL);
+            }
+        }
     }
 
     /* ── page-fault delivery: IDT gate + CR2 + handler ── */

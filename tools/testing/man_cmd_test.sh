@@ -13,7 +13,7 @@ ISO=$(ls output/m4kk1_*.iso | head -1)
 echo "built: $ISO"
 
 { sleep 18; printf 'root\n'; sleep 2; printf '123456\n'; sleep 4; printf 'man ls\n'; sleep 5; printf 'man man\n'; sleep 5; printf 'man -l\n'; sleep 5; } | \
-timeout 50 qemu-system-i386 -cdrom "$ISO" -m 512 \
+timeout 50 qemu-system-i386 -cdrom "$ISO" -m 2048 \
     -nographic -serial mon:stdio -no-reboot -display none > "$LOG" 2>&1
 
 echo "=== man install ==="

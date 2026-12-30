@@ -504,9 +504,9 @@ int musr_pkg_update(const char *package_name)
     }
 
     printf("Updating package: %s\n", package_name);
-    printf("Package update not yet implemented\n");
+    printf("Error: Package update is not yet supported\n");
 
-    return 0;
+    return -1;
 }
 
 int musr_pkg_cleanup(void)

@@ -34,7 +34,7 @@ def main():
             "qemu-system-i386",
             "-boot", "d",
             "-cdrom", ISO,
-            "-m", "512",
+            "-m", "2048",
             "-display", "none",
             "-serial", "file:" + SER,
             "-monitor", "unix:%s,server=on,nowait" % MON,

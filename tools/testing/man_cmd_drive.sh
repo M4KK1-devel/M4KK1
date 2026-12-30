@@ -11,7 +11,7 @@ echo "iso: $ISO"
   printf 'man ls\n'; sleep 6;
   printf 'man man\n'; sleep 5;
   printf 'man -l\n'; sleep 5; } | \
-timeout 70 qemu-system-i386 -cdrom "$ISO" -m 512 \
+timeout 70 qemu-system-i386 -cdrom "$ISO" -m 2048 \
     -nographic -serial mon:stdio -no-reboot -display none > "$LOG" 2>&1
 
 echo "=== man ls ==="

@@ -48,7 +48,7 @@ def main():
             "qemu-system-i386",
             "-boot", "d",
             "-cdrom", ISO,
-            "-m", "512",
+            "-m", "2048",
             "-display", "none",
             "-serial", "file:/tmp/sprach_serial.log",
             "-monitor", "unix:%s,server=on,nowait" % MON,

@@ -1,11 +1,12 @@
-.\" M4KK1 4P1 - ping.1
-.TH PING 1 "2026-09-05" "M4KK1 1.0" "M4KK1 用户命令"
+.TH PING 1 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 ping \- 测试网络连通性
 .SH 概要
 .B ping
 [\fI参数\fR]
 .SH 描述
+先用 ifconfig 检查接口，再分别验证地址连通性与名称解析。
+.PP
 .B ping \fIip\fR
 .TP
 向目标 IP 发送 ICMP 回显请求并报告往返时间。

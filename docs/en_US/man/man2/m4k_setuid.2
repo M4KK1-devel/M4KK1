@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_setuid.2
-.TH M4K_SETUID 2 "2026-07-22" "M4KK1 1.0" "M4KK1 System Calls"
+.TH M4K_SETUID 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH NAME
 m4k_setuid \- set user ID
 .SH SYNOPSIS
 .nf
-#include <m4k/syscall.h>
-int m4k_setuid(uid_t uid);
+int m4k_setuid(uint32_t u);
 .fi
 .SH DESCRIPTION
 Set the real UID and effective UID of the calling process.
@@ -18,3 +16,5 @@ Caller lacks privilege
 .SH SEE ALSO
 .BR m4k_getuid (2),
 .BR m4k_setgid (2)
+.SH ENTRY POINT
+i386 / int 0x4D / M4K_SYS_SETUID (0x4D000024)

@@ -10,9 +10,9 @@
  *       mix — a real accounting syscall does not exist yet; the
  *       value genuinely varies with the process mix.
  *
- * Keys:  q/Esc close, r manual refresh, f focus search field,
- *       typing filters the process list, Backspace edits filter,
- *       Up/Down move selection, k kill the selected process.
+ * Keys:  q/Esc close, r manual refresh.  Typing anywhere filters the
+ *       process list (there is no separate focus mode), Backspace
+ *       edits the filter, Up/Down move selection, k kills it.
  * Click: row select; [Kill] kills the selection; [Refresh]
  *       rescans immediately (clicks arrive as 0xF1,lx,ly bytes
  *       in the key mailbox, same protocol as fm).
@@ -22,6 +22,7 @@
  */
 
 #include "guiapp.h"
+#include "../lib/sf_symbols.h"
 #include <stdlib.h>   /* m4k_libc: heap_stats() (hardened allocator) */
 
 int out_fd = 1;
@@ -31,7 +32,7 @@ char cwd[256] = "/";
 #define SM_W    460
 #define SM_H    340
 
-#define SM_MB_ADDR    0x00690000u
+#define SM_MB_ADDR    0x04048000u
 #define SM_MB_MAGIC   0x53594D31u   /* "SYM1" */
 
 #define SM_PROCS_MAX  64
@@ -60,7 +61,6 @@ char cwd[256] = "/";
 #define SM_NAME_MAX   ((SM_COL_ST - SM_COL_NAME - 6) / 6)
 #define SM_HEAP_Y     (SM_H - 70)
 
-static uint32_t sm_buf[SM_W * SM_H];
 
 static struct ga_app app = {
     .w = SM_W, .h = SM_H,
@@ -201,28 +201,50 @@ static void sm_kill_sel(void)
 }
 
 /* ── render ── */
+static void sm_icon_btn(int x, int y, int w, int h, int sf_id,
+                        const char *lbl, int state)
+{
+    int tw = ga_strlen(lbl) * 6;
+    int tx = x + (w - (16 + tw)) / 2;
+    uint32_t fg = (state == GA_BTN_DISABLED) ? UA_LABEL3
+                : (state == GA_BTN_PRESSED) ? UA_LABEL_ON_BLUE : UA_LABEL;
+    ga_button_state(&app, x, y, w, h, 0, state, 0);
+    sf_draw(app.buf, SM_W, SM_H, tx, y + (h - SF_SIZE) / 2, sf_id, fg);
+    ga_str(&app, tx + 16, y + (h - 7) / 2, lbl, fg);
+}
+
 static void sm_render(void)
 {
+    int dark = (int)ua_theme_id();
     ga_rect(&app, 0, 0, SM_W, SM_H, UA_WINDOW_BG);
     ga_chrome(&app, "System Monitor");
 
+    ua_fill_round(app.buf, app.w, app.h, SM_LIST_X, GA_TITLE_H + 2,
+                  SM_LIST_W, SM_LIST_H + 12, UA_R_CARD, UA_WELL);
+    ua_vgrad_rect(app.buf, app.w, app.h, SM_LIST_X + 1, GA_TITLE_H + 3,
+                  SM_LIST_W - 2, 11,
+                  dark ? 0x0032353Bu : 0x00F3F3F3u,
+                  dark ? 0x0026292Eu : 0x00DEDEDEu);
+    ua_hline(app.buf, app.w, app.h, SM_LIST_X + 1, SM_LIST_Y - 1,
+             SM_LIST_W - 2, UA_SEP);
     ga_str(&app, SM_COL_PID,  GA_TITLE_H + 5, "PID",  UA_LABEL2);
     ga_str(&app, SM_COL_NAME, GA_TITLE_H + 5, "NAME", UA_LABEL2);
     ga_str(&app, SM_COL_ST,   GA_TITLE_H + 5, "ST",   UA_LABEL2);
 
-    ua_fill_round(app.buf, app.w, app.h, SM_LIST_X, SM_LIST_Y,
-                  SM_LIST_W, SM_LIST_H, UA_R_CARD, UA_WELL);
     int rows = SM_LIST_H / SM_ROW_H;
+    int drawn = 0;
     for (int r = 0; r < rows; r++) {
         int pi = proc_at(r);
         if (pi < 0)
             break;
+        drawn++;
         int y = SM_LIST_Y + r * SM_ROW_H;
         uint32_t fg = UA_LABEL;
         if (pi == sel) {
-            ga_rect(&app, SM_LIST_X + 1, y, SM_LIST_W - 2,
-                    SM_ROW_H, UA_BLUE_TINT2);
-            fg = UA_LABEL;
+            ua_fill_round_grad(app.buf, app.w, app.h, SM_LIST_X + 2, y,
+                               SM_LIST_W - 4, SM_ROW_H, 3, UA_AQUA_TOP,
+                               UA_AQUA_BOT, 0x00245AA0u, 110);
+            fg = UA_LABEL_ON_BLUE;
         }
         char b[12];
         ga_itoa((int)procs[pi].pid, b);
@@ -234,17 +256,28 @@ static void sm_render(void)
                 : procs[pi].state == 3 ? 'Z' : 'W';
         ga_char(&app, SM_COL_ST, y + 3, st, fg);
     }
+    if (!drawn)
+        ga_str(&app, SM_LIST_X + 12, SM_LIST_Y + 24,
+               "No matching processes", UA_LABEL3);
+    ua_stroke_round(app.buf, app.w, app.h, SM_LIST_X, GA_TITLE_H + 2,
+                    SM_LIST_W, SM_LIST_H + 12, UA_R_CARD, UA_SEP);
 
-    /* filter box */
-    ga_rect(&app, SM_LIST_X, SM_LIST_Y + SM_LIST_H + 4,
-            SM_LIST_W, 14, UA_WELL);
-    if (filter_len) {
-        filter[filter_len] = 0;
-        ga_str(&app, SM_LIST_X + 2, SM_LIST_Y + SM_LIST_H + 7,
-               filter, UA_LABEL);
-    } else {
-        ga_str(&app, SM_LIST_X + 2, SM_LIST_Y + SM_LIST_H + 7,
-               "filter: press f", UA_LABEL3);
+    /* filter capsule */
+    {
+        int fy = SM_LIST_Y + SM_LIST_H + 4;
+        ua_fill_round(app.buf, app.w, app.h, SM_LIST_X, fy,
+                      SM_LIST_W, 16, 8, UA_WELL);
+        ua_stroke_round(app.buf, app.w, app.h, SM_LIST_X, fy,
+                        SM_LIST_W, 16, 8, UA_SEP);
+        sf_draw(app.buf, app.w, app.h, SM_LIST_X + 4, fy + 1,
+                SF_SEARCH, UA_LABEL3);
+        if (filter_len) {
+            filter[filter_len] = 0;
+            ga_str(&app, SM_LIST_X + 21, fy + 4, filter, UA_LABEL);
+        } else {
+            ga_str(&app, SM_LIST_X + 21, fy + 4, "filter: type to search",
+                   UA_LABEL3);
+        }
     }
 
     /* graphs */
@@ -294,11 +327,17 @@ static void sm_render(void)
         ga_str(&app, SM_LIST_X, hy, b, UA_LABEL2);
     }
 
-    /* buttons */
-    ga_button(&app, SM_BTN_KILL_X, SM_BTN_KILL_Y, 60, 18,
-              "Kill", 0);
-    ga_button(&app, SM_BTN_KILL_X + 66, SM_BTN_KILL_Y, 70, 18,
-              "Refresh", 0);
+    /* buttons: Kill only acts on a selected, foreign process.  A live
+     * button that silently returns on click is worse than no button. */
+    int can_kill = sel >= 0 && sel < n_procs
+                && procs[sel].pid != (uint32_t)m4k_getpid();
+    sm_icon_btn(SM_BTN_KILL_X, SM_BTN_KILL_Y, 60, 18, SF_XMARK,
+                "Kill", can_kill ? GA_BTN_NORMAL : GA_BTN_DISABLED);
+    sm_icon_btn(SM_BTN_KILL_X + 66, SM_BTN_KILL_Y, 70, 18, SF_SWITCH_2,
+                "Refresh", GA_BTN_NORMAL);
+    if (!can_kill)
+        ga_str(&app, SM_BTN_KILL_X + 146, SM_BTN_KILL_Y + 5,
+               sel < 0 ? "select a process" : "self", UA_LABEL3);
 
     /* summary footer */
     char b[64];
@@ -321,11 +360,14 @@ static void sm_render(void)
      * when apps sleep/poll. */
     APPEND(" sleep ");
     strcat_num(b, o, (int)sinfo.timer_waiters);
-    /* Inset + rounded: a square status strip inside a rounded window
-     * collides with the window's own corners at the bottom. */
-    ua_fill_round(app.buf, app.w, app.h, 4, SM_H - 24, SM_W - 8, 18,
-                  UA_R_CARD, UA_SIDEBAR);
-    ga_str(&app, 10, SM_H - 19, b, UA_LABEL);
+    /* Inset + rounded Mavericks status pill */
+    ua_fill_round_grad(app.buf, app.w, app.h, 4, SM_H - 24, SM_W - 8, 18,
+                       UA_R_CARD,
+                       dark ? 0x002B2E34u : 0x00F3F3F5u,
+                       dark ? 0x00202228u : 0x00E0E2E6u, UA_SEP,
+                       dark ? 20 : 180);
+    sf_draw(app.buf, app.w, app.h, 8, SM_H - 22, SF_DESKTOP, UA_BLUE);
+    ga_str(&app, 26, SM_H - 19, b, UA_LABEL);
 }
 
 /* ── click at window-local (lx,ly) ── */
@@ -356,7 +398,7 @@ static void sm_click(int lx, int ly)
 void _start(void)
 {
     ser_puts("[SYSMON] starting\n");
-    app.buf = sm_buf;
+    app.buf = ga_surface_pixels(SM_W, SM_H);
     if (ga_init(&app) != 0) {
         ser_puts("[SYSMON] copland not ready\n");
         m4k_exit(1);

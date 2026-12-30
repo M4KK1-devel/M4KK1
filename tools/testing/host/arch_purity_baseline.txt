@@ -1,12 +1,9 @@
-# arch purity baseline — generated 2026-11-21T03:19:40Z
+# arch purity baseline — generated 2026-12-08T19:05:55Z
 # file<TAB>count of raw x86 constructs in non-hardware layers.
 # Regenerate: tools/testing/host/check_arch_purity.sh --update-baseline
 # This list is technical debt to be paid down by the HAL work,
 # not a licence to add more.
-sys/src/include/kernel.h	10
-sys/src/kernel/execve.c	2
-sys/src/kernel/process.c	7
-sys/src/kernel/shell.c	10
-sys/src/kernel/syscall.c	11
-sys/src/kernel/syscall_m4k.c	2
-sys/src/lib/string.c	2
+sys/src/kernel/execve.c	1
+sys/src/kernel/process.c	6
+sys/src/kernel/syscall.c	5
+sys/src/kernel/syscall_m4k.c	1

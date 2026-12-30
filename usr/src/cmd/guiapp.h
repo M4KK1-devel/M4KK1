@@ -3,7 +3,7 @@
  * M4KK1 4P1 - usr/src/cmd/guiapp.h
  * Description: Common header for standalone Copland client apps
  *              (clock, logview, info, automission, backup, ...).
- *              Provides the 5x7 font, clipped draw helpers, surface
+ *              Provides desktop typography, clipped draw helpers, surface
  *              claim loop, key-mailbox ring, and the click-close
  *              chrome convention used by /bin/fm and /bin/calcg.
  *
@@ -27,6 +27,24 @@
  * tokens live in one header rather than being re-guessed per app. */
 #include "../lib/ui_apple.h"
 
+/* ── Pixel buffer in the surface arena (passby / MMU) ──
+ * A client's pixels live in a private 4 MiB slot of the kernel's
+ * surface arena (m4k_surface_alloc), not in this process's .bss.
+ * Address spaces are private page tables now, so a buffer in .bss is
+ * invisible to Copland and Sprach; a slot in the arena is readable by
+ * the compositor and by nobody else.  The arena page is zero on
+ * first touch.  Exits the process when the arena is exhausted. */
+static uint32_t *ga_surface_pixels(uint32_t w, uint32_t h)
+{
+    uint32_t va = m4k_surface_alloc(w * h * sizeof(uint32_t));
+    if (!va) {
+        ser_puts("ga: surface_alloc failed\n");
+        m4k_exit(1);
+    }
+    return (uint32_t *)(uintptr_t)va;
+}
+
+
 /* Globals required by m4sh.h (every app defines these) */
 extern int out_fd;
 extern char cwd[256];
@@ -34,23 +52,8 @@ extern char cwd[256];
 /* ── app geometry conventions ── */
 #define GA_TITLE_H     UA_TITLE_H   /* 20: Apple window titlebar */
 #define GA_CLOSE_W     12           /* legacy: no longer painted   */
-#define GA_ROW_H       10          /* 5x7 text line pitch */
+#define GA_ROW_H       10          /* legacy compact row pitch */
 
-/* ══════════════ tiny 5x7 font (same table as calc/fm) ══════════════ */
-static const uint8_t ga_font5x7[96][5] = {
-    {0,0,0,0,0},{0,0,95,0,0},{0,7,0,7,0},{20,127,20,127,20},{36,42,127,42,18},{35,19,8,100,98},{54,73,85,34,80},{0,5,3,0,0},
-    {0,28,34,65,0},{0,65,34,28,0},{20,8,62,8,20},{8,8,62,8,8},{0,80,48,0,0},{8,8,8,8,8},{0,96,96,0,0},{64,48,8,6,1},
-    {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{34,65,73,73,54},{24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
-    {54,73,73,73,54},{6,73,73,73,62},{0,54,54,0,0},{0,86,54,0,0},{8,20,34,65,0},{20,20,20,20,20},{0,65,34,20,8},{2,1,81,9,6},
-    {50,73,121,65,62},{126,9,9,9,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,65,62},{127,73,73,73,65},{127,9,9,9,1},{62,65,73,73,122},
-    {127,8,8,8,127},{0,65,127,65,0},{32,64,65,63,1},{127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},{127,2,4,8,127},{62,65,65,65,62},
-    {127,9,9,9,6},{62,65,81,33,94},{127,9,25,41,70},{70,73,73,73,49},{1,1,127,1,1},{63,64,64,64,63},{31,32,64,32,31},{127,32,24,32,127},
-    {99,20,8,20,99},{3,4,120,4,3},{97,81,73,69,67},{0,127,65,65,0},{1,6,8,48,64},{0,65,65,127,0},{4,2,1,2,4},{64,64,64,64,64},
-    {0,1,2,4,0},{32,84,84,84,120},{127,68,68,68,56},{56,68,68,68,40},{56,68,68,68,127},{56,84,84,84,24},{8,126,9,1,2},{12,82,82,82,62},
-    {127,4,4,4,120},{0,68,125,64,0},{32,64,68,61,0},{127,16,40,68,0},{0,65,127,64,0},{124,4,120,4,120},{124,4,4,4,120},{56,68,68,68,56},
-    {124,20,20,20,8},{8,20,20,20,124},{124,8,4,4,8},{72,84,84,84,36},{4,63,68,64,32},{60,64,64,32,124},{28,32,64,32,28},{60,64,48,64,60},
-    {68,40,16,40,68},{12,80,80,80,60},{68,100,84,76,68},{8,54,65,65,0},{0,0,127,0,0},{0,65,65,54,8},{2,1,2,4,2},{0,0,0,0,0},
-};
 
 /* ── generic key mailbox (Sprach writes, app drains) ── */
 #define GA_MAILBOX_SIZE 64
@@ -76,7 +79,17 @@ struct ga_app {
     volatile struct ga_mailbox *mb;
     uint32_t *buf;          /* app pixel buffer (app allocates) */
     int slot;               /* copland surface slot */
+    /* M2: optional resize headroom & theme tracking (0 = legacy fixed) */
+    int stride;
+    int max_w, max_h;
+    uint32_t last_theme;
+    uint32_t last_generation;
 };
+
+/* Adaptive input-burst counter: bumped on every key, pointer, wheel, or
+ * repaint event so ga_wait() yields immediately (<1 ms wakeup) during active
+ * interaction and caps idle event-loop sleep to <= 8 ms. */
+static uint32_t ga_hot_burst;
 
 /**
  * ga_init - claim a Copland surface and register the key mailbox.
@@ -130,6 +143,106 @@ static int ga_init(struct ga_app *pApp)
      * compositor does the clipping and the shadow. */
     pApp->shm->surfaces[pApp->slot].radius = UA_R_WINDOW;
     pApp->shm->surfaces[pApp->slot].shadow = 6;
+    if (pApp->stride > 0)
+        pApp->shm->surfaces[pApp->slot].buffer_stride = (uint32_t)pApp->stride;
+    pApp->last_theme = shm_ui_theme();
+    pApp->last_generation = copland_shm_get()->ui_generation;
+    return 0;
+}
+
+/**
+ * ga_set_source - Attach source file & line metadata to our Copland surface
+ * so Ctrl+Shift+Right-Click in Sprach opens Altr directly at the widget/app source.
+ */
+static void ga_set_source(struct ga_app *pApp, const char *file, uint32_t line)
+{
+    if (!pApp || !pApp->shm || pApp->slot < 0 || !file)
+        return;
+    struct copland_surface *s = &pApp->shm->surfaces[pApp->slot];
+    int i = 0;
+    while (file[i] && i < (int)sizeof(s->src_file) - 1) {
+        s->src_file[i] = file[i];
+        i++;
+    }
+    s->src_file[i] = '\0';
+    s->src_line = line;
+}
+
+#define ga_bind_source(app_var) ga_set_source(&(app_var), __FILE__, (uint32_t)__LINE__)
+
+/**
+ * ga_enable_resize - Opt a guiapp surface into live WM corner-drag resize.
+ * Caller must have allocated pApp->buf with size max_w * max_h and set
+ * pApp->stride = max_w before ga_init (or we announce buffer_stride here).
+ */
+static void ga_enable_resize(struct ga_app *pApp, int min_w, int min_h,
+                             int max_w, int max_h)
+{
+    if (!pApp || !pApp->shm || pApp->slot < 0)
+        return;
+    struct copland_surface *s = &pApp->shm->surfaces[pApp->slot];
+    pApp->max_w = max_w;
+    pApp->max_h = max_h;
+    if (pApp->stride < max_w)
+        pApp->stride = max_w;
+    s->buffer_stride = (uint32_t)pApp->stride;
+    s->min_w = min_w;
+    s->min_h = min_h;
+    s->max_w = max_w;
+    s->max_h = max_h;
+    s->flags |= COPLAND_SURF_RESIZABLE;
+}
+
+/**
+ * ga_sync_resize - Poll whether the WM resized our surface; updates pApp->w/h.
+ * Returns 1 if geometry changed (caller should re-render and ga_flip).
+ */
+static int ga_sync_resize(struct ga_app *pApp)
+{
+    if (!pApp || !pApp->shm || !pApp->buf)
+        return 0;
+    if (pApp->slot < 0 || pApp->slot >= COPLAND_MAX_SURFACES
+        || !pApp->shm->surfaces[pApp->slot].in_use
+        || pApp->shm->surfaces[pApp->slot].buffer_ptr
+               != (uint32_t)(uintptr_t)pApp->buf) {
+        int found = -1;
+        for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+            if (pApp->shm->surfaces[i].in_use
+                && pApp->shm->surfaces[i].buffer_ptr
+                       == (uint32_t)(uintptr_t)pApp->buf) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0)
+            return 0;
+        pApp->slot = found;
+    }
+    struct copland_surface *s = &pApp->shm->surfaces[pApp->slot];
+    if ((s->flags & COPLAND_SURF_RESIZED) || s->w != pApp->w || s->h != pApp->h) {
+        int nw = s->w, nh = s->h;
+        if (pApp->max_w > 0 && nw > pApp->max_w) nw = pApp->max_w;
+        if (pApp->max_h > 0 && nh > pApp->max_h) nh = pApp->max_h;
+        if (nw > 0 && nh > 0) {
+            pApp->w = nw;
+            pApp->h = nh;
+        }
+        s->flags &= ~COPLAND_SURF_RESIZED;
+        return 1;
+    }
+    return 0;
+}
+
+/** ga_theme_changed - 1 when global Light/Dark ui_theme toggled since last check. */
+static int ga_theme_changed(struct ga_app *pApp)
+{
+    uint32_t cur = shm_ui_theme();
+    uint32_t generation = copland_shm_get()->ui_generation;
+    if (cur != pApp->last_theme || generation != pApp->last_generation) {
+        pApp->last_generation = generation;
+        pApp->last_theme = cur;
+        return 1;
+    }
     return 0;
 }
 
@@ -172,8 +285,19 @@ static int ga_dead(struct ga_app *pApp)
 {
     if (!pApp->shm || !pApp->buf)
         return 1;
-    return copland_client_alive(pApp->shm, &pApp->slot,
-                                (uint32_t)(uintptr_t)pApp->buf) ? 0 : 1;
+    if (!copland_client_alive(pApp->shm, &pApp->slot,
+                              (uint32_t)(uintptr_t)pApp->buf)) {
+        if (pApp->slot >= 0 && pApp->slot < COPLAND_MAX_SURFACES &&
+            pApp->shm->surfaces[pApp->slot].in_use &&
+            pApp->shm->surfaces[pApp->slot].buffer_ptr ==
+                (uint32_t)(uintptr_t)pApp->buf) {
+            copland_cmd_push(pApp->shm, COPLAND_CMD_DESTROY_SURFACE,
+                             pApp->slot, 0, 0, 0, 0, 0);
+            pApp->shm->dirty = 1;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /**
@@ -185,11 +309,14 @@ static int ga_getkey(struct ga_app *pApp)
         return -1;
     unsigned char ch = pApp->mb->buf[pApp->mb->read_idx];
     pApp->mb->read_idx = (pApp->mb->read_idx + 1) % GA_MAILBOX_SIZE;
+    ga_hot_burst = 4u;
     return ch;
 }
 
 /**
- * ga_flip - mark the whole surface dirty so copland re-composites.
+ * ga_flip - mark this window's surface rect dirty so Copland re-composites
+ * incrementally (only this window's bounds instead of a 1.92 MB full-screen
+ * redraw).  Falls back to shm->dirty=1 only if geometry is uninitialized.
  */
 static void ga_flip(struct ga_app *pApp)
 {
@@ -203,9 +330,13 @@ static void ga_flip(struct ga_app *pApp)
         if (ga_relocate(pApp) < 0)
             return;                /* surface gone: nothing to damage */
     s = &pApp->shm->surfaces[pApp->slot];
-    s->dmg_x = s->x; s->dmg_y = s->y;
-    s->dmg_w = s->w; s->dmg_h = s->h;
-    pApp->shm->dirty = 1;
+    if (s->w > 0 && s->h > 0) {
+        s->dmg_x = s->x; s->dmg_y = s->y;
+        s->dmg_w = s->w; s->dmg_h = s->h;
+    } else {
+        pApp->shm->dirty = 1;
+    }
+    ga_hot_burst = 4u;
 }
 
 /* ── Pointer events ──
@@ -222,12 +353,16 @@ static void ga_flip(struct ga_app *pApp)
  * pixels, buttons uses 1=left 2=right 4=middle.  A press is a new seq
  * with buttons != 0; the release is a new seq with buttons == 0 at the
  * same coordinates. */
-#define GA_MOUSE_ADDR 0x006F0000u
+#define GA_MOUSE_ADDR 0x04030000u
 
 struct ga_mouse_ev {
-    volatile uint32_t seq;
-    volatile int32_t  x, y;
-    volatile uint32_t buttons;
+    volatile uint32_t seq;        /* +0x00: bumps on button/move event      */
+    volatile int32_t  x, y;       /* +0x04, +0x08: window-local pixels      */
+    volatile uint32_t buttons;    /* +0x0C: 1=left 2=right 4=middle         */
+    volatile int32_t  dz;         /* +0x10: last wheel delta (>0 down, <0 up) */
+    volatile uint32_t wheel_seq;  /* +0x14: bumps on every wheel event      */
+    volatile int32_t  wheel_acc;  /* +0x18: per-focus signed wheel sum      */
+    volatile uint32_t target_buf; /* +0x1C: focused client buffer_ptr       */
 };
 
 /**
@@ -246,36 +381,116 @@ static int ga_mouse(int32_t *x, int32_t *y, uint32_t *buttons)
     if (x) *x = m->x;
     if (y) *y = m->y;
     if (buttons) *buttons = m->buttons;
+    ga_hot_burst = 4u;
     return 1;
 }
 
-/* ── clipped draw helpers into app->buf ── */
+/**
+ * ga_mouse_wheel_for - return accumulated signed wheel delta (>0 down, <0 up)
+ * delivered to pApp since the last call, or 0 if none.  Zero dropped ticks and
+ * zero cross-app leakage across focus switches.
+ */
+static int ga_mouse_wheel_for(const struct ga_app *pApp)
+{
+    static uint32_t seen_seq;
+    static int32_t  seen_acc;
+    static uint32_t seen_buf;
+    static int      inited;
+    volatile struct ga_mouse_ev *m =
+        (volatile struct ga_mouse_ev *)GA_MOUSE_ADDR;
+    uint32_t my_buf = (pApp && pApp->buf) ? (uint32_t)(uintptr_t)pApp->buf : 0u;
+    uint32_t tbuf = m->target_buf;
+    uint32_t wseq = m->wheel_seq;
+    int32_t  wacc = m->wheel_acc;
+
+    if (!inited) {
+        seen_seq = wseq;
+        seen_acc = wacc;
+        seen_buf = tbuf;
+        inited = 1;
+        return 0;
+    }
+    if (my_buf && tbuf && tbuf != my_buf) {
+        seen_buf = 0u;
+        return 0;
+    }
+    if (wseq == seen_seq)
+        return 0;
+    int32_t d = (seen_buf == tbuf && tbuf != 0u) ? (wacc - seen_acc) : wacc;
+    seen_seq = wseq;
+    seen_acc = wacc;
+    seen_buf = tbuf;
+    if (d != 0)
+        ga_hot_burst = 4u;
+    return (int)d;
+}
+
+/**
+ * ga_mouse_wheel - convenience 0-arg wheel delta poll (accumulated signed dz).
+ */
+static int ga_mouse_wheel(void)
+{
+    return ga_mouse_wheel_for((const struct ga_app *)0);
+}
+
+/**
+ * ga_mouse_ex - combined pointer + wheel poll.  Returns 1 if either a pointer
+ * event or a wheel event arrived since the last call.
+ */
+static int ga_mouse_ex(const struct ga_app *pApp, int32_t *x, int32_t *y,
+                       uint32_t *buttons, int32_t *dz)
+{
+    int got_ptr = ga_mouse(x, y, buttons);
+    int w = ga_mouse_wheel_for(pApp);
+    if (dz)
+        *dz = w;
+    if (!got_ptr && w != 0) {
+        volatile struct ga_mouse_ev *m =
+            (volatile struct ga_mouse_ev *)GA_MOUSE_ADDR;
+        if (x) *x = m->x;
+        if (y) *y = m->y;
+        if (buttons) *buttons = m->buttons;
+    }
+    return (got_ptr || w != 0) ? 1 : 0;
+}
+
+/* ── clipped draw helpers into app->buf (stride-aware for live resize) ── */
+
+static inline int ga_stride(const struct ga_app *pApp)
+{
+    return pApp->stride > 0 ? pApp->stride : pApp->w;
+}
 
 static void ga_rect(struct ga_app *pApp, int x, int y,
                     int w, int h, uint32_t c)
 {
+    int st = ga_stride(pApp);
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > pApp->w) w = pApp->w - x;
     if (y + h > pApp->h) h = pApp->h - y;
-    for (int yy = y; yy < y + h; yy++)
-        for (int xx = x; xx < x + w; xx++)
-            pApp->buf[yy * pApp->w + xx] = c;
+    if (w <= 0 || h <= 0)
+        return;
+    for (int yy = y; yy < y + h; yy++) {
+        uint32_t *dst = &pApp->buf[yy * st + x];
+        int rem = w;
+        while (rem >= 4) {
+            dst[0] = c; dst[1] = c; dst[2] = c; dst[3] = c;
+            dst += 4;
+            rem -= 4;
+        }
+        while (rem-- > 0)
+            *dst++ = c;
+    }
 }
 
-static void ga_char(struct ga_app *pApp, int x, int y,
-                    char ch, uint32_t c)
-{
-    if (ch < 32 || ch > 126 || x < 0 || y < 0 ||
-        x + 5 > pApp->w || y + 7 > pApp->h)
-        return;
-    const uint8_t *g = ga_font5x7[ch - 32];
-    for (int col = 0; col < 5; col++) {
-        uint8_t bits = g[col];
-        for (int row = 0; row < 7; row++)
-            if (bits & (1u << row))
-                pApp->buf[(y + row) * pApp->w + x + col] = c;
-    }
+#define M4K_UI_HEADING
+#define M4K_UI_CLIENT
+#include "../lib/ui_text.h"
+
+static void ga_char(struct ga_app *pApp, int x, int y, char ch, uint32_t c) {
+	char text[2] = {ch, 0};
+	musr_ui_text(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, text, 1, c, 0);
 }
 
 static int ga_strlen(const char *s)
@@ -288,15 +503,13 @@ static int ga_strlen(const char *s)
 static void ga_str(struct ga_app *pApp, int x, int y,
                    const char *s, uint32_t c)
 {
-    for (int i = 0; s && s[i]; i++)
-        ga_char(pApp, x + i * 6, y, s[i], c);
+	musr_ui_text(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, s, -1, c, 0);
 }
 
 static void ga_str_clip(struct ga_app *pApp, int x, int y,
                         const char *s, int maxch, uint32_t c)
 {
-    for (int i = 0; s && s[i] && i < maxch; i++)
-        ga_char(pApp, x + i * 6, y, s[i], c);
+	musr_ui_text(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, s, maxch, c, 0);
 }
 
 static void ga_itoa(int v, char *out)
@@ -312,17 +525,8 @@ static void ga_itoa(int v, char *out)
     out[o] = 0;
 }
 
-/* Bold by double-strike: the 5x7 face has no weight of its own, so a
- * bold title is the same glyphs drawn twice with a one-pixel offset.
- * That is also how every label hierarchy in this system is built —
- * one face, hierarchy from weight and colour. */
-static void ga_str_bold(struct ga_app *pApp, int x, int y,
-                        const char *s, uint32_t c)
-{
-    for (int i = 0; s && s[i]; i++) {
-        ga_char(pApp, x + i * 6, y, s[i], c);
-        ga_char(pApp, x + i * 6 + 1, y, s[i], c);
-    }
+static void ga_str_bold(struct ga_app *pApp, int x, int y, const char *s, uint32_t c) {
+	musr_ui_text(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, s, -1, c, 1);
 }
 
 /**
@@ -342,32 +546,28 @@ static void ga_str_bold(struct ga_app *pApp, int x, int y,
 static int ga_chrome(struct ga_app *pApp, const char *title)
 {
     int cy = GA_TITLE_H / 2;
-    int n, tw;
+    int st = ga_stride(pApp);
+    ua_aqua_titlebar(pApp->buf, st, pApp->h, 0, 0, pApp->w, GA_TITLE_H);
+    for (int i = 0; i < 3; i++)
+        ua_traffic_light(pApp->buf, st, pApp->h, UA_TRAFFIC_X0 + i * UA_TRAFFIC_GAP,
+                         cy, UA_TRAFFIC_R, i);
 
-    ga_rect(pApp, 0, 0, pApp->w, GA_TITLE_H, UA_WINDOW_TITLE);
-    ga_rect(pApp, 0, GA_TITLE_H - 1, pApp->w, 1, UA_SEP);
+    /* Subtle bottom-right resize grip ticks for resizable windows */
+    if (pApp->max_w > 0 && pApp->w > 24 && pApp->h > GA_TITLE_H + 16) {
+        for (int d = 0; d < 3; d++) {
+            int span = 4 + d * 3;
+            for (int k = 0; k < span; k++)
+                ga_rect(pApp, pApp->w - 3 - k, pApp->h - 3 - (span - 1 - k),
+                        1, 1, UA_LABEL4);
+        }
+    }
 
-    /* Traffic lights.  Order and colour are the macOS convention
-     * (close / minimise / zoom, left to right); the WM hit-tests the
-     * same three centres, so the dots are controls, not decoration. */
-    ua_disc(pApp->buf, pApp->w, pApp->h, UA_TRAFFIC_X0, cy,
-            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
-    ua_disc(pApp->buf, pApp->w, pApp->h, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP, cy,
-            UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
-    ua_disc(pApp->buf, pApp->w, pApp->h,
-            UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2, cy,
-            UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
-
-    /* Centred title, clipped so a long name never reaches the dots. */
-    n = 0;
-    while (title && title[n])
-        n++;
-    tw = n * 6 - 1;
-    if (tw > pApp->w - 2 * (UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 8))
-        tw = pApp->w - 2 * (UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 8);
-    if (tw < 0)
-        tw = 0;
-    ga_str_clip(pApp, (pApp->w - tw) / 2, cy - 3, title, n, UA_LABEL2);
+    int tw = musr_ui_size(title, 1);
+    int room = pApp->w - 2 * (UA_TRAFFIC_X0 + UA_TRAFFIC_GAP * 2 + 8);
+    if (tw > room) tw = room;
+    if (tw > 0)
+        musr_ui_label(pApp->buf, st, pApp->w, pApp->h, (pApp->w - tw) / 2,
+                      cy - 4, title, tw, UA_LABEL, 1);
     return 0;
 }
 
@@ -399,34 +599,85 @@ static int ga_chrome_hit(struct ga_app *pApp, int lx, int ly)
 #define GA_BTN_DOWN 1
 #define GA_BTN_UP   0
 
-/** ga_button - a push button in the system style.
+/* Button states.  `focus` is orthogonal: a disabled button can still
+ * be reached by Tab and show why it is unavailable, but it never
+ * paints itself as actionable. */
+#define GA_BTN_NORMAL    0
+#define GA_BTN_HOVER     1
+#define GA_BTN_PRESSED   2
+#define GA_BTN_DISABLED  3
+
+/** ga_focus_ring - 2px accent ring OUTSIDE a control. */
+static void ga_focus_ring(struct ga_app *pApp, int x, int y,
+                          int w, int h, int r)
+{
+    ua_stroke_round(pApp->buf, ga_stride(pApp), pApp->h,
+                    x - 2, y - 2, w + 4, h + 4,
+                    r + 2, UA_BLUE);
+}
+
+/** ga_button_state - a push button with all four widget states.
  *
- * A flat rounded fill with one hairline rim, and a single accent --
- * blue -- for the "on" state.  The old version drew a 1 px white
- * highlight on the top/left and a dark line on the bottom/right of
- * every button: a bevel that says "light comes from the upper left"
- * on a control that the compositor already gives a real drop shadow.
- * Two light sources in one window is what made the app suite look
- * older than the shell it ran on.  Returns 1 (hit-test is the
- * caller's ga_in, as before). */
+ * The old helper only knew `pressed`; every other control was drawn
+ * permanently normal, so unavailable actions (Kill with no selection,
+ * Mount with no row, Stop before playback) looked identical to live
+ * ones.  Disabled now reads as recessed grey + tertiary label, hover
+ * as a blue tint, pressed as the accent fill, and focus as an outer
+ * ring.  Hit-testing stays with the caller via ga_in(). */
+static void ga_button_state(struct ga_app *pApp, int x, int y,
+                            int w, int h, const char *label,
+                            int state, int focus)
+{
+    int st = ga_stride(pApp);
+    int dark = (int)ua_theme_id();
+    uint32_t top, bot, rim, fg;
+    int spec = 140;
+
+    if (state == GA_BTN_PRESSED) {
+        top = UA_AQUA_HI;
+        bot = UA_AQUA_BOT;
+        rim = 0x0024589Au;
+        fg = UA_LABEL_ON_BLUE;
+        spec = 120;
+    } else if (state == GA_BTN_DISABLED) {
+        top = UA_FILL4;
+        bot = UA_FILL4;
+        rim = UA_SEP;
+        fg = UA_LABEL3;
+        spec = 0;
+    } else if (state == GA_BTN_HOVER) {
+        top = dark ? 0x00304868u : 0x00ECF4FCu;
+        bot = dark ? 0x00243852u : 0x00D4E4F6u;
+        rim = dark ? 0x004A70A0u : 0x007AA4D6u;
+        fg = UA_LABEL;
+    } else {
+        top = dark ? 0x003E424Au : 0x00FEFEFEu;
+        bot = dark ? 0x002E3138u : 0x00E2E2E6u;
+        rim = dark ? 0x00525660u : 0x009B9B9Fu;
+        fg = UA_LABEL;
+        spec = dark ? 35 : 210;
+    }
+
+    ua_fill_round_grad(pApp->buf, st, pApp->h, x, y, w, h,
+                       UA_R_CONTROL, top, bot, rim, spec);
+    if (focus)
+        ga_focus_ring(pApp, x, y, w, h, UA_R_CONTROL);
+
+    if (label && w > 4) {
+        int room = w > 16 ? w - 10 : w - 2;
+        int width = musr_ui_measure(label);
+        int tx = x + (w - (width < room ? width : room)) / 2;
+        musr_ui_label(pApp->buf, st, pApp->w, pApp->h, tx, y + (h-8)/2,
+                      label, room, fg, 0);
+    }
+}
+
+/** ga_button - compatibility wrapper: normal or pressed only. */
 static int ga_button(struct ga_app *pApp, int x, int y,
                      int w, int h, const char *label, int pressed)
 {
-    if (pressed) {
-        ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
-                      UA_R_CONTROL, UA_BLUE);
-    } else {
-        ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
-                      UA_R_CONTROL, UA_FILL3);
-        ua_stroke_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
-                        UA_R_CONTROL, UA_SEP_STRONG);
-    }
-    if (label) {
-        int n = ga_strlen(label);
-        ga_str(pApp, x + (w - n * 6) / 2,
-               y + (h - 7) / 2, label,
-               pressed ? UA_LABEL_ON_BLUE : UA_LABEL);
-    }
+    ga_button_state(pApp, x, y, w, h, label,
+                    pressed ? GA_BTN_PRESSED : GA_BTN_NORMAL, 0);
     return 1;   /* bounds checked by caller via ga_in */
 }
 
@@ -445,19 +696,27 @@ static int ga_in(int lx, int ly, int x, int y, int w, int h)
 static void ga_progress(struct ga_app *pApp, int x, int y,
                         int w, int h, int permille)
 {
-    uint32_t fill = UA_BLUE;
+    int st = ga_stride(pApp);
+    int r = h / 2 > UA_R_CONTROL ? UA_R_CONTROL : h / 2;
+    int dark = (int)ua_theme_id();
+    uint32_t top = UA_AQUA_HI;
+    uint32_t bot = UA_AQUA_BOT;
 
-    ua_fill_round(pApp->buf, pApp->w, pApp->h, x, y, w, h,
-                  h / 2 > UA_R_CONTROL ? UA_R_CONTROL : h / 2, UA_FILL3);
+    ua_fill_round_grad(pApp->buf, st, pApp->h, x, y, w, h, r,
+                       dark ? 0x001C1E22u : 0x00D0D2D8u,
+                       dark ? 0x002A2D34u : 0x00EAECEF,
+                       dark ? 0x00444850u : 0x00A8ACB4u, 0);
     if (permille < 0) permille = 0;
     if (permille > 1000) permille = 1000;
-    if (permille >= 900)
-        fill = UA_RED;
+    if (permille >= 900) {
+        top = 0x00FF7A70u;
+        bot = 0x00C8241Cu;
+    }
     int fw = (w - 2) * permille / 1000;
-    if (fw > 0)
-        ua_fill_round(pApp->buf, pApp->w, pApp->h, x + 1, y + 1, fw, h - 2,
-                      (h - 2) / 2 > UA_R_CONTROL ? UA_R_CONTROL : (h - 2) / 2,
-                      fill);
+    if (fw > 2)
+        ua_fill_round_grad(pApp->buf, st, pApp->h, x + 1, y + 1, fw, h - 2,
+                           (h - 2) / 2 > UA_R_CONTROL ? UA_R_CONTROL : (h - 2) / 2,
+                           top, bot, 0xFFFFFFFFu, 140);
 }
 
 /** ga_graph - plot a history of 0..1000 permille samples as a
@@ -506,25 +765,39 @@ static void ga_graph(struct ga_app *pApp, int x, int y,
     }
 }
 
-/** ga_str2 - 2x scaled string (headers). */
-static void ga_char2(struct ga_app *pApp, int x, int y,
-                     char ch, uint32_t c)
+/** Native 18 px headings with their own face and baseline. */
+static void ga_char2(struct ga_app *pApp, int x, int y, char ch, uint32_t c) {
+	char str[2] = {ch, 0};
+	musr_ui_label(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, str, -1, c, 2);
+}
+
+static void ga_str2(struct ga_app *pApp, int x, int y, const char *s, uint32_t c) {
+	musr_ui_label(pApp->buf, ga_stride(pApp), pApp->w, pApp->h, x, y, s, -1, c, 2);
+}
+
+/**
+ * ga_wait - Cooperative adaptive event-loop pacing for Copland GUI apps.
+ * Yields briefly (4 frames) right after any mouse/key/wheel/flip event for
+ * < 1 ms interactive response, then sleeps <= 20 ms when idle so background
+ * apps never starve Sprach or Copland in QEMU TCG.
+ */
+static inline void ga_wait(uint32_t ms)
 {
-    if (ch < 32 || ch > 126) return;
-    const uint8_t *g = ga_font5x7[ch - 32];
-    for (int col = 0; col < 5; col++) {
-        uint8_t bits = g[col];
-        for (int row = 0; row < 7; row++)
-            if (bits & (1u << row))
-                ga_rect(pApp, x + col * 2, y + row * 2, 2, 2, c);
+    if (ga_hot_burst > 0u) {
+        ga_hot_burst--;
+        m4k_yield();
+        return;
+    }
+    if (ms == 0u) {
+        m4k_yield();
+    } else if (ms <= 100u) {
+        m4k_sleep(ms > 20u ? 20u : ms);
+    } else {
+        m4k_sleep(ms);
     }
 }
 
-static void ga_str2(struct ga_app *pApp, int x, int y,
-                    const char *s, uint32_t c)
-{
-    for (int i = 0; s && s[i]; i++)
-        ga_char2(pApp, x + i * 12, y, s[i], c);
-}
+/* Route guiapp event-loop m4k_sleep() calls through adaptive ga_wait(). */
+#define m4k_sleep(ms) ga_wait((uint32_t)(ms))
 
 #endif /* _M4KK1_CMD_GUIAPP_H_ */

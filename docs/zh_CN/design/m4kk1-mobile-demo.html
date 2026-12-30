@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>M4KK1 Mobile — 移动端交互原型</title>
+<!--
+  M4KK1 Mobile OS Interactive Prototype (100% offline single file, zero external deps)
+  - 393x852 mobile viewport chassis on desktop, full-bleed on mobile screens
+  - Exact 1 : 1.25 : 1 |V| logo, elevated 7773B2C2 + Week 2 SVG icons, zero colored macOS traffic lights
+  - Deep links: ?view=lock|login|home|cc|switcher|files|files-music|bypass|player|turing|prefs|calc|calendar|vioxide|panic
+-->
+<style>
+:root{
+  --glass: rgba(251,252,255,.82);
+  --glass-hi: rgba(255,255,255,.95);
+  --panel: rgba(248,250,254,.94);
+  --surf: rgba(15,23,42,.05);
+  --surf-h: rgba(15,23,42,.09);
+  --surf-a: rgba(15,23,42,.13);
+  --inp: rgba(15,23,42,.06);
+  --bd: rgba(15,23,42,.13);
+  --bd-s: rgba(15,23,42,.08);
+  --ink: #141923;
+  --ink2: #4b5563;
+  --ink3: #6b7280;
+  --blue: #0ea5e9;
+  --teal: #14b8a6;
+  --green: #16a34a;
+  --yellow: #ca8a04;
+  --red: #dc2626;
+  --sh-card: 0 12px 32px rgba(15,23,42,.14), 0 0 0 1px rgba(15,23,42,.10), inset 0 1px 0 rgba(255,255,255,.7);
+  --font: system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono: "JetBrains Mono","Cascadia Code",Consolas,monospace;
+  --ease: cubic-bezier(.22,1.08,.36,1);
+}
+[data-theme="dark"]{
+  --glass: rgba(20,25,35,.82);
+  --glass-hi: rgba(25,30,42,.95);
+  --panel: rgba(22,27,38,.95);
+  --surf: rgba(255,255,255,.065);
+  --surf-h: rgba(255,255,255,.11);
+  --surf-a: rgba(255,255,255,.16);
+  --inp: rgba(0,0,0,.28);
+  --bd: rgba(255,255,255,.14);
+  --bd-s: rgba(255,255,255,.08);
+  --ink: #f3f4f6;
+  --ink2: #9ca3af;
+  --ink3: #6b7280;
+  --sh-card: 0 16px 38px rgba(0,0,0,.48), 0 0 0 1px rgba(255,255,255,.12), inset 0 1px 0 rgba(255,255,255,.08);
+}
+*{box-sizing:border-box;user-select:none;-webkit-user-select:none;}
+html,body{margin:0;padding:0;width:100%;height:100%;font-family:var(--font);color:var(--ink);font-size:13px;overflow:hidden;
+  background:radial-gradient(circle at 22% 18%,#dce8f7,#e9eef5 52%,#d6e0ec);}
+[data-theme="dark"] body{background:radial-gradient(circle at 22% 18%,#141c2c,#0c1018 60%,#07090f);}
+input,textarea{user-select:text;-webkit-user-select:text;}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;}
+svg{display:block;flex-shrink:0;}
+::-webkit-scrollbar{width:4px;height:4px;}
+::-webkit-scrollbar-thumb{background:rgba(100,116,139,.35);border-radius:99px;}
+
+/* Desktop Presentation Stage + External Controls (Outside Chassis!) */
+.stage{width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:28px;padding:16px;}
+.ext-panel{width:210px;display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:16px;
+  background:var(--glass);backdrop-filter:blur(22px);border:1px solid var(--bd);box-shadow:var(--sh-card);}
+.ext-btn{padding:6px 10px;border-radius:8px;background:var(--surf);border:1px solid var(--bd-s);font-size:11.5px;font-weight:600;text-align:left;transition:background .12s;}
+.ext-btn:hover{background:var(--surf-h);}
+.ext-btn.on{background:var(--ink);color:var(--glass-hi);border-color:var(--ink);}
+
+/* Phone Chassis (393x852 scaled cleanly to fit viewport) */
+.phone-frame{
+  width:393px;height:852px;max-height:calc(100vh - 28px);aspect-ratio:393/852;
+  border-radius:46px;padding:10px;background:linear-gradient(145deg,#2a3140,#141923 55%,#1f2633);
+  box-shadow:0 30px 80px rgba(15,23,42,.38), 0 0 0 1px rgba(255,255,255,.16) inset;
+  position:relative;flex-shrink:0;
+}
+.phone-screen{
+  width:100%;height:100%;border-radius:37px;overflow:hidden;position:relative;background:#eef3f9;
+  display:flex;flex-direction:column;
+}
+@media (max-width:520px){
+  .ext-panel{display:none;}
+  .stage{padding:0;}
+  .phone-frame{width:100vw;height:100vh;max-height:100vh;border-radius:0;padding:0;background:none;box-shadow:none;}
+  .phone-screen{border-radius:0;}
+}
+
+#wp-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:0;}
+#br-veil{position:absolute;inset:0;z-index:990;pointer-events:none;background:#000;opacity:0;transition:opacity .1s;}
+#shot-flash{position:absolute;inset:0;z-index:995;pointer-events:none;background:#fff;opacity:0;transition:opacity .32s;}
+#shot-flash.flash{opacity:.9;transition:none;}
+#m-toast{position:absolute;top:48px;left:50%;transform:translateX(-50%) translateY(-10px);z-index:950;
+  padding:5px 14px;border-radius:99px;background:var(--glass-hi);border:1px solid var(--bd);box-shadow:var(--sh-card);
+  font-size:11.5px;font-weight:600;opacity:0;pointer-events:none;transition:all .2s;white-space:nowrap;}
+#m-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+
+/* ==================== 1. Mobile Status Bar ==================== */
+.m-status{
+  position:relative;z-index:400;height:40px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;
+  font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;cursor:pointer;flex-shrink:0;
+}
+.ms-l,.ms-r{display:flex;align-items:center;gap:6px;}
+
+/* ==================== 2. Home Screen (4-Column Touch Grid + 3 Pages + Bottom Bar) ==================== */
+#m-home{position:relative;z-index:20;flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:12px 18px 26px;}
+.home-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 10px;align-content:start;transition:transform .32s var(--ease);}
+.h-app{display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .14s;}
+.h-app:active{transform:scale(.92);}
+.h-app .ic{width:56px;height:56px;filter:drop-shadow(0 6px 12px rgba(15,23,42,.15));}
+.h-app span{font-size:11px;font-weight:500;color:var(--ink);text-align:center;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.home-dots{display:flex;justify-content:center;gap:7px;margin:8px 0;}
+.h-dot{width:6.5px;height:6.5px;border-radius:50%;border:1.2px solid var(--ink2);transition:all .2s;}
+.h-dot.on{width:18px;border-radius:99px;background:var(--ink);border-color:var(--ink);}
+.home-dock{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 12px;border-radius:24px;
+  background:var(--glass);backdrop-filter:blur(24px);border:1px solid var(--bd);box-shadow:var(--sh-card);}
+.home-dock .h-app .ic{width:50px;height:50px;}
+.home-dock .h-app span{display:none;}
+
+/* Bottom Gesture Pill */
+.gesture-zone{position:absolute;left:0;right:0;bottom:0;height:24px;z-index:600;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+.gesture-pill{width:132px;height:4.5px;border-radius:99px;background:var(--ink);opacity:.42;transition:opacity .15s,transform .15s;}
+.gesture-zone:hover .gesture-pill{opacity:.8;transform:scaleX(1.06);}
+
+/* ==================== 3. Lock Screen & 3D Card-Flip Login ==================== */
+#m-lock{position:absolute;inset:0;z-index:500;display:none;flex-direction:column;align-items:center;justify-content:space-between;
+  padding:74px 20px 34px;background:rgba(244,247,252,.62);backdrop-filter:blur(14px);}
+[data-theme="dark"] #m-lock{background:rgba(12,16,24,.68);}
+#m-lock.open{display:flex;animation:fade .18s;}
+#m-lock.login-mode{background:rgba(244,247,252,.86);backdrop-filter:blur(34px);justify-content:center;gap:18px;}
+[data-theme="dark"] #m-lock.login-mode{background:rgba(12,16,24,.88);}
+#m-lock.login-mode .mlk-top,#m-lock.login-mode .mlk-pills{display:none;}
+.mlk-time{font-size:66px;font-weight:700;letter-spacing:1.5px;line-height:1.02;font-variant-numeric:tabular-nums;}
+.mlk-pills{width:100%;display:flex;flex-direction:column;gap:8px;}
+.mlk-pill{padding:10px 14px;border-radius:14px;background:var(--glass-hi);border:1px solid var(--bd);box-shadow:var(--sh-card);display:flex;align-items:center;gap:10px;font-size:12px;}
+.mlk-login{display:none;flex-direction:column;align-items:center;gap:14px;width:100%;perspective:800px;}
+#m-lock.login-mode .mlk-login{display:flex;animation:pop .22s var(--ease);}
+.mlk-cards{position:relative;width:180px;height:126px;display:flex;align-items:center;justify-content:center;}
+.mu-card{position:absolute;width:108px;height:108px;border-radius:16px;background:var(--glass-hi);border:1.4px solid var(--bd);
+  box-shadow:var(--sh-card);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:transform .34s var(--ease),opacity .25s;}
+.mu-card.front{transform:translateX(0) translateZ(26px);z-index:4;opacity:1;}
+.mu-card.side{transform:translateX(44px) translateZ(-26px) rotateY(-14deg) scale(.86);z-index:2;opacity:.7;}
+.pin-dots{display:flex;gap:10px;margin:2px 0;}
+.pin-dot{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--ink2);transition:background .12s;}
+.pin-dot.on{background:var(--ink);border-color:var(--ink);}
+.pin-pad{display:grid;grid-template-columns:repeat(3,64px);gap:10px;}
+.pin-k{height:48px;border-radius:14px;background:var(--glass-hi);border:1px solid var(--bd);font-size:17px;font-weight:600;display:flex;align-items:center;justify-content:center;}
+.pin-k:active{background:var(--surf-a);transform:scale(.95);}
+
+/* ==================== 4. Pull-Down Unified Control Center & Notifications ==================== */
+#m-cc{position:absolute;inset:0;z-index:480;display:none;flex-direction:column;gap:9px;padding:46px 14px 32px;
+  background:rgba(244,247,252,.84);backdrop-filter:blur(32px);overflow-y:auto;}
+[data-theme="dark"] #m-cc{background:rgba(12,16,24,.86);}
+#m-cc.open{display:flex;animation:slideDown .22s var(--ease);}
+@keyframes slideDown{from{opacity:0;transform:translateY(-24px)}to{opacity:1;transform:none}}
+.mc-card{background:var(--glass-hi);border:1px solid var(--bd);border-radius:16px;padding:11px 12px;box-shadow:var(--sh-card);display:flex;flex-direction:column;gap:8px;}
+.mc-sl{position:relative;height:34px;border-radius:10px;background:var(--inp);border:1px solid var(--bd-s);overflow:hidden;
+  display:flex;align-items:center;justify-content:space-between;padding:0 11px;font-size:12px;font-weight:600;}
+.mc-sl-f{position:absolute;inset:0 auto 0 0;background:var(--surf-a);pointer-events:none;}
+.mc-sl input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0;}
+.mc-sl > span{position:relative;z-index:2;pointer-events:none;display:inline-flex;align-items:center;gap:5px;}
+.mc-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.mc-tile{height:38px;padding:0 12px;border-radius:11px;background:var(--surf);border:1px solid var(--bd-s);display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;}
+.mc-tile.on{background:var(--ink);color:var(--glass-hi);border-color:var(--ink);}
+.mc-sq{width:32px;height:32px;border-radius:9px;background:var(--surf);border:1px solid var(--bd-s);display:inline-flex;align-items:center;justify-content:center;}
+.mc-sq:hover{background:var(--surf-h);}
+
+/* ==================== 5. Swipe-Up Coverflow App Switcher ==================== */
+#m-switcher{position:absolute;inset:0;z-index:460;display:none;flex-direction:column;align-items:center;justify-content:center;
+  padding:52px 16px 38px;background:rgba(240,244,250,.82);backdrop-filter:blur(28px);}
+[data-theme="dark"] #m-switcher{background:rgba(12,16,24,.84);}
+#m-switcher.open{display:flex;animation:fade .16s;}
+.sw-stage{position:relative;width:100%;height:420px;perspective:900px;display:flex;align-items:center;justify-content:center;}
+.sw-card{position:absolute;width:228px;height:368px;border-radius:24px;background:var(--glass-hi);border:1.4px solid var(--bd);
+  box-shadow:var(--sh-card);padding:16px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;transition:transform .3s var(--ease),opacity .25s;}
+
+/* ==================== 6. Active Mobile App View Sheet ==================== */
+#m-app-sheet{position:absolute;inset:40px 0 0 0;z-index:300;display:none;flex-direction:column;background:var(--panel);
+  backdrop-filter:blur(26px);overflow:hidden;padding-bottom:24px;}
+#m-app-sheet.open{display:flex;animation:pop .18s var(--ease);}
+.ma-head{height:42px;padding:0 14px;border-bottom:1px solid var(--bd-s);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;}
+.ma-body{flex:1;overflow:auto;display:flex;flex-direction:column;position:relative;}
+
+/* Floating Local Bypass Ring (7.jpg Mobile Adaptation) */
+#m-bypass{position:absolute;z-index:520;display:none;width:196px;height:166px;border-radius:18px;
+  background:var(--glass-hi);backdrop-filter:blur(26px);border:1.4px solid var(--bd);box-shadow:var(--sh-card);
+  padding:10px;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;align-items:center;justify-items:center;}
+#m-bypass.open{display:grid;animation:pop .14s var(--ease);}
+.mbp-btn{width:100%;height:100%;border-radius:11px;background:var(--surf);border:1px solid var(--bd-s);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:10.5px;font-weight:600;}
+
+/* Mobile Kernel Panic (10.jpg) */
+#m-panic{position:absolute;inset:0;z-index:850;background:#0b0f17;color:#e5e7eb;display:none;flex-direction:column;
+  justify-content:center;padding:48px 20px 30px;font-family:var(--mono);overflow:auto;font-size:11.5px;line-height:1.65;}
+#m-panic.open{display:flex;}
+.mpn-btn{font-family:var(--mono);font-size:12.5px;color:#e2e8f0;padding:5px 8px;border-radius:6px;text-align:left;width:100%;}
+.mpn-btn:hover{background:rgba(255,255,255,.12);}
+.mpn-btn b{color:#38bdf8;}
+
+/* Mobile App Helpers */
+.m-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-bottom:1px solid var(--bd-s);font-size:12.5px;}
+.m-pill-btn{padding:6px 12px;border-radius:9px;background:var(--surf);border:1px solid var(--bd);font-size:11.5px;font-weight:600;}
+.m-pill-btn.pri{background:var(--ink);color:var(--glass-hi);border-color:var(--ink);}
+.vinyl-m{width:146px;height:146px;border-radius:50%;background:repeating-radial-gradient(#111827 0 3px,#262f3f 3px 5px,#0a0d14 5px 7px);
+  position:absolute;top:-54px;z-index:0;transition:transform .4s var(--ease);box-shadow:0 8px 20px rgba(0,0,0,.42);}
+.vinyl-m.out{transform:translateY(-8px);animation:spinM 4.5s linear infinite;}
+.vinyl-m.in{transform:translateY(56px);}
+@keyframes spinM{to{transform:translateY(-8px) rotate(360deg)}}
+.case-m{width:162px;height:162px;border-radius:14px;background:#111827;position:relative;z-index:2;display:flex;align-items:center;justify-content:center;box-shadow:0 16px 34px rgba(0,0,0,.35);}
+.case-m.gloss::after{content:"";position:absolute;inset:0;border-radius:14px;background:linear-gradient(125deg,rgba(255,255,255,.35) 0%,rgba(255,255,255,.06) 40%,transparent 44%);pointer-events:none;}
+.calc-grid-m{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px;}
+.ck-m{height:52px;border-radius:14px;background:var(--surf);border:1px solid var(--bd-s);font-size:16px;font-weight:600;display:flex;align-items:center;justify-content:center;}
+.ck-m.eq{background:var(--ink);color:var(--glass-hi);}
+
+@keyframes pop{from{opacity:0;transform:scale(.95)}to{opacity:1;transform:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <!-- External Quick Controls (Outside Phone Chassis — Hidden on Real Mobile Screens) -->
+  <aside class="ext-panel">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+      <div id="ext-logo" style="width:26px;height:18px;"></div>
+      <div><b style="font-size:13px;">M4KK1 Mobile</b><div style="font-size:10px;color:var(--ink2);">393×852 · 4P1 Touch</div></div>
+    </div>
+    <button class="ext-btn" onclick="toggleTheme()">◐ Toggle Light / Dark</button>
+    <button class="ext-btn" onclick="window.location.href='m4kk1-system-demo.html'">← Desktop Demo</button>
+    <div style="height:1px;background:var(--bd-s);margin:2px 0;"></div>
+    <div style="font-size:10px;font-weight:700;color:var(--ink3);">QUICK VIEWS</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+      <button class="ext-btn" onclick="goView('lock')">Lock</button>
+      <button class="ext-btn" onclick="goView('login')">Login 3D</button>
+      <button class="ext-btn" onclick="goView('home')">Home</button>
+      <button class="ext-btn" onclick="goView('cc')">CC + Notif</button>
+      <button class="ext-btn" onclick="goView('switcher')">Coverflow</button>
+      <button class="ext-btn" onclick="goView('files')">Files</button>
+      <button class="ext-btn" onclick="goView('files-music')">Music</button>
+      <button class="ext-btn" onclick="goView('bypass')">Bypass</button>
+      <button class="ext-btn" onclick="goView('player')">Player</button>
+      <button class="ext-btn" onclick="goView('turing')">Turing</button>
+      <button class="ext-btn" onclick="goView('prefs')">Settings</button>
+      <button class="ext-btn" onclick="goView('calc')">Calc</button>
+      <button class="ext-btn" onclick="goView('calendar')">Calendar</button>
+      <button class="ext-btn" onclick="goView('vioxide')">Vioxide</button>
+      <button class="ext-btn" onclick="goView('panic')" style="grid-column:span 2;color:var(--red);">Kernel Panic (qwq)</button>
+    </div>
+  </aside>
+
+  <!-- 393x852 Phone Hardware Chassis -->
+  <div class="phone-frame">
+    <div class="phone-screen" id="phone-screen">
+      <canvas id="wp-canvas"></canvas>
+      <div id="br-veil"></div>
+      <div id="shot-flash"></div>
+      <div id="m-toast"></div>
+
+      <!-- 1. Mobile Status Bar -->
+      <header class="m-status" onclick="toggleCC()">
+        <div class="ms-l">
+          <span id="ms-time">11:45</span>
+          <div id="ms-logo" style="width:16px;height:12px;"></div>
+        </div>
+        <div class="ms-r">
+          <svg width="14" height="12" viewBox="0 0 16 12" fill="currentColor"><rect x="1" y="8" width="2.5" height="3" rx="1"/><rect x="5" y="6" width="2.5" height="5" rx="1"/><rect x="9" y="3.5" width="2.5" height="7.5" rx="1"/><rect x="13" y="1" width="2.5" height="10" rx="1"/></svg>
+          <svg width="14" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
+          <span id="ms-bat" onclick="event.stopPropagation();cycleBat()" title="Cycle Battery State"></span>
+        </div>
+      </header>
+
+      <!-- 2. Mobile Home Screen (4-Column Grid, 3 Swipeable Pages, 4-Icon Translucent Bottom Bar) -->
+      <main id="m-home">
+        <div class="home-grid" id="home-grid"></div>
+        <div>
+          <div class="home-dots" id="home-dots"></div>
+          <div class="home-dock" id="home-dock"></div>
+        </div>
+      </main>
+
+      <!-- 3. Active Mobile App Sheet -->
+      <section id="m-app-sheet">
+        <div class="ma-head">
+          <button class="m-pill-btn" onclick="goHome()">‹ Home</button>
+          <b id="ma-title" style="font-size:13.5px;">App</b>
+          <button class="m-pill-btn" onclick="openSwitcher()">▢</button>
+        </div>
+        <div class="ma-body" id="ma-body"></div>
+      </section>
+
+      <!-- 4. Floating Local Bypass Ring (Long-Press / Double-Tap on File) -->
+      <div id="m-bypass">
+        <button class="mbp-btn" onclick="doMobBypass('Terminal')"><div style="width:24px;height:24px;" data-ico="term"></div><span>Terminal</span></button>
+        <button class="mbp-btn" onclick="doMobBypass('Archive')"><div style="width:24px;height:24px;" data-ico="f_zip"></div><span>Archive</span></button>
+        <button class="mbp-btn" onclick="doMobBypass('Add to Todo')"><div style="width:24px;height:24px;" data-ico="todo"></div><span>Add to Todo</span></button>
+        <button class="mbp-btn" onclick="doMobBypass('Share')"><span style="font-size:16px;">↗</span><span id="mbp-fn">g.txt</span></button>
+      </div>
+
+      <!-- 5. Pull-Down Unified Control Center & Notifications -->
+      <aside id="m-cc" onclick="if(event.target===this)toggleCC(false)">
+        <div class="mc-card">
+          <div class="mc-sl">
+            <div class="mc-sl-f" id="mc-br-f" style="width:67%"></div>
+            <span>Brightness</span><span><b id="mc-br-v">67%</b></span>
+            <input type="range" min="25" max="100" value="67" oninput="setBright(this.value)">
+          </div>
+          <div class="mc-sl">
+            <div class="mc-sl-f" id="mc-vo-f" style="width:50%"></div>
+            <span>Sound</span><span><b id="mc-vo-v">50%</b></span>
+            <input type="range" min="0" max="100" value="50" oninput="setVol(this.value)">
+          </div>
+          <div class="mc-grid2">
+            <button class="mc-tile on" onclick="this.classList.toggle('on')"><span>WLAN</span><span>›</span></button>
+            <button class="mc-tile on" onclick="this.classList.toggle('on')"><span>Bluetooth</span><span>›</span></button>
+            <button class="mc-tile" onclick="this.classList.toggle('on')"><span>Invisible</span><span>🛡</span></button>
+            <button class="mc-tile" onclick="takeShot()"><span>Screenshot</span><span>📷</span></button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;padding-top:2px;">
+            <div style="flex:1;height:32px;border-radius:9px;background:var(--surf);border:1px solid var(--bd-s);display:flex;align-items:center;gap:6px;padding:0 10px;font-weight:700;font-size:12px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>User
+            </div>
+            <button class="mc-sq" title="睡眠" onclick="toggleCC(false);openLock(false)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+            <button class="mc-sq" title="锁屏" onclick="toggleCC(false);openLock(false)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+            <button class="mc-sq" title="更新" onclick="mToast('Updating M4KK1 in background...')"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+            <button class="mc-sq" title="重启" onclick="toggleCC(false);openLock(false)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+            <button class="mc-sq" title="关机" onclick="toggleCC(false);openLock(false)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg></button>
+          </div>
+        </div>
+        <div class="mc-card" style="gap:5px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;"><span>Now Downloading: Demos</span><span style="font-family:var(--mono);">67%</span></div>
+          <div style="height:5px;border-radius:99px;background:var(--inp);overflow:hidden;"><div style="height:100%;width:67%;background:var(--ink);"></div></div>
+        </div>
+        <div class="mc-card" style="flex-direction:row;align-items:center;gap:10px;padding:9px 12px;">
+          <div style="width:22px;height:22px;" data-ico="calendar"></div><div><b>Calendar:</b> To commit</div>
+        </div>
+        <div class="mc-card" style="flex-direction:row;align-items:center;gap:10px;padding:9px 12px;">
+          <div style="width:22px;height:22px;" data-ico="autonomous"></div><div><b>Autonomous:</b> Executed</div>
+        </div>
+        <div class="mc-card" style="flex-direction:row;align-items:center;gap:10px;padding:9px 12px;">
+          <div style="width:22px;height:22px;" data-ico="saves"></div><div><b>Saves:</b> Saved in 10 min.</div>
+        </div>
+        <div class="mc-card">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div style="width:40px;height:40px;border-radius:9px;background:#111827;display:flex;align-items:center;justify-content:center;">
+              <svg viewBox="0 0 40 40" width="26" height="26"><polygon points="20,6 6,32 34,32" fill="none" stroke="#fff" stroke-width="2"/><line x1="26" y1="19" x2="38" y2="16" stroke="#38bdf8" stroke-width="1.5"/></svg>
+            </div>
+            <div style="flex:1;"><b id="m-np-t">On the Run</b><div style="font-size:11px;color:var(--ink2);">Pink Floyd</div></div>
+            <span style="font-family:var(--mono);font-size:10.5px;color:var(--ink2);">4:10/5:26</span>
+          </div>
+          <div style="display:flex;justify-content:space-around;">
+            <button class="mc-sq" onclick="mToast('Previous Track')">⏮</button>
+            <button class="mc-sq" style="background:var(--ink);color:var(--glass-hi);" onclick="mToast('Play / Pause')">⏸</button>
+            <button class="mc-sq" onclick="mToast('Next Track')">⏭</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 6. Swipe-Up Coverflow App Switcher -->
+      <section id="m-switcher" onclick="if(event.target===this)closeSwitcher()">
+        <div style="font-size:12px;font-weight:700;color:var(--ink2);margin-bottom:8px;">Coverflow App Switcher</div>
+        <div class="sw-stage" id="sw-stage"></div>
+        <div style="font-size:11px;color:var(--ink3);margin-top:6px;">Tap card to focus · Scroll wheel to flip · × to close</div>
+      </section>
+
+      <!-- 7. Mobile Lock Screen & 3D Card-Flip Login -->
+      <section id="m-lock" onclick="lockToLogin()">
+        <div class="mlk-top" style="text-align:center;cursor:pointer;">
+          <div style="font-size:16px;font-weight:600;color:var(--ink2);">Jul 27</div>
+          <div class="mlk-time" id="mlk-time">11:45</div>
+        </div>
+        <div class="mlk-pills">
+          <div class="mlk-pill"><div style="width:24px;height:24px;" data-ico="stacks"></div><div><b>Stack:</b> Now Downloading - Demos (67%)</div></div>
+          <div class="mlk-pill"><div style="width:24px;height:24px;" data-ico="autonomous"></div><div><b>Autonomous:</b> Work active · Next 11:50</div></div>
+          <div style="text-align:center;font-size:11px;color:var(--ink3);margin-top:4px;">Swipe up or tap to unlock</div>
+        </div>
+        <div class="mlk-login" onclick="event.stopPropagation()">
+          <div class="mlk-cards" id="mlk-cards"></div>
+          <div id="mlk-uname" style="font-weight:700;font-size:14px;">User 2</div>
+          <div class="pin-dots" id="pin-dots"><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span></div>
+          <div class="pin-pad" id="pin-pad"></div>
+        </div>
+      </section>
+
+      <!-- 8. Mobile Kernel Panic Screen (10.jpg) -->
+      <section id="m-panic">
+        <div style="display:flex;gap:6px;margin-bottom:14px;">
+          <button class="m-pill-btn" style="color:#fff;border-color:rgba(255,255,255,.25);" onclick="setMPanic(0)">Ring 0 (qwq)</button>
+          <button class="m-pill-btn" style="color:#fff;border-color:rgba(255,255,255,.25);" onclick="setMPanic(3)">Ring 3 (&gt;_&lt;)</button>
+          <button class="m-pill-btn" style="color:#fff;border-color:rgba(255,255,255,.25);margin-left:auto;" onclick="closeMPanic()">✕</button>
+        </div>
+        <div style="font-size:40px;font-weight:700;color:#fff;" id="mpn-face">qwq</div>
+        <div style="font-size:15px;font-weight:700;color:#f87171;margin:6px 0 12px;" id="mpn-title">Fatal Exception on 0x3fee9178, at Ring 0!</div>
+        <div style="color:#cbd5e1;margin-bottom:14px;">SoC: ARMv9 AArch64 · RAM: 8GB LPDDR5<br>Process: 0x7f3a (Vioxide Mobile)<br>M4KK1 Mobile 1.1.2 build 2017 (ahead)</div>
+        <button class="mpn-btn" onclick="closeMPanic();openMobApp('prefs')"><b>[S]</b>napshots of saves</button>
+        <button class="mpn-btn" onclick="closeMPanic();openLock(false)"><b>[R]</b>eboot device</button>
+        <button class="mpn-btn" onclick="document.getElementById('mpn-out').textContent='Dumped to /var/log/panic.log'"><b>[L]</b>ogs dump to YAFS</button>
+        <button class="mpn-btn" onclick="closeMPanic();openMobApp('vioxide')"><b>[T]</b>TY Rescue</button>
+        <button class="mpn-btn" id="mpn-pray" onclick="mPray()"><b>[P]</b>ray</button>
+        <div id="mpn-out" style="margin-top:10px;color:#38bdf8;min-height:18px;"></div>
+      </section>
+
+      <!-- Bottom Gesture Pill (Tap = Home, Double-Tap = Switcher) -->
+      <div class="gesture-zone" onclick="gestureTap()" ondblclick="openSwitcher()" title="Tap: Home · Double-Tap: Coverflow Switcher">
+        <div class="gesture-pill"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+/* ============================================================================
+   M4KK1 Mobile — Exact 1:1.25:1 |V| Logo & Elevated Bespoke SVG Icons
+   ========================================================================== */
+function logoSVG(col) {
+  col = col || 'currentColor';
+  return '<svg viewBox="0 0 112 82" width="100%" height="100%" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+    '<rect x="4" y="6" width="28" height="70" rx="2.5" fill="' + col + '"/>' +
+    '<polygon points="38.5,6 73.5,6 56,76" fill="' + col + '"/>' +
+    '<rect x="80" y="6" width="28" height="70" rx="2.5" fill="' + col + '"/>' +
+  '</svg>';
+}
+
+const ICONS = {
+  turing: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#ffffff" stroke="#141923" stroke-width="2"/><path d="M16 14h32v10H26v16h22v10H16V14z" fill="#141923"/><circle cx="38" cy="32" r="5.2" fill="#0ea5e9"/></svg>`,
+  files: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M7 17a6 6 0 0 1 6-6h13l6 5h19a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V17z" fill="#38bdf8" stroke="#0369a1" stroke-width="1.6"/><path d="M7 24h50v24a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V24z" fill="#0284c7" stroke="#075985" stroke-width="1.4"/></svg>`,
+  player: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><rect x="18" y="13" width="10" height="38" rx="2.5" fill="#141923"/><path d="M30 13h7c8.5 0 13.5 5 13.5 11.5S45.5 36 37 36h-7V13z" fill="#0ea5e9"/></svg>`,
+  vioxide: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#141923"/><path d="M18 18l14 26 14-26" fill="none" stroke="#38bdf8" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/><text x="32" y="54" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-weight="700" font-family="monospace">v11de</text></svg>`,
+  term: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#18202c" stroke="#0b0f17" stroke-width="1.8"/><path d="M18 20l12 9-12 9" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="32" y1="42" x2="46" y2="42" stroke="#e2e8f0" stroke-width="4" stroke-linecap="round"/></svg>`,
+  prefs: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#e2e8f0" stroke="#334155" stroke-width="1.8"/><circle cx="32" cy="32" r="13" stroke="#141923" stroke-width="4.5" fill="none" stroke-dasharray="6 4"/><circle cx="32" cy="32" r="5" fill="#141923"/></svg>`,
+  calc: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><rect x="15" y="14" width="34" height="11" rx="3" fill="#e2e8f0"/><circle cx="20" cy="35" r="3.4" fill="#141923"/><circle cx="32" cy="35" r="3.4" fill="#141923"/><circle cx="44" cy="35" r="3.4" fill="#0ea5e9"/><circle cx="20" cy="46" r="3.4" fill="#141923"/><circle cx="32" cy="46" r="3.4" fill="#141923"/><circle cx="44" cy="46" r="3.4" fill="#0ea5e9"/></svg>`,
+  calendar: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="8" width="52" height="48" rx="12" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><path d="M6 19a11 11 0 0 1 11-11h30a11 11 0 0 1 11 11v4H6v-4z" fill="#141923"/><text x="32" y="20" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="sans-serif">Jul</text><text x="32" y="46" text-anchor="middle" fill="#141923" font-size="22" font-weight="800" font-family="sans-serif">27</text></svg>`,
+  autonomous: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#f8fafc" stroke="#141923" stroke-width="1.8"/><path d="M32 13L16 50h8l8-18 8 18h8L32 13z" fill="#141923"/><path d="M23 39h18l-3 6H26l-3-6z" fill="#0ea5e9"/></svg>`,
+  stacks: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.4"/><rect x="20" y="14" width="24" height="9" rx="4.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2"/><rect x="14" y="27.5" width="36" height="9" rx="4.5" fill="#38bdf8"/><rect x="10" y="41" width="44" height="9" rx="4.5" fill="#14b8a6"/></svg>`,
+  saves: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="12" y="8" width="40" height="48" rx="8" fill="#ffffff" stroke="#141923" stroke-width="2"/><line x1="12" y1="24" x2="52" y2="24" stroke="#141923" stroke-width="1.8"/><line x1="12" y1="40" x2="52" y2="40" stroke="#141923" stroke-width="1.8"/><line x1="27" y1="16" x2="37" y2="16" stroke="#141923" stroke-width="2.5" stroke-linecap="round"/><line x1="27" y1="32" x2="37" y2="32" stroke="#141923" stroke-width="2.5" stroke-linecap="round"/><line x1="27" y1="48" x2="37" y2="48" stroke="#141923" stroke-width="2.5" stroke-linecap="round"/></svg>`,
+  todo: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="8" width="44" height="48" rx="11" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><path d="M21 33l8 8 15-17" stroke="#14b8a6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+  mail: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="8" y="10" width="48" height="44" rx="8" fill="#ffffff" stroke="#141923" stroke-width="2" stroke-dasharray="4 2"/><path d="M16 44l11-15 8 9 6-7 7 13H16z" fill="#475569"/><circle cx="41" cy="23" r="3.5" fill="#0ea5e9"/></svg>`,
+  notes: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="8" width="44" height="48" rx="10" fill="#fef9c3" stroke="#141923" stroke-width="1.8"/><path d="M18 28V17l9 11V17" stroke="#141923" stroke-width="2.8" fill="none"/><path d="M27 45l17-17 5 5-17 17-7 2 2-7z" fill="#334155"/></svg>`,
+  pkgmgr: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M12 24l20-9 20 9v22L32 55 12 46V24z" fill="#d9a566" stroke="#451a03" stroke-width="1.8"/><path d="M12 24l20 9 20-9" fill="#f3d2a2" stroke="#451a03" stroke-width="1.6"/><path d="M32 33v22" stroke="#451a03" stroke-width="1.8"/></svg>`,
+  disk: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M11 32l8-14h26l8 14v12a4 4 0 0 1-4 4H15a4 4 0 0 1-4-4V32z" fill="#ffffff" stroke="#141923" stroke-width="2"/><line x1="11" y1="35" x2="53" y2="35" stroke="#141923" stroke-width="1.8"/><circle cx="45" cy="41.5" r="2.4" fill="#16a34a"/></svg>`,
+  m2ovie: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#1e1b4b"/><text x="32" y="34" text-anchor="middle" fill="#fff" font-size="16" font-weight="800" font-family="sans-serif">M²</text><text x="32" y="48" text-anchor="middle" fill="#cbd5e1" font-size="9" font-weight="700" font-family="sans-serif">ovie</text></svg>`,
+  m2ontagem: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#3b0764"/><text x="32" y="34" text-anchor="middle" fill="#fff" font-size="16" font-weight="800" font-family="sans-serif">M²</text><text x="32" y="48" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-weight="700" font-family="sans-serif">ontagem</text></svg>`,
+  m2atte: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#064e3b"/><text x="32" y="34" text-anchor="middle" fill="#fff" font-size="16" font-weight="800" font-family="sans-serif">M²</text><text x="32" y="48" text-anchor="middle" fill="#cbd5e1" font-size="9" font-weight="700" font-family="sans-serif">atte</text></svg>`,
+  diff: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="14" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><text x="23" y="39" text-anchor="middle" fill="#16a34a" font-size="22" font-weight="800">+</text><text x="42" y="39" text-anchor="middle" fill="#dc2626" font-size="22" font-weight="800">-</text></svg>`,
+  f_dir: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M8 18a5 5 0 0 1 5-5h14l5 5h19a5 5 0 0 1 5 5v25a5 5 0 0 1-5 5H13a5 5 0 0 1-5-5V18z" fill="#e0f2fe" stroke="#141923" stroke-width="2"/></svg>`,
+  f_txt: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M14 8h24l12 12v36a3 3 0 0 1-3 3H14a3 3 0 0 1-3-3V11a3 3 0 0 1 3-3z" fill="#ffffff" stroke="#141923" stroke-width="2"/><line x1="19" y1="28" x2="43" y2="28" stroke="#334155" stroke-width="2.2"/><line x1="19" y1="38" x2="38" y2="38" stroke="#334155" stroke-width="2.2"/></svg>`,
+  f_zip: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="12" y="10" width="40" height="44" rx="5" fill="#fef3c7" stroke="#141923" stroke-width="2"/><line x1="32" y1="10" x2="32" y2="54" stroke="#141923" stroke-width="2" stroke-dasharray="4 3"/></svg>`,
+  f_aud: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="29" cy="32" r="18" fill="#ffffff" stroke="#141923" stroke-width="2"/><circle cx="29" cy="32" r="5" fill="#e2e8f0" stroke="#141923" stroke-width="1.6"/><path d="M46 46V30l9-2v14" fill="none" stroke="#141923" stroke-width="2.2"/></svg>`
+};
+
+const PAGES = [
+  [
+    { id:'files', n:'Files', ic:'files' },{ id:'player', n:'Player', ic:'player' },
+    { id:'turing', n:'Turing', ic:'turing' },{ id:'prefs', n:'Settings', ic:'prefs' },
+    { id:'calc', n:'Calculator', ic:'calc' },{ id:'calendar', n:'Calendar', ic:'calendar' },
+    { id:'vioxide', n:'Vioxide', ic:'vioxide' },{ id:'autonomous', n:'Autonomous', ic:'autonomous' },
+    { id:'saves', n:'Saves', ic:'saves' },{ id:'stacks', n:'Stacks', ic:'stacks' },
+    { id:'todo', n:'Todo', ic:'todo' },{ id:'mail', n:'Mail', ic:'mail' }
+  ],
+  [
+    { id:'m2ovie', n:'M²ovie', ic:'m2ovie' },{ id:'m2ontagem', n:'M²ontagem', ic:'m2ontagem' },
+    { id:'m2atte', n:'M²atte', ic:'m2atte' },{ id:'diff', n:'Diff', ic:'diff' },
+    { id:'term', n:'Terminal', ic:'term' },{ id:'pkgmgr', n:'PkgMgr', ic:'pkgmgr' },
+    { id:'disk', n:'Disk', ic:'disk' },{ id:'notes', n:'Notes', ic:'notes' }
+  ],
+  [
+    { id:'prefs', n:'Privacy', ic:'prefs' },{ id:'calc', n:'Fraction', ic:'calc' },
+    { id:'calendar', n:'Agenda', ic:'calendar' },{ id:'vioxide', n:'AI Code', ic:'vioxide' }
+  ]
+];
+const DOCK_APPS = [
+  { id:'turing', n:'Turing', ic:'turing' },
+  { id:'files', n:'Files', ic:'files' },
+  { id:'player', n:'Player', ic:'player' },
+  { id:'vioxide', n:'Vioxide', ic:'vioxide' }
+];
+
+const M = {
+  theme:'light', page:0, batIdx:0, loginIdx:0, pin:'',
+  openApps:['files','player','turing','vioxide','prefs'], swIdx:0,
+  users:['User 2','User 1'],
+  tracks:['Breath (in the air)','Time','Greatest Gig in the sky','Money','Brain Damage','Eclipse']
+};
+
+/* Aurora-Wave Wallpaper Canvas */
+const wp = document.getElementById('wp-canvas'), wg = wp.getContext('2d');
+let wt = 0;
+function fitWP() { wp.width = 393; wp.height = 852; }
+fitWP();
+function tickWP() {
+  wt += 0.01;
+  const dark = M.theme === 'dark';
+  const g = wg.createLinearGradient(0, 0, 393, 852);
+  g.addColorStop(0, dark ? '#101622' : '#ebf2fa');
+  g.addColorStop(0.5, dark ? '#162033' : '#f7f9fd');
+  g.addColorStop(1, dark ? '#1b1d30' : '#e2ecf7');
+  wg.fillStyle = g; wg.fillRect(0, 0, 393, 852);
+  const cols = dark ? ['rgba(56,189,248,.18)','rgba(20,184,166,.13)'] : ['rgba(14,165,233,.18)','rgba(20,184,166,.14)'];
+  for (let i = 0; i < 2; i++) {
+    const cx = 196 + Math.sin(wt + i * 2.2) * 90, cy = 280 + i * 260 + Math.cos(wt * .8 + i) * 60;
+    const rg = wg.createRadialGradient(cx, cy, 0, cx, cy, 240);
+    rg.addColorStop(0, cols[i]); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    wg.fillStyle = rg; wg.beginPath(); wg.arc(cx, cy, 240, 0, Math.PI * 2); wg.fill();
+  }
+  requestAnimationFrame(tickWP);
+}
+requestAnimationFrame(tickWP);
+
+let tTimer = 0;
+function mToast(msg) {
+  const el = document.getElementById('m-toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(tTimer); tTimer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+function toggleTheme(f) {
+  M.theme = f || (M.theme === 'light' ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', M.theme);
+}
+
+/* Status Bar Clock & Color-Coded Battery */
+function updClock() {
+  const d = new Date(), hm = String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+  document.getElementById('ms-time').textContent = hm;
+  document.getElementById('mlk-time').textContent = hm;
+}
+setInterval(updClock, 1000);
+const MBATS = [
+  { p:84, c:'currentColor', l:'Normal 84%' },
+  { p:92, c:'#16a34a', l:'Charging 92%' },
+  { p:45, c:'#ca8a04', l:'Power Save 45%' },
+  { p:16, c:'#dc2626', l:'Low 16%' }
+];
+function renderBat() {
+  const b = MBATS[M.batIdx], w = Math.max(2, Math.round((b.p / 100) * 13));
+  document.getElementById('ms-bat').innerHTML = `<svg width="22" height="12" viewBox="0 0 24 12" fill="none"><rect x="1" y="1.5" width="18" height="9" rx="2.2" stroke="${b.c}" stroke-width="1.6"/><rect x="20.2" y="4" width="2" height="4" rx=".8" fill="${b.c}"/><rect x="3" y="3.3" width="${w}" height="5.4" rx=".8" fill="${b.c}"/></svg>`;
+}
+function cycleBat() { M.batIdx = (M.batIdx + 1) % MBATS.length; renderBat(); mToast('Battery: ' + MBATS[M.batIdx].l); }
+
+/* Home Screen (3 Swipeable/Wheelable Pages) */
+function renderHome() {
+  const g = document.getElementById('home-grid');
+  g.innerHTML = PAGES[M.page].map(a => `<div class="h-app" onclick="openMobApp('${a.id}')"><div class="ic">${ICONS[a.ic]||ICONS.term}</div><span>${a.n}</span></div>`).join('');
+  document.getElementById('home-dots').innerHTML = PAGES.map((_, i) => `<button class="h-dot ${i===M.page?'on':''}" onclick="M.page=${i};renderHome()"></button>`).join('');
+  document.getElementById('home-dock').innerHTML = DOCK_APPS.map(a => `<div class="h-app" onclick="openMobApp('${a.id}')"><div class="ic">${ICONS[a.ic]}</div><span>${a.n}</span></div>`).join('');
+}
+let hWLock = 0;
+document.getElementById('m-home').addEventListener('wheel', (e) => {
+  const now = Date.now(); if (now - hWLock < 240) return; hWLock = now;
+  M.page = (M.page + (e.deltaY > 0 ? 1 : -1) + PAGES.length) % PAGES.length;
+  renderHome();
+});
+
+/* Control Center & Notifications */
+function toggleCC(f) {
+  const el = document.getElementById('m-cc');
+  el.classList.toggle('open', typeof f === 'boolean' ? f : !el.classList.contains('open'));
+}
+function setBright(v) {
+  document.getElementById('mc-br-v').textContent = v + '%';
+  document.getElementById('mc-br-f').style.width = v + '%';
+  document.getElementById('br-veil').style.opacity = ((100 - v) * 0.0068).toFixed(3);
+}
+function setVol(v) {
+  document.getElementById('mc-vo-v').textContent = v + '%';
+  document.getElementById('mc-vo-f').style.width = v + '%';
+}
+function takeShot() {
+  toggleCC(false);
+  const f = document.getElementById('shot-flash'); f.classList.add('flash');
+  setTimeout(() => f.classList.remove('flash'), 60);
+  mToast('Screenshot saved');
+}
+
+/* Lock Screen & 3D Card-Flip Login */
+function openLock(loginMode) {
+  closeAllMob();
+  const l = document.getElementById('m-lock');
+  l.classList.toggle('login-mode', !!loginMode);
+  l.classList.add('open');
+  M.pin = ''; renderLoginCards(); renderPinDots();
+}
+function lockToLogin() {
+  const l = document.getElementById('m-lock');
+  if (!l.classList.contains('login-mode')) { l.classList.add('login-mode'); renderLoginCards(); }
+}
+document.getElementById('m-lock').addEventListener('wheel', (e) => { if (e.deltaY < 0) lockToLogin(); });
+function renderLoginCards() {
+  document.getElementById('mlk-cards').innerHTML = M.users.map((u, i) => `
+    <div class="mu-card ${i===M.loginIdx?'front':'side'}" onclick="M.loginIdx=${i};renderLoginCards()">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+      <b style="font-size:12px;">${u}</b>
+    </div>`).join('');
+  document.getElementById('mlk-uname').textContent = M.users[M.loginIdx];
+}
+function renderPinDots() {
+  document.querySelectorAll('#pin-dots .pin-dot').forEach((d, i) => d.classList.toggle('on', i < M.pin.length));
+}
+function initPinPad() {
+  const pad = document.getElementById('pin-pad');
+  ['1','2','3','4','5','6','7','8','9','⌫','0','✓'].forEach(k => {
+    const b = document.createElement('button'); b.className = 'pin-k'; b.textContent = k;
+    b.onclick = () => {
+      if (k === '⌫') M.pin = M.pin.slice(0, -1);
+      else if (k === '✓') { document.getElementById('m-lock').classList.remove('open','login-mode'); M.pin = ''; return; }
+      else if (M.pin.length < 4) {
+        M.pin += k;
+        if (M.pin.length === 4) setTimeout(() => { document.getElementById('m-lock').classList.remove('open','login-mode'); M.pin = ''; }, 180);
+      }
+      renderPinDots();
+    };
+    pad.appendChild(b);
+  });
+}
+
+/* Swipe-Up Coverflow App Switcher */
+function openSwitcher() {
+  closeAllMob('sw');
+  document.getElementById('m-switcher').classList.add('open');
+  renderSwitcher();
+}
+function closeSwitcher() { document.getElementById('m-switcher').classList.remove('open'); }
+function renderSwitcher() {
+  const st = document.getElementById('sw-stage'); st.innerHTML = '';
+  if (!M.openApps.length) { st.innerHTML = '<div style="color:var(--ink2);">No open apps</div>'; return; }
+  M.swIdx = Math.min(M.swIdx, M.openApps.length - 1);
+  M.openApps.forEach((id, i) => {
+    const off = i - M.swIdx;
+    const c = document.createElement('div'); c.className = 'sw-card';
+    c.style.transform = `translateX(${off*128}px) translateZ(${-Math.abs(off)*110}px) rotateY(${Math.max(-36,Math.min(36,-off*24))}deg) scale(${off===0?1:.84})`;
+    c.style.zIndex = 20 - Math.abs(off); c.style.opacity = Math.abs(off) > 2 ? 0 : 1 - Math.abs(off) * .22;
+    c.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;align-items:center;gap:8px;"><div style="width:24px;height:24px;">${ICONS[id]||ICONS.term}</div><b style="text-transform:capitalize;">${id}</b></div>
+        <button class="mc-sq" style="width:26px;height:26px;" onclick="event.stopPropagation();M.openApps.splice(${i},1);renderSwitcher()">×</button>
+      </div>
+      <div style="flex:1;margin:14px 0;border-radius:14px;background:var(--surf);display:flex;align-items:center;justify-content:center;"><div style="width:74px;height:74px;">${ICONS[id]||ICONS.term}</div></div>
+      <div style="font-size:11px;color:var(--ink3);text-align:center;">Tap to resume</div>`;
+    c.onclick = () => { if (i === M.swIdx) { closeSwitcher(); openMobApp(id); } else { M.swIdx = i; renderSwitcher(); } };
+    st.appendChild(c);
+  });
+}
+document.getElementById('m-switcher').addEventListener('wheel', (e) => {
+  if (!M.openApps.length) return;
+  M.swIdx = (M.swIdx + (e.deltaY > 0 ? 1 : -1) + M.openApps.length) % M.openApps.length;
+  renderSwitcher();
+});
+
+/* Floating Bypass Ring */
+function openMobBypass(fname) {
+  const b = document.getElementById('m-bypass');
+  document.getElementById('mbp-fn').textContent = fname || 'g.txt';
+  b.style.left = '98px'; b.style.top = '260px';
+  b.classList.add('open');
+}
+function doMobBypass(act) {
+  const fn = document.getElementById('mbp-fn').textContent;
+  document.getElementById('m-bypass').classList.remove('open');
+  mToast(`Bypass → ${act}: ${fn}`);
+}
+
+/* Mobile Kernel Panic */
+let mPrayCnt = 0;
+function openMPanic(ring) {
+  closeAllMob(); mPrayCnt = 0;
+  document.getElementById('mpn-pray').innerHTML = '<b>[P]</b>ray';
+  document.getElementById('mpn-out').textContent = '';
+  setMPanic(ring == null ? 0 : ring);
+  document.getElementById('m-panic').classList.add('open');
+}
+function closeMPanic() { document.getElementById('m-panic').classList.remove('open'); }
+function setMPanic(r) {
+  document.getElementById('mpn-face').textContent = r === 0 ? 'qwq' : '>_<';
+  document.getElementById('mpn-title').textContent = `Fatal Exception on 0x3fee9178, at Ring ${r}!`;
+}
+function mPray() {
+  mPrayCnt++;
+  document.getElementById('mpn-pray').innerHTML = `<b>[P]</b>ray &nbsp; <span style="color:#4ade80;">[P]rayed${mPrayCnt>1?' ×'+mPrayCnt:''}</span>`;
+}
+
+/* Mobile Apps */
+function openMobApp(id, opts) {
+  opts = opts || {};
+  closeAllMob('app');
+  if (!M.openApps.includes(id)) M.openApps.unshift(id);
+  const sh = document.getElementById('m-app-sheet'), body = document.getElementById('ma-body');
+  document.getElementById('ma-title').textContent = ({ files:'Files', player:'Player', turing:'Turing', prefs:'Settings', calc:'Calculator', calendar:'Calendar', vioxide:'Vioxide Mobile' })[id] || id;
+  sh.classList.add('open');
+
+  if (id === 'files') {
+    let tab = opts.tab || 'devel';
+    function rFiles() {
+      body.innerHTML = `<div style="display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--bd-s);">
+        <button class="m-pill-btn ${tab==='devel'?'pri':''}" id="mf-d">~/Devel</button>
+        <button class="m-pill-btn ${tab==='music'?'pri':''}" id="mf-m">~/Music (Coverflow)</button>
+      </div><div id="mf-b" style="flex:1;overflow:auto;"></div>`;
+      const fb = body.querySelector('#mf-b');
+      if (tab === 'music') {
+        fb.innerHTML = `<div style="height:140px;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--surf);border-bottom:1px solid var(--bd-s);">
+          <div style="width:94px;height:94px;border-radius:12px;background:#111827;display:flex;align-items:center;justify-content:center;"><svg viewBox="0 0 40 40" width="38" height="38"><polygon points="20,6 6,32 34,32" fill="none" stroke="#fff" stroke-width="2"/><line x1="25" y1="19" x2="37" y2="16" stroke="#38bdf8" stroke-width="1.6"/></svg></div>
+        </div>` + M.tracks.map(t => `<div class="m-row" onclick="openMobApp('player')"><span style="display:flex;align-items:center;gap:8px;"><span style="width:18px;height:18px;">${ICONS.f_aud}</span>${t}</span><span style="font-size:11px;color:var(--ink3);">Pink Floyd</span></div>`).join('');
+      } else {
+        const list = [['CProj','f_dir'],['M4KK1','f_dir'],['a.tar.gz','f_zip'],['g.txt','f_txt'],['README.md','f_txt']];
+        fb.innerHTML = `<div style="padding:8px 14px;font-size:11px;color:var(--ink3);">Tap file twice or tap ⚡ for Bypass Ring</div>` +
+          list.map(([n,ic]) => `<div class="m-row" ondblclick="openMobBypass('${n}')"><span style="display:flex;align-items:center;gap:9px;"><span style="width:24px;height:24px;">${ICONS[ic]}</span><b>${n}</b></span><button class="m-pill-btn" onclick="event.stopPropagation();openMobBypass('${n}')">⚡</button></div>`).join('');
+      }
+      body.querySelector('#mf-d').onclick = () => { tab = 'devel'; rFiles(); };
+      body.querySelector('#mf-m').onclick = () => { tab = 'music'; rFiles(); };
+    }
+    rFiles();
+  } else if (id === 'player') {
+    let gloss = true, out = true;
+    function rPl() {
+      body.innerHTML = `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:24px 18px 18px;">
+        <div style="display:flex;gap:8px;width:100%;justify-content:flex-end;">
+          <button class="m-pill-btn" id="mp-g">${gloss?'Gloss: On':'Gloss: Off'}</button>
+          <button class="m-pill-btn" id="mp-d">${out?'Insert Vinyl':'Pull Out Vinyl'}</button>
+        </div>
+        <div style="position:relative;margin-top:46px;display:flex;justify-content:center;cursor:pointer;" id="mp-case">
+          <div class="vinyl-m ${out?'out':'in'}"></div>
+          <div class="case-m ${gloss?'gloss':''}">
+            <svg viewBox="0 0 60 60" width="76" height="76"><polygon points="30,10 10,48 50,48" fill="none" stroke="#fff" stroke-width="2.4"/><line x1="2" y1="33" x2="20" y2="28" stroke="#fff" stroke-width="2"/><line x1="40" y1="28" x2="58" y2="23" stroke="#f87171" stroke-width="1.8"/><line x1="40" y1="30" x2="58" y2="30" stroke="#facc15" stroke-width="1.8"/><line x1="40" y1="32" x2="58" y2="37" stroke="#38bdf8" stroke-width="1.8"/></svg>
+          </div>
+        </div>
+        <div style="width:100%;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;"><b>Money</b><span style="font-family:var(--mono);font-size:11.5px;color:var(--ink2);">4:10 / 5:26</span></div>
+          <input type="range" value="78" style="width:100%;">
+          <div style="display:flex;justify-content:space-around;">
+            <button class="mc-sq" onclick="mToast('Previous')">⏮</button>
+            <button class="mc-sq" style="width:44px;height:44px;border-radius:50%;background:var(--ink);color:var(--glass-hi);" onclick="mToast('Play / Pause')">⏸</button>
+            <button class="mc-sq" onclick="mToast('Next')">⏭</button>
+          </div>
+        </div></div>`;
+      body.querySelector('#mp-g').onclick = () => { gloss = !gloss; rPl(); };
+      body.querySelector('#mp-d').onclick = () => { out = !out; rPl(); };
+      body.querySelector('#mp-case').onclick = () => { out = !out; rPl(); };
+    }
+    rPl();
+  } else if (id === 'turing') {
+    body.innerHTML = `<div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;">
+        <div style="width:74px;height:74px;">${ICONS.turing}</div>
+        <b style="font-size:15px;">turing://home</b>
+        <button class="m-pill-btn" onclick="mToast('Random Website: 4p1.org/m4kk1')">Random Website</button>
+        <div style="width:100%;margin-top:10px;border-radius:14px;background:var(--surf);border:1px solid var(--bd-s);padding:10px 12px;">
+          <div style="font-size:11px;font-weight:700;color:var(--ink3);margin-bottom:6px;">OPEN TABS (2)</div>
+          <div style="font-size:12px;padding:4px 0;">🌐 Github.com</div>
+          <div style="font-size:12px;padding:4px 0;">⌂ turing://home</div>
+        </div>
+      </div>
+      <div style="padding:10px 12px;border-top:1px solid var(--bd-s);background:var(--glass);display:flex;gap:8px;">
+        <input value="turing://home" style="flex:1;padding:8px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--glass-hi);color:var(--ink);font-family:var(--mono);font-size:12px;">
+        <button class="m-pill-btn pri" onclick="mToast('Loaded')">Go</button>
+      </div></div>`;
+  } else if (id === 'prefs') {
+    body.innerHTML = [
+      ['Appearance','Light / Dark · Blur · Radius'],
+      ['Detail Preference','CR4.PGE TLB · YAFS Atomic Snapshots · CNN AA'],
+      ['SSH · Mount Connection','mount --net-mount (Plan 9 import · --remote / --verify-req / --device)'],
+      ['Privacy & Invisible','Duress Headless Terminal · Cap Handles · Strict W^X'],
+      ['Developer & Automation','CCF (17 langs + Makki .4df) · MDB · Live Building'],
+      ['About M4KK1 0.0.1.23','Unified Desktop/Mobile · 1:1.25:1 · AArch64']
+    ].map(([t,s]) => `<div class="m-row" style="cursor:pointer;" onclick="mToast('${t}: ${s}')"><div><b>${t}</b><div style="font-size:11px;color:var(--ink2);margin-top:2px;">${s}</div></div><span>›</span></div>`).join('') +
+    `<div style="padding:14px;display:flex;gap:8px;"><button class="m-pill-btn pri" style="flex:1;" onclick="toggleTheme()">Toggle Light / Dark</button><button class="m-pill-btn" onclick="openMPanic(0)">Test Panic</button></div>`;
+  } else if (id === 'calc') {
+    let expr = '0 + 0 + 650/2', ans = 325;
+    body.innerHTML = `<div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;">
+      <div id="mc-out" style="padding:20px 18px;text-align:right;font-size:28px;font-weight:700;"></div>
+      <div class="calc-grid-m" id="mc-pad"></div></div>`;
+    const out = body.querySelector('#mc-out'), pad = body.querySelector('#mc-pad');
+    function rC() {
+      try { const v = Function('"use strict";return ('+(expr.replace(/×/g,'*').replace(/÷/g,'/').replace(/[^0-9+\-*/().\s]/g,'')||'0')+')')(); if (Number.isFinite(v)) ans = Number(v.toFixed(4)); } catch {}
+      out.innerHTML = expr.replace(/(\d+)\s*\/\s*(\d+)/g,'<span style="display:inline-flex;flex-direction:column;font-size:.75em;vertical-align:middle;margin:0 3px;"><span style="border-bottom:2px solid currentColor;">$1</span><span>$2</span></span>') + ' = ' + ans;
+    }
+    ['AC','DEL','÷','×','7','8','9','-','4','5','6','+','1','2','3','=','0','.','/','Ans'].forEach(k => {
+      const b = document.createElement('button'); b.className = 'ck-m' + (k==='='?' eq':''); b.textContent = k;
+      b.onclick = () => { if (k==='AC') expr='0'; else if (k==='DEL') expr=expr.slice(0,-1)||'0'; else if (k==='=') expr=String(ans); else if (k==='Ans') expr+=ans; else expr=(expr==='0'&&!'+-×/.'.includes(k))?k:expr+k; rC(); };
+      pad.appendChild(b);
+    });
+    rC();
+  } else if (id === 'calendar') {
+    body.innerHTML = `<div style="padding:12px 14px;font-family:var(--mono);font-weight:700;border-bottom:1px solid var(--bd-s);">2027/07/27 · Agenda</div>` +
+      [['Standard Discuss Meeting','14:00 - 18:00'],['Date with GF','18:30 - 22:00'],['Training CS2','22:30 - 05:30']].map(([t,h]) =>
+        `<div class="m-row"><div><b>${t}</b><div style="font-size:11px;color:var(--ink2);font-family:var(--mono);margin-top:2px;">${h}</div></div></div>`
+      ).join('');
+  } else if (id === 'vioxide') {
+    body.innerHTML = `<div style="flex:1;display:flex;flex-direction:column;">
+      <div style="padding:8px 12px;background:var(--surf);border-bottom:1px solid var(--bd-s);font-family:var(--mono);font-size:11px;">v11de Mobile · fm.c · CCF -Of · AI Ready</div>
+      <div style="flex:1;background:#11151d;color:#e5e7eb;font-family:var(--mono);font-size:11.5px;padding:12px;line-height:1.6;">
+        <div style="color:#64748b;">// M4KK1 Mobile Touch Shell</div>
+        <div><span style="color:#38bdf8;">int</span> mobile_main(<span style="color:#38bdf8;">void</span>) {</div>
+        <div>&nbsp;&nbsp;copland_touch_init(393, 852);</div>
+        <div>&nbsp;&nbsp;log_info(<span style="color:#4ade80;">"Render OK."</span>);</div>
+        <div>&nbsp;&nbsp;<span style="color:#38bdf8;">return</span> 0;</div><div>}</div>
+      </div>
+      <div style="padding:10px 12px;border-top:1px solid var(--bd-s);font-size:11.5px;color:var(--green);font-family:var(--mono);">Log: Render OK. · AI: Ready</div></div>`;
+  } else {
+    body.innerHTML = `<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;"><div style="width:66px;height:66px;">${ICONS[id]||ICONS.term}</div><b>${id}</b><div style="font-size:11.5px;color:var(--ink2);">M4KK1 Mobile · ${id}.prog</div></div>`;
+  }
+}
+
+function goHome() { closeAllMob(); }
+function gestureTap() {
+  if (document.getElementById('m-lock').classList.contains('open')) { lockToLogin(); return; }
+  if (document.getElementById('m-cc').classList.contains('open')) { toggleCC(false); return; }
+  if (document.getElementById('m-switcher').classList.contains('open')) { closeSwitcher(); return; }
+  goHome();
+}
+function closeAllMob(keep) {
+  if (keep !== 'app') document.getElementById('m-app-sheet').classList.remove('open');
+  if (keep !== 'sw') closeSwitcher();
+  toggleCC(false);
+  document.getElementById('m-bypass').classList.remove('open');
+  document.getElementById('m-panic').classList.remove('open');
+  document.getElementById('m-lock').classList.remove('open','login-mode');
+}
+
+function goView(v) {
+  closeAllMob();
+  if (v === 'lock') openLock(false);
+  else if (v === 'login') openLock(true);
+  else if (v === 'cc') toggleCC(true);
+  else if (v === 'switcher') openSwitcher();
+  else if (v === 'panic') openMPanic(0);
+  else if (v === 'files-music') openMobApp('files', { tab:'music' });
+  else if (v === 'bypass') { openMobApp('files'); setTimeout(() => openMobBypass('g.txt'), 40); }
+  else if (v && v !== 'home') openMobApp(v);
+}
+
+function init() {
+  document.getElementById('ext-logo').innerHTML = logoSVG('currentColor');
+  document.getElementById('ms-logo').innerHTML = logoSVG('currentColor');
+  document.querySelectorAll('[data-ico]').forEach(el => { el.innerHTML = ICONS[el.dataset.ico] || ''; });
+  updClock(); renderBat(); renderHome(); initPinPad();
+  const view = (location.search.match(/[?&]view=([\w-]+)/) || [])[1];
+  if (view) goView(view);
+}
+init();
+</script>
+</body>
+</html>

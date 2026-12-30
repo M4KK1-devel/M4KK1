@@ -1,0 +1,2279 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M4KK1 — Week 2 系统交互演示（16页手稿 1:1 还原）</title>
+<!--
+  M4KK1 OS — Week 2 全量手稿交互演示（100% 离线单文件，零外部依赖）
+  依据：docs/draft_pic/week2/{1..16}.jpg 及顺序覆盖规则（编号越大越新）
+  - |V| 系统标志比例更新为 1 : 1.25 : 1（最新定案）
+  - 零 macOS 红黄绿交通灯（采用单色极简 ○ ○ ○ 控件或手稿原生顶栏）
+  - 零缺字方块（全站内联 SVG）、零开机残影、零视口裁切
+  - 支持 ?view=desktop|lp|cc|about|lock|login|files|files-music|bypass|player|vioxide|disk|autonomous|calendar|turing|panic|qemu|term|saves|prefs|prefs-detail|prefs-privacy|prefs-dev|stacks|stacks-wizard|calc
+-->
+<style>
+:root{
+  --glass: rgba(251,252,255,.82);
+  --glass-hi: rgba(255,255,255,.95);
+  --panel: rgba(250,251,254,.93);
+  --surf: rgba(15,23,42,.048);
+  --surf-h: rgba(15,23,42,.09);
+  --surf-a: rgba(15,23,42,.13);
+  --inp: rgba(15,23,42,.058);
+  --bd: rgba(15,23,42,.14);
+  --bd-s: rgba(15,23,42,.08);
+  --ink: #111827;
+  --ink2: #4b5563;
+  --ink3: #6b7280;
+  --blue: #0284c7;
+  --teal: #0d9488;
+  --green: #16a34a;
+  --yellow: #ca8a04;
+  --red: #dc2626;
+  --orange: #ea580c;
+  --sh-win: 0 22px 58px rgba(15,23,42,.16), 0 4px 12px rgba(15,23,42,.07), 0 0 0 1px rgba(15,23,42,.11), inset 0 1px 0 rgba(255,255,255,.68);
+  --sh-pop: 0 16px 42px rgba(15,23,42,.17), 0 2px 6px rgba(15,23,42,.08), 0 0 0 1px rgba(15,23,42,.11), inset 0 1px 0 rgba(255,255,255,.65);
+  --mb-h: 30px;
+  --r-win: 15px;
+  --font: system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono: "JetBrains Mono","Cascadia Code",Consolas,monospace;
+  --ease: cubic-bezier(.22,1.08,.36,1);
+}
+[data-theme="dark"]{
+  --glass: rgba(20,25,35,.82);
+  --glass-hi: rgba(25,30,42,.94);
+  --panel: rgba(26,31,42,.92);
+  --surf: rgba(255,255,255,.06);
+  --surf-h: rgba(255,255,255,.11);
+  --surf-a: rgba(255,255,255,.16);
+  --inp: rgba(0,0,0,.26);
+  --bd: rgba(255,255,255,.14);
+  --bd-s: rgba(255,255,255,.08);
+  --ink: #f3f4f6;
+  --ink2: #9ca3af;
+  --ink3: #6b7280;
+  --blue: #38bdf8;
+  --teal: #2dd4bf;
+  --sh-win: 0 26px 64px rgba(0,0,0,.52), 0 4px 14px rgba(0,0,0,.28), 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.10);
+  --sh-pop: 0 18px 46px rgba(0,0,0,.48), 0 0 0 1px rgba(255,255,255,.14), inset 0 1px 0 rgba(255,255,255,.10);
+}
+*{box-sizing:border-box;user-select:none;-webkit-user-select:none;}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:var(--font);color:var(--ink);font-size:13px;background:#e8eef5;}
+input,textarea,.sel-txt{user-select:text;-webkit-user-select:text;}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;}
+svg{display:block;flex-shrink:0;}
+::-webkit-scrollbar{width:5px;height:5px;}
+::-webkit-scrollbar-thumb{background:rgba(100,116,139,.35);border-radius:99px;}
+
+/* Wallpaper, Veils & Toast */
+#wp-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:0;}
+#br-veil{position:fixed;inset:0;z-index:99990;pointer-events:none;background:#000;opacity:0;transition:opacity .1s;}
+#shot-flash{position:fixed;inset:0;z-index:99995;pointer-events:none;background:#fff;opacity:0;transition:opacity .35s;}
+#shot-flash.flash{opacity:.9;transition:none;}
+#toast{position:fixed;top:40px;left:50%;transform:translateX(-50%) translateY(-10px);z-index:9200;
+  padding:6px 16px;border-radius:99px;background:var(--glass-hi);border:1px solid var(--bd);
+  box-shadow:var(--sh-pop);font-size:12px;font-weight:500;opacity:0;pointer-events:none;transition:all .2s;}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+
+/* ==================== 1. Boot Splash (Zero Ghost!) ==================== */
+#boot-splash{position:fixed;inset:0;z-index:90000;background:#f7f9fc;color:#111827;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;}
+[data-theme="dark"] #boot-splash{background:#10141c;color:#f3f4f6;}
+#boot-splash.done{display:none;visibility:hidden;opacity:0;pointer-events:none;}
+.boot-logo{width:152px;height:112px;animation:breath 2.4s ease-in-out infinite;}
+@keyframes breath{
+  0%,100%{opacity:.62;transform:scale(.985);}
+  50%{opacity:1;transform:scale(1.03);}
+}
+.boot-prog{width:244px;display:flex;flex-direction:column;gap:6px;}
+.boot-txt{font-size:12px;font-weight:500;letter-spacing:.3px;opacity:.8;}
+.boot-bar{width:100%;height:6px;border-radius:99px;border:1.2px solid currentColor;padding:1px;overflow:hidden;}
+.boot-bar i{display:block;height:100%;width:0%;border-radius:99px;background:currentColor;transition:width .1s linear;}
+
+/* ==================== 2. Global Dynamic Application Menubar (3.jpg) ==================== */
+#menubar{position:fixed;top:0;left:0;right:0;height:var(--mb-h);z-index:5000;
+  display:flex;align-items:center;justify-content:space-between;padding:0 10px;
+  background:var(--glass);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
+  border-bottom:1px solid var(--bd);font-size:12.5px;font-weight:500;}
+.mb-l,.mb-c,.mb-r{display:flex;align-items:center;gap:2px;}
+.mb-btn{height:22px;padding:0 8px;border-radius:5px;display:inline-flex;align-items:center;gap:5px;transition:background .12s;}
+.mb-btn:hover,.mb-btn.open{background:var(--surf-h);}
+.mb-app-name{font-weight:700;}
+.mb-dots{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;cursor:pointer;}
+.mb-dot{width:6.5px;height:6.5px;border-radius:50%;border:1.2px solid var(--ink2);background:transparent;transition:all .2s;}
+.mb-dot.on{background:var(--ink);border-color:var(--ink);transform:scale(1.15);}
+.mb-clock{font-variant-numeric:tabular-nums;padding:0 6px;height:22px;display:inline-flex;align-items:center;border-radius:5px;cursor:pointer;}
+.mb-clock:hover{background:var(--surf-h);}
+
+#mb-menu{position:fixed;top:calc(var(--mb-h) + 4px);left:8px;min-width:224px;z-index:6200;
+  background:var(--glass-hi);backdrop-filter:blur(24px);border:1px solid var(--bd);border-radius:10px;
+  padding:4px;box-shadow:var(--sh-pop);display:none;}
+#mb-menu.open{display:block;animation:pop .12s ease-out;}
+.dd-row{width:100%;display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-radius:6px;font-size:12.5px;text-align:left;}
+.dd-row:hover{background:var(--surf-h);}
+.dd-k{font-size:10.5px;color:var(--ink3);font-family:var(--mono);}
+.dd-sep{height:1px;background:var(--bd-s);margin:4px 6px;}
+
+/* ==================== 3. Clean Desktop (NO Dock, NO Right Strip) ==================== */
+#desktop{position:fixed;top:var(--mb-h);left:0;right:0;bottom:0;z-index:10;}
+.desk-l{position:absolute;top:14px;left:14px;display:flex;flex-direction:column;gap:14px;}
+.desk-r{position:absolute;top:14px;right:14px;display:flex;flex-direction:column;gap:12px;}
+.dsk-ic{width:68px;padding:6px 4px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;transition:background .14s,transform .14s;}
+.dsk-ic:hover{background:var(--surf-h);transform:translateY(-1px);}
+.dsk-ic .ic{width:46px;height:46px;filter:drop-shadow(0 5px 10px rgba(15,23,42,.14));transition:transform .18s var(--ease);}
+.dsk-ic:hover .ic{transform:translateY(-2px) scale(1.04);}
+.dsk-ic span{font-size:11.5px;font-weight:500;color:var(--ink);text-align:center;}
+
+/* ==================== 4. Windows (Monochrome ○ ○ ○ Controls — ZERO Traffic Lights!) ==================== */
+#win-layer{position:fixed;top:var(--mb-h);left:0;right:0;bottom:0;z-index:100;pointer-events:none;transition:opacity .24s,transform .28s var(--ease);}
+#win-layer.show-desk{opacity:0;transform:translateY(26px) scale(.95);pointer-events:none !important;}
+#win-layer.peek-desk .m4-win{opacity:.14 !important;pointer-events:none;}
+.m4-win{position:absolute;pointer-events:auto;display:flex;flex-direction:column;background:var(--panel);
+  backdrop-filter:blur(26px) saturate(140%);-webkit-backdrop-filter:blur(26px) saturate(140%);
+  border-radius:var(--r-win);box-shadow:var(--sh-win);overflow:hidden;transition:opacity .18s;}
+.m4-win.other-desk{display:none;}
+.m4-win.focused{box-shadow:0 24px 60px rgba(15,23,42,.20),0 0 0 1.2px rgba(15,23,42,.22);}
+.m4-win.maxed{left:8px !important;top:6px !important;width:calc(100vw - 16px) !important;height:calc(100vh - var(--mb-h) - 14px) !important;}
+.win-bar{height:28px;flex:0 0 28px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;
+  cursor:grab;border-bottom:1px solid var(--bd-s);font-size:11.5px;color:var(--ink2);}
+.win-bar:active{cursor:grabbing;}
+.win-dots{display:flex;align-items:center;gap:6px;}
+.wdot{width:10px;height:10px;border-radius:50%;border:1.3px solid var(--ink2);background:transparent;transition:all .12s;}
+.wdot:hover{background:var(--ink);border-color:var(--ink);}
+.win-x{width:20px;height:20px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:var(--ink3);font-size:14px;opacity:.65;}
+.win-x:hover{opacity:1;background:var(--surf-h);color:var(--ink);}
+.win-body{flex:1;overflow:auto;display:flex;flex-direction:column;position:relative;}
+
+/* ==================== 5. Unified Quick Control + Notification Panel (8.jpg) ==================== */
+#unified-panel{position:fixed;top:calc(var(--mb-h) + 6px);right:10px;width:328px;max-height:calc(100vh - 46px);
+  z-index:6400;display:none;flex-direction:column;gap:8px;overflow-y:auto;padding:2px 2px 14px;}
+#unified-panel > *{flex:none}
+#unified-panel{box-sizing:border-box;overscroll-behavior:contain;scrollbar-width:thin}
+#unified-panel.open{display:flex;animation:pop .15s ease-out;}
+.up-card{background:var(--glass-hi);backdrop-filter:blur(28px);border:1px solid var(--bd);border-radius:14px;
+  padding:10px 12px;box-shadow:var(--sh-pop);display:flex;flex-direction:column;gap:7px;}
+.cc-sl{position:relative;height:30px;border-radius:8px;background:var(--inp);border:1px solid var(--bd-s);
+  overflow:hidden;display:flex;align-items:center;justify-content:space-between;padding:0 10px;font-size:11.5px;font-weight:500;}
+.cc-sl-fill{position:absolute;top:0;left:0;bottom:0;background:var(--surf-a);pointer-events:none;transition:width .05s linear;}
+.cc-sl input[type="range"]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0;}
+.cc-sl > span{position:relative;z-index:2;pointer-events:none;display:inline-flex;align-items:center;gap:5px;}
+.up-row{display:flex;align-items:center;gap:6px;}
+.up-pill{height:30px;padding:0 10px;border-radius:8px;background:var(--surf);border:1px solid var(--bd-s);
+  display:inline-flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;font-weight:500;transition:background .12s;}
+.up-pill:hover{background:var(--surf-h);}
+.up-pill.on{background:var(--ink);color:var(--glass-hi);border-color:var(--ink);}
+.up-sq{width:29px;height:29px;border-radius:7px;background:var(--surf);border:1px solid var(--bd-s);
+  display:inline-flex;align-items:center;justify-content:center;transition:background .12s;}
+.up-sq:hover{background:var(--surf-h);}
+.up-notif{background:var(--glass-hi);backdrop-filter:blur(26px);border:1px solid var(--bd);border-radius:12px;
+  padding:9px 12px;box-shadow:var(--sh-pop);display:flex;align-items:center;gap:10px;font-size:12px;}
+.up-notif .ni{width:24px;height:24px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+
+/* ==================== 6. New About M4KK1 (8.jpg) ==================== */
+#about-ov{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:274px;z-index:6800;
+  background:var(--glass-hi);backdrop-filter:blur(28px);border:1px solid var(--bd);border-radius:18px;
+  padding:24px 20px 16px;box-shadow:var(--sh-win);display:none;flex-direction:column;align-items:center;text-align:center;}
+#about-ov.open{display:flex;animation:pop .15s ease-out;}
+.ab-btn{width:100%;padding:6.5px 12px;border-radius:9px;font-size:12px;font-weight:600;
+  border:1px solid var(--bd);background:var(--surf);transition:background .12s;}
+.ab-btn:hover{background:var(--surf-h);}
+.ab-btn.pri{background:var(--ink);color:var(--glass-hi);border-color:var(--ink);}
+
+/* ==================== 7. New Lock Screen & 3D Card-Flip Login (5.jpg) ==================== */
+#lock-ov{position:fixed;inset:0;z-index:8000;display:none;flex-direction:column;align-items:center;justify-content:space-between;
+  padding:64px 24px 28px;background:rgba(244,247,252,.58);backdrop-filter:blur(10px);transition:backdrop-filter .35s,background .35s;}
+[data-theme="dark"] #lock-ov{background:rgba(12,16,24,.64);}
+#lock-ov.open{display:flex;animation:fade .18s;}
+#lock-ov.login-mode{background:rgba(244,247,252,.82);backdrop-filter:blur(34px);justify-content:center;}
+[data-theme="dark"] #lock-ov.login-mode{background:rgba(12,16,24,.84);}
+.lk-top{text-align:center;cursor:pointer;transition:opacity .25s,transform .35s var(--ease);}
+#lock-ov.login-mode .lk-top,#lock-ov.login-mode .lk-bottom-stack{display:none;}
+.lk-tm{font-size:74px;font-weight:700;letter-spacing:2px;font-variant-numeric:tabular-nums;line-height:1.05;}
+.lk-bottom-stack{display:flex;flex-direction:column;align-items:center;gap:10px;cursor:pointer;}
+.lk-stack-pill{min-width:290px;padding:9px 14px;border-radius:12px;background:var(--glass-hi);border:1px solid var(--bd);
+  box-shadow:var(--sh-pop), 0 6px 0 -2px var(--glass), 0 6px 0 -1px var(--bd);display:flex;align-items:center;gap:10px;font-size:12px;}
+.login-stage{display:none;flex-direction:column;align-items:center;gap:18px;perspective:900px;}
+#lock-ov.login-mode .login-stage{display:flex;animation:pop .25s var(--ease);}
+.login-cards{position:relative;width:190px;height:142px;display:flex;align-items:center;justify-content:center;}
+.u-card{position:absolute;width:118px;height:118px;border-radius:16px;background:var(--glass-hi);border:1.5px solid var(--bd);
+  box-shadow:var(--sh-win);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  cursor:pointer;transition:transform .38s var(--ease),opacity .3s;}
+.u-card.front{transform:translateX(0) translateZ(30px) scale(1);z-index:4;opacity:1;}
+.u-card.back-l{transform:translateX(-46px) translateZ(-30px) rotateY(14deg) scale(.88);z-index:2;opacity:.72;}
+.u-card.back-r{transform:translateX(46px) translateZ(-30px) rotateY(-14deg) scale(.88);z-index:2;opacity:.72;}
+.lk-in{width:236px;padding:8px 14px;border-radius:99px;background:var(--glass-hi);border:1.3px solid var(--bd);
+  text-align:center;outline:none;font-size:13px;color:var(--ink);}
+.lk-pwr-btn{position:absolute;bottom:22px;right:24px;width:36px;height:36px;border-radius:50%;
+  background:var(--glass-hi);border:1px solid var(--bd);display:flex;align-items:center;justify-content:center;}
+
+/* ==================== 8. Kernel Panic Screen (10.jpg) ==================== */
+#panic-ov{position:fixed;inset:0;z-index:95000;background:#0b0f17;color:#e5e7eb;display:none;flex-direction:column;
+  justify-content:center;padding:44px 10vw;font-family:var(--mono);overflow:auto;}
+#panic-ov.open{display:flex;}
+.pn-head{display:flex;align-items:baseline;gap:26px;flex-wrap:wrap;margin-bottom:24px;}
+.pn-face{font-size:52px;font-weight:700;color:#fff;letter-spacing:2px;}
+.pn-title{font-size:24px;font-weight:700;color:#f87171;}
+.pn-meta{font-size:13px;line-height:1.75;color:#cbd5e1;margin-bottom:22px;}
+.pn-act{display:flex;flex-direction:column;gap:8px;align-items:flex-start;margin-top:10px;}
+.pn-btn{font-family:var(--mono);font-size:14px;color:#e2e8f0;padding:4px 8px;border-radius:6px;text-align:left;}
+.pn-btn:hover{background:rgba(255,255,255,.12);color:#fff;}
+.pn-btn b{color:#38bdf8;}
+.pn-rings{position:absolute;top:18px;right:24px;display:flex;gap:8px;}
+
+/* ==================== 9. Overlays: Coverflow, Alt+Tab, Overview, Launchpad, Local Bypass Ring ==================== */
+#cf-ov{position:fixed;inset:0;z-index:7500;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(15,23,42,.18);backdrop-filter:blur(8px);}
+#cf-ov.open{display:flex;animation:fade .15s;}
+.cf-shell{padding:18px 28px;border-radius:22px;background:var(--glass-hi);border:1px solid var(--bd);box-shadow:var(--sh-win);perspective:900px;display:flex;align-items:center;gap:14px;}
+.cf-ic{width:64px;height:64px;border-radius:14px;display:flex;align-items:center;justify-content:center;padding:6px;background:var(--surf);cursor:pointer;transition:transform .26s var(--ease);}
+.cf-ic.on{transform:scale(1.26) translateZ(36px) !important;border:1.3px solid var(--ink);background:var(--glass-hi);}
+
+#at-pill{position:fixed;bottom:18px;left:50%;transform:translateX(-50%) translateY(24px);z-index:7400;display:flex;align-items:center;gap:8px;padding:7px 14px;
+  border-radius:18px;background:var(--glass-hi);backdrop-filter:blur(26px);border:1px solid var(--bd);box-shadow:var(--sh-win);opacity:0;pointer-events:none;transition:all .22s var(--ease);}
+#at-pill.open{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto;}
+.at-ic{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;padding:4px;}
+.at-ic:hover,.at-ic.on{background:var(--surf-h);transform:translateY(-2px);}
+
+#ov-ov{position:fixed;top:var(--mb-h);left:0;right:0;bottom:0;z-index:7200;display:none;flex-direction:column;padding:20px 32px 24px;background:rgba(240,244,250,.76);backdrop-filter:blur(24px);}
+[data-theme="dark"] #ov-ov{background:rgba(15,19,28,.80);}
+#ov-ov.open{display:flex;animation:fade .16s;}
+.ov-tiles{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:20px;align-content:center;max-width:1080px;width:100%;margin:0 auto;}
+.ov-tile{background:var(--glass-hi);border:1px solid var(--bd);border-radius:14px;padding:14px;min-height:176px;display:flex;flex-direction:column;gap:8px;cursor:pointer;}
+.ov-2x2{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:18px;max-width:980px;width:100%;margin:0 auto;}
+.ov-desk{position:relative;border-radius:14px;background:var(--glass);border:1.5px solid var(--bd);cursor:pointer;overflow:hidden;}
+.ov-desk.on{border-color:var(--ink);box-shadow:var(--sh-pop);}
+.ov-mini{position:absolute;border-radius:6px;background:var(--glass-hi);border:1px solid var(--bd);padding:3px 6px;font-size:10px;font-weight:500;}
+
+#lp-ov{position:fixed;inset:0;z-index:7600;display:none;flex-direction:column;align-items:center;justify-content:space-between;padding:46px 36px 28px;background:rgba(244,247,252,.84);backdrop-filter:blur(32px);}
+[data-theme="dark"] #lp-ov{background:rgba(14,18,26,.86);}
+#lp-ov.open{display:flex;animation:fade .16s;}
+.lp-search{width:300px;padding:8px 16px;border-radius:99px;background:var(--glass-hi);border:1px solid var(--bd);color:var(--ink);font-size:13px;text-align:center;outline:none;}
+.lp-grid{width:100%;max-width:940px;display:grid;grid-template-columns:repeat(7,1fr);gap:16px 10px;transition:transform .34s cubic-bezier(.22,1.25,.36,1);}
+.lp-cell{display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px 4px;border-radius:12px;cursor:pointer;transition:transform .14s,background .14s;}
+.lp-cell:hover{background:var(--surf-h);transform:translateY(-3px);}
+.lp-cell .ic{width:48px;height:48px;filter:drop-shadow(0 6px 12px rgba(15,23,42,.14));}
+.lp-cell span{font-size:11px;font-weight:500;text-align:center;}
+
+/* New Bypass (7.jpg): Floating Local Compact Ring right around the file! */
+#bypass-ring{position:fixed;z-index:8700;display:none;width:194px;height:166px;border-radius:16px;
+  background:var(--glass-hi);backdrop-filter:blur(26px);border:1.4px solid var(--bd);box-shadow:var(--sh-win);
+  padding:10px;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;align-items:center;justify-items:center;}
+#bypass-ring.open{display:grid;animation:pop .14s var(--ease);}
+.bpr-btn{width:100%;height:100%;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:10.5px;font-weight:600;transition:background .12s;}
+.bpr-btn:hover{background:var(--surf-h);}
+.bpr-file{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:10.5px;font-weight:700;color:var(--ink);}
+
+#ctx-menu{position:fixed;z-index:8600;width:206px;background:var(--glass-hi);backdrop-filter:blur(24px);border:1px solid var(--bd);border-radius:12px;padding:6px;box-shadow:var(--sh-pop);display:none;}
+#ctx-menu.open{display:block;animation:pop .12s ease-out;}
+.ctx-5{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding-bottom:6px;margin-bottom:5px;border-bottom:1px solid var(--bd-s);}
+.ctx-5b{display:flex;flex-direction:column;align-items:center;gap:2px;padding:5px 2px;border-radius:7px;font-size:9.5px;color:var(--ink2);}
+.ctx-5b:hover{background:var(--surf-h);color:var(--ink);}
+
+/* ==================== App Layouts (Week 2 Sketches) ==================== */
+.nav-btn{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:7px;font-size:11.5px;text-align:left;width:100%;}
+.nav-btn.on,.nav-btn:hover{background:var(--surf-h);}
+.nav-btn.on{font-weight:600;}
+
+/* Files (4.jpg & 7.jpg) */
+.fm-wrap{display:flex;height:100%;}
+.fm-side{width:146px;border-right:1px solid var(--bd-s);padding:8px 7px;display:flex;flex-direction:column;gap:2px;background:var(--surf);overflow:auto;}
+.fm-main{flex:1;display:flex;flex-direction:column;min-width:0;}
+.fm-tabs{display:flex;align-items:center;gap:4px;padding:6px 8px 0;border-bottom:1px solid var(--bd-s);font-size:11.5px;}
+.fm-tab{padding:4px 11px;border-radius:7px 7px 0 0;border:1px solid transparent;border-bottom:none;color:var(--ink2);cursor:pointer;}
+.fm-tab.on{background:var(--panel);border-color:var(--bd-s);color:var(--ink);font-weight:600;}
+.fm-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd-s);}
+.fm-path{flex:1;padding:4px 9px;border-radius:7px;background:var(--inp);font-family:var(--mono);font-size:11.5px;color:var(--ink2);}
+.fm-grid{flex:1;padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:10px;align-content:start;overflow:auto;}
+.fm-cell{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 4px;border-radius:9px;cursor:pointer;text-align:center;}
+.fm-cell:hover{background:var(--surf-h);}
+
+/* Player Expanded Coverflow (3.jpg) */
+.pl2-wrap{display:flex;height:100%;}
+.pl2-quick{width:44px;border-right:1px solid var(--bd-s);background:var(--surf);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:10px;}
+.pl2-stage{flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:12px 16px;position:relative;overflow:hidden;}
+.pl2-spot{position:absolute;top:-30px;left:50%;transform:translateX(-50%);width:340px;height:160px;
+  background:radial-gradient(ellipse at top, rgba(255,255,255,.55), rgba(56,189,248,.12) 45%, transparent 72%);pointer-events:none;}
+.pl2-cf{flex:1;display:flex;align-items:center;justify-content:center;perspective:900px;position:relative;}
+.pl2-case{position:relative;width:136px;height:136px;border-radius:10px;background:#111827;color:#fff;border:1.5px solid rgba(255,255,255,.22);
+  display:flex;align-items:center;justify-content:center;cursor:pointer;transition:transform .3s var(--ease);box-shadow:0 14px 32px rgba(0,0,0,.32);}
+.pl2-case.gloss::after{content:"";position:absolute;inset:0;border-radius:9px;
+  background:linear-gradient(125deg,rgba(255,255,255,.36) 0%,rgba(255,255,255,.08) 38%,transparent 42%,rgba(255,255,255,.12) 100%);pointer-events:none;}
+.pl2-disc{position:absolute;left:-52px;width:118px;height:118px;border-radius:50%;z-index:-1;
+  background:repeating-radial-gradient(#111827 0 3px,#262f3f 3px 5px,#0a0d14 5px 7px);
+  box-shadow:0 6px 18px rgba(0,0,0,.45);transition:transform .42s var(--ease);display:flex;align-items:center;justify-content:center;}
+.pl2-disc.in{transform:translateX(56px);}
+.pl2-disc.out{transform:translateX(-4px);animation:spin 4.5s linear infinite;}
+@keyframes spin{to{transform:translateX(-4px) rotate(360deg)}}
+
+/* Disk Utility 3-Col (8.jpg) */
+.du-wrap{display:grid;grid-template-columns:132px 1fr 226px;height:100%;}
+.du-col{border-right:1px solid var(--bd-s);padding:10px;overflow:auto;display:flex;flex-direction:column;gap:8px;}
+.du-col:last-child{border-right:none;}
+.du-blocks{display:grid;grid-template-columns:repeat(12,1fr);gap:3px;}
+.du-blk{aspect-ratio:1;border-radius:2.5px;border:1px solid var(--bd);background:var(--surf);cursor:pointer;transition:transform .1s;}
+.du-blk.sys{background:#38bdf8;border-color:#0284c7;}
+.du-blk.snap{background:#f59e0b;border-color:#b45309;}
+.du-blk.usr{background:#10b981;border-color:#047857;}
+.du-blk.sel{outline:2px solid var(--ink);transform:scale(1.18);z-index:2;}
+
+/* Autonomous Horizontal Blueprint (9.jpg) */
+.au-wrap{display:flex;height:100%;}
+.au-pal{width:128px;border-right:1px solid var(--bd-s);padding:8px;background:var(--surf);display:flex;flex-direction:column;gap:6px;overflow:auto;}
+.au-pal-item{padding:6px 8px;border-radius:7px;background:var(--glass-hi);border:1px solid var(--bd);font-size:11px;font-weight:600;cursor:pointer;text-align:center;}
+.au-pal-item:hover{border-color:var(--ink);}
+.au-cv{flex:1;position:relative;overflow:hidden;background-image:radial-gradient(var(--bd) 1px,transparent 1px);background-size:16px 16px;}
+.au-nd{position:absolute;min-width:118px;padding:7px 10px;border-radius:8px;background:var(--glass-hi);border:1.3px solid var(--bd);
+  box-shadow:0 4px 12px rgba(15,23,42,.08);font-size:11px;font-weight:600;cursor:move;z-index:4;line-height:1.35;}
+.au-nd.lit{border-color:var(--blue);box-shadow:0 0 0 3px rgba(2,132,199,.2);}
+.au-mini{position:absolute;right:10px;bottom:10px;background:var(--glass-hi);border:1px solid var(--bd);border-radius:8px;padding:5px 7px;display:flex;flex-direction:column;gap:4px;z-index:8;}
+
+/* Calculator */
+.calc-wrap{display:flex;height:100%;padding:12px;gap:14px;}
+.calc-pad{width:224px;display:grid;grid-template-columns:repeat(5,1fr);gap:6px;}
+.ckey{border-radius:9px;background:var(--surf);border:1px solid var(--bd-s);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;}
+.ckey:hover{background:var(--surf-h);}
+.ckey.eq{background:var(--ink);color:var(--glass-hi);}
+.calc-disp{flex:1;background:var(--inp);border:1px solid var(--bd-s);border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between;}
+.frac{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;margin:0 4px;font-size:.78em;}
+.frac .n{border-bottom:2px solid currentColor;padding:0 4px;line-height:1.15;}
+.frac .d{padding:0 4px;line-height:1.15;}
+
+/* Saves Time-Machine */
+.sv-stack{flex:1;position:relative;perspective:850px;display:flex;align-items:center;justify-content:center;}
+.sv-frame{position:absolute;width:300px;height:180px;border-radius:12px;background:var(--glass-hi);border:1.3px solid var(--bd);
+  box-shadow:0 14px 32px rgba(15,23,42,.14);padding:10px;transition:all .3s var(--ease);cursor:pointer;}
+
+/* Settings 20-Item 5-Group (12-16.jpg) */
+.set-wrap{display:flex;height:100%;}
+.set-side{width:196px;border-right:1px solid var(--bd-s);padding:8px 6px;background:var(--surf);overflow-y:auto;display:flex;flex-direction:column;gap:2px;}
+.set-grp-sep{height:1px;background:var(--bd);margin:5px 6px;}
+.set-main{flex:1;padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:8px;background:var(--surf);border:1px solid var(--bd-s);font-size:12px;}
+.set-sel{padding:3px 7px;border-radius:6px;background:var(--glass-hi);border:1px solid var(--bd);color:var(--ink);font-size:11.5px;}
+.tog{width:34px;height:18px;border-radius:99px;background:var(--inp);border:1px solid var(--bd);position:relative;cursor:pointer;transition:background .15s;flex-shrink:0;}
+.tog::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--ink2);transition:transform .16s;}
+.tog.on{background:var(--ink);border-color:var(--ink);}
+.tog.on::after{transform:translateX(16px);background:var(--glass-hi);}
+
+@keyframes pop{from{opacity:0;transform:scale(.95) translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="wp-canvas"></canvas>
+<div id="br-veil"></div>
+<div id="shot-flash"></div>
+<div id="toast"></div>
+
+<!-- 1. Boot Splash (Zero Ghost!) -->
+<div id="boot-splash" onclick="finishBoot()">
+  <div class="boot-logo" id="boot-logo"></div>
+  <div class="boot-prog">
+    <div class="boot-txt">initiating DE...</div>
+    <div class="boot-bar"><i id="boot-fill"></i></div>
+  </div>
+</div>
+
+<!-- 2. Global Dynamic Application Menubar (3.jpg) -->
+<header id="menubar">
+  <div class="mb-l">
+    <button class="mb-btn" id="mb-logo" title="M4KK1" onclick="toggleMenu('sys',this)"></button>
+    <div id="mb-app-menus" style="display:flex;align-items:center;gap:2px;"></div>
+  </div>
+  <div class="mb-c">
+    <div class="mb-dots" title="Virtual Desktops (Ctrl+Wheel / Sys+Space)" onclick="cycleOverview()">
+      <span class="mb-dot on" onclick="event.stopPropagation();switchDesktop(0)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(1)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(2)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(3)"></span>
+    </div>
+  </div>
+  <div class="mb-r">
+    <button class="mb-btn" id="mb-cc" title="Quick Control & Notifications" onclick="toggleUnified()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/>
+        <line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/>
+      </svg>
+    </button>
+    <span class="mb-clock" id="mb-clock" onclick="toggleUnified()">11:45:14, Jul 27</span>
+  </div>
+</header>
+<div id="mb-menu"></div>
+
+<!-- 3. Clean Desktop (NO Dock, NO Right Strip) -->
+<main id="desktop">
+  <div class="desk-l">
+    <div class="dsk-ic" onclick="openApp('turing')"><div class="ic" data-ico="turing"></div><span>Turing</span></div>
+    <div class="dsk-ic" onclick="openApp('files')"><div class="ic" data-ico="files"></div><span>Files</span></div>
+  </div>
+  <div class="desk-r">
+    <div class="dsk-ic" onclick="openApp('disk')" title="Disk Utility (nvme0n1)"><div class="ic" data-ico="f_hdd"></div></div>
+    <div class="dsk-ic" onclick="openApp('disk')" title="Disk Utility (sda)"><div class="ic" data-ico="f_hdd"></div></div>
+  </div>
+</main>
+
+<!-- 4. Window Layer -->
+<div id="win-layer"></div>
+
+<!-- 5. Unified Top-Right Quick Control + Notification Panel (8.jpg exact!) -->
+<aside id="unified-panel">
+  <div class="up-card">
+    <!-- Battery Bar -->
+    <div class="cc-sl" onclick="cycleBat()" style="cursor:pointer;" title="Click to cycle battery state">
+      <div class="cc-sl-fill" id="up-bat-f" style="width:70%;"></div>
+      <span>Battery</span>
+      <span style="gap:6px;"><b id="up-bat-v" style="font-family:var(--mono);">70%</b><svg width="16" height="10" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1.5" width="17" height="9" rx="2"/><rect x="3" y="3.5" width="10" height="5" rx="1" fill="currentColor" stroke="none"/><line x1="20" y1="4" x2="20" y2="8" stroke-linecap="round"/></svg></span>
+    </div>
+    <!-- Brightness 67% -->
+    <div class="cc-sl">
+      <div class="cc-sl-fill" id="cc-br-f" style="width:67%"></div>
+      <span>Brightness</span>
+      <span><b id="cc-br-v">67%</b> <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span>
+      <input type="range" min="25" max="100" value="67" oninput="setBright(this.value)">
+    </div>
+    <!-- Sound 50% -->
+    <div class="cc-sl">
+      <div class="cc-sl-fill" id="cc-vo-f" style="width:50%"></div>
+      <span>Sound</span>
+      <span><b id="cc-vo-v">50%</b> <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></span>
+      <input type="range" id="cc-vo-in" min="0" max="100" value="50" oninput="setVol(this.value)">
+    </div>
+    <!-- WLAN + Quick Action Buttons -->
+    <div class="up-row">
+      <button class="up-pill on" style="flex:1;" onclick="this.classList.toggle('on')">
+        <span style="display:inline-flex;align-items:center;gap:5px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>WLAN</span><span>›</span>
+      </button>
+      <button class="up-sq" title="Screenshot" onclick="takeShot()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3"/></svg></button>
+      <button class="up-sq" title="Theme Light/Dark" onclick="toggleTheme()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/></svg></button>
+      <button class="up-sq" title="Settings" onclick="toggleUnified(false);openApp('prefs')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+    </div>
+    <!-- Bluetooth -->
+    <div class="up-row">
+      <button class="up-pill on" style="flex:1;" onclick="this.classList.toggle('on')">
+        <span style="display:inline-flex;align-items:center;gap:5px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>Bluetooth</span><span>›</span>
+      </button>
+      <button class="up-sq" title="Airplane / Invisible" onclick="toast('Invisible Mode toggled')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 5v6c0 5.5 3.4 10.7 8 12 4.6-1.3 8-6.5 8-12V5l-8-3z"/></svg></button>
+    </div>
+    <!-- User + 5 Crisp SVG Power Buttons (睡眠 / 锁屏 / 更新 / 重启 / 关机) -->
+    <div class="up-row" style="padding-top:2px;">
+      <div class="up-pill" style="flex:1;justify-content:flex-start;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+        <b>User</b>
+      </div>
+      <button class="up-sq" title="睡眠 (Sleep)" onclick="toggleUnified(false);openLock()"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+      <button class="up-sq" title="锁屏 (Lock · Sys+L)" onclick="toggleUnified(false);openLock()"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+      <button class="up-sq" title="更新 (Update)" onclick="triggerUpdate()"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      <button class="up-sq" title="重启 (Reboot)" onclick="toggleUnified(false);replayBoot()"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+      <button class="up-sq" title="关机 (Power Off)" onclick="toggleUnified(false);replayBoot()"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Silent Background Update Card (shown on Update click) -->
+  <div class="up-card" id="nc-upd" style="display:none;">
+    <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:600;">
+      <span id="nc-upd-t">Updating M4KK1...</span><span id="nc-upd-p" style="font-family:var(--mono);">0%</span>
+    </div>
+    <div style="height:5px;border-radius:99px;background:var(--inp);overflow:hidden;">
+      <div id="nc-upd-b" style="height:100%;width:0%;background:var(--ink);transition:width .2s;"></div>
+    </div>
+  </div>
+
+  <!-- Scrollable Notification Cards (8.jpg exact!) -->
+  <div class="up-notif" style="flex-direction:column;align-items:stretch;gap:5px;cursor:pointer;" onclick="toggleUnified(false);openApp('stacks',{tab:'queue'})">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <div class="ni" data-ico="stacks"></div>
+      <span style="font-weight:600;flex:1;">Now Downloading: Demos</span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--ink2);">67%</span>
+    </div>
+    <div style="height:5px;border-radius:99px;background:var(--inp);overflow:hidden;"><div style="height:100%;width:67%;background:var(--ink);"></div></div>
+  </div>
+  <div class="up-notif" style="cursor:pointer;" onclick="toggleUnified(false);openApp('calendar')">
+    <div class="ni" data-ico="calendar"></div>
+    <div><b>Calendar:</b> To commit</div>
+  </div>
+  <div class="up-notif" style="cursor:pointer;" onclick="toggleUnified(false);openApp('autonomous')">
+    <div class="ni" data-ico="autonomous"></div>
+    <div><b>Autonomous:</b> Executed</div>
+  </div>
+  <div class="up-notif" style="cursor:pointer;" onclick="toggleUnified(false);openApp('saves')">
+    <div class="ni" data-ico="saves"></div>
+    <div><b>Saves:</b> Saved in 10 min.</div>
+  </div>
+
+  <!-- Mini Player Card (8.jpg: On the Run - Pink Floyd) -->
+  <div class="up-card">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div style="width:42px;height:42px;border-radius:8px;background:#111827;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+        <svg viewBox="0 0 40 40" width="28" height="28"><polygon points="20,6 6,32 34,32" fill="none" stroke="#fff" stroke-width="2"/><line x1="2" y1="22" x2="14" y2="19" stroke="#fff" stroke-width="1.5"/><line x1="26" y1="19" x2="38" y2="16" stroke="#38bdf8" stroke-width="1.5"/></svg>
+      </div>
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:700;font-size:12.5px;" id="np-lbl">On the Run</div>
+        <div style="font-size:11px;color:var(--ink2);" id="np-art">Pink Floyd</div>
+      </div>
+      <span style="font-family:var(--mono);font-size:10.5px;color:var(--ink2);" id="np-tm">4:10/5:26</span>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-around;padding-top:2px;">
+      <button class="up-sq" onclick="plPrev()"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
+      <button class="up-sq" onclick="plSeek(-10)"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg></button>
+      <button class="up-sq" id="np-play" onclick="plToggle()" style="background:var(--ink);color:var(--glass-hi);"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+      <button class="up-sq" onclick="plSeek(10)"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></button>
+      <button class="up-sq" onclick="plNext()"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+    </div>
+  </div>
+</aside>
+
+<!-- 6. New About M4KK1 (8.jpg exact!) -->
+<section id="about-ov">
+  <button class="win-x" style="position:absolute;top:10px;right:10px;" onclick="toggleAbout(false)">×</button>
+  <div id="about-logo" style="width:86px;height:60px;margin-bottom:8px;"></div>
+  <div style="font-size:19px;font-weight:800;letter-spacing:.8px;">M4KK1</div>
+  <div style="font-size:12px;color:var(--ink2);font-family:var(--mono);margin:4px 0 14px;">1.1.2 build 2017</div>
+  <div id="about-more" style="display:none;width:100%;text-align:left;font-size:11px;color:var(--ink2);background:var(--surf);padding:8px 10px;border-radius:8px;margin-bottom:10px;line-height:1.6;">
+    <b>Branch:</b> ahead · 4P1 Standard<br>
+    <b>Logo Ratio:</b> 1 : 1.25 : 1 (IV + I = M)<br>
+    <b>FS / Formats:</b> YAFS · .prog · .lf · .4sh
+  </div>
+  <div style="display:flex;flex-direction:column;gap:7px;width:100%;">
+    <button class="ab-btn" onclick="copyVersion()">Copy version</button>
+    <button class="ab-btn pri" onclick="triggerUpdate()">Update</button>
+    <button class="ab-btn" onclick="const m=document.getElementById('about-more');m.style.display=m.style.display==='none'?'block':'none';">More info</button>
+  </div>
+  <div style="margin-top:14px;width:100%;display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink3);">
+    <span>©2027</span><span>Terms</span>
+  </div>
+</section>
+
+<!-- 7. New Lock Screen & 3D Card-Flip Login (5.jpg exact!) -->
+<section id="lock-ov" onclick="lockToLogin()">
+  <div class="lk-top">
+    <div style="font-size:16px;font-weight:600;color:var(--ink2);" id="lk-date">Jul 27</div>
+    <div class="lk-tm" id="lk-tm">11:45</div>
+  </div>
+  <div class="lk-bottom-stack">
+    <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
+      <div style="width:42px;height:42px;border-radius:11px;border:1.4px solid var(--bd);background:var(--glass-hi);display:flex;align-items:center;justify-content:center;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+      </div>
+      <span style="font-size:12px;font-weight:600;">User</span>
+    </div>
+    <div class="lk-stack-pill">
+      <div style="width:24px;height:24px;" data-ico="stacks"></div>
+      <div style="text-align:left;">
+        <div style="font-weight:700;font-size:11.5px;">Stack:</div>
+        <div style="font-size:11.5px;color:var(--ink2);">Now Downloading - Demos</div>
+      </div>
+    </div>
+  </div>
+  <!-- Frosted-Glass Login with 3D Card-Flip (5.jpg) -->
+  <div class="login-stage" onclick="event.stopPropagation()">
+    <div class="login-cards" id="login-cards"></div>
+    <div id="login-uname" style="font-size:14px;font-weight:700;">User 2</div>
+    <input type="password" class="lk-in" id="lk-in" placeholder="•••••• (Enter to unlock)" onkeydown="if(event.key==='Enter')unlock()">
+    <button class="ab-btn pri" style="width:128px;" onclick="unlock()">Login →</button>
+  </div>
+  <button class="lk-pwr-btn" title="Power" onclick="event.stopPropagation();unlock();replayBoot()">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>
+  </button>
+</section>
+
+<!-- 8. Kernel Panic Screen (10.jpg exact!) -->
+<section id="panic-ov">
+  <div class="pn-rings">
+    <button class="ab-btn" style="width:auto;padding:4px 10px;color:#fff;border-color:rgba(255,255,255,.25);" onclick="setPanicRing(0)">Ring 0 (qwq)</button>
+    <button class="ab-btn" style="width:auto;padding:4px 10px;color:#fff;border-color:rgba(255,255,255,.25);" onclick="setPanicRing(3)">Ring 3 (&gt;_&lt;)</button>
+    <button class="ab-btn" style="width:auto;padding:4px 10px;color:#fff;border-color:rgba(255,255,255,.25);" onclick="setPanicRing(-1)">Other (=( )</button>
+    <button class="ab-btn" style="width:auto;padding:4px 10px;color:#fff;border-color:rgba(255,255,255,.25);" onclick="closePanic()">✕ Exit</button>
+  </div>
+  <div class="pn-head">
+    <span class="pn-face" id="pn-face">qwq</span>
+    <span class="pn-title" id="pn-title">Fatal Exception on 0x3fee9178, at Ring 0!</span>
+  </div>
+  <div class="pn-meta">
+    <div>CPU: Intel i5-7200U &nbsp;&nbsp; RAM: SAMSUNG DDR4 3200 8GB</div>
+    <div>Process: 0x7f3a (Vioxide)</div>
+    <div>System Version: M4KK1 1.1.2 build 1145 (ahead branch)</div>
+    <div style="margin-top:8px;">Fault address: 0x3fee9178</div>
+    <div>Error code: Page Fault</div>
+  </div>
+  <div style="color:#94a3b8;margin-bottom:8px;">Oops......<br>Your computer ran into a fatal error which caused kernel panic. Relax, that's not end of the world, do those:</div>
+  <div class="pn-act">
+    <button class="pn-btn" onclick="panicSnap()"><b>[S]</b>napshots of saves</button>
+    <button class="pn-btn" onclick="closePanic();replayBoot()"><b>[R]</b>eboot your computer</button>
+    <button class="pn-btn" onclick="panicLog('Crash log dumped to /var/log/panic.log (USB/YAFS, 4096 bytes OK).')"><b>[L]</b>ogs dump to USB/YAFS</button>
+    <button class="pn-btn" onclick="panicTty()"><b>[T]</b>TY Rescue</button>
+    <button class="pn-btn" id="pn-pray-btn" onclick="panicPray()"><b>[P]</b>ray</button>
+  </div>
+  <div id="pn-out" style="margin-top:16px;color:#38bdf8;font-size:13px;min-height:22px;"></div>
+</section>
+
+<!-- 9. Overlays: Coverflow, Alt+Tab, Overview, Launchpad, Local Bypass Ring, Context Menu -->
+<section id="cf-ov" onclick="if(event.target===this)closeCF()">
+  <div class="cf-shell" id="cf-shell"></div>
+  <div id="cf-name" style="margin-top:14px;font-weight:600;font-size:13px;background:var(--glass-hi);padding:4px 14px;border-radius:99px;border:1px solid var(--bd);"></div>
+</section>
+<div id="at-pill"></div>
+<section id="ov-ov" onclick="if(event.target===this)closeOV()">
+  <div id="ov-body" style="flex:1;display:flex;width:100%;"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding-top:12px;">
+    <div style="display:flex;gap:6px;"><span style="width:7px;height:7px;border-radius:50%;background:var(--ink);"></span><span style="width:7px;height:7px;border-radius:50%;border:1.2px solid var(--ink2);"></span><span style="width:7px;height:7px;border-radius:50%;border:1.2px solid var(--ink2);"></span></div>
+    <div style="display:flex;gap:8px;">
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="openOV(1)">当前桌面平铺</button>
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="openOV(2)">2×2 虚拟桌面</button>
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="closeOV()">关闭</button>
+    </div>
+  </div>
+</section>
+<section id="lp-ov" onclick="if(event.target===this)closeLP()">
+  <input type="text" class="lp-search" id="lp-q" placeholder="Search" oninput="renderLP()">
+  <div class="lp-grid" id="lp-grid"></div>
+  <div style="display:flex;align-items:center;gap:12px;" onclick="event.stopPropagation()">
+    <button class="up-sq" onclick="swipeLP(-1)">‹</button>
+    <span id="lp-dots" style="display:flex;gap:7px;"></span>
+    <button class="up-sq" onclick="swipeLP(1)">›</button>
+  </div>
+</section>
+
+<!-- New Bypass (7.jpg): Floating Local Compact Ring around file -->
+<div id="bypass-ring">
+  <button class="bpr-btn" onclick="doBypassRing('Terminal')"><div style="width:26px;height:26px;" data-ico="term"></div><span>Terminal</span></button>
+  <button class="bpr-btn" onclick="doBypassRing('Archive')"><div style="width:26px;height:26px;" data-ico="f_zip"></div><span>Archive</span></button>
+  <div class="bpr-file"><div style="width:28px;height:28px;" data-ico="f_txt"></div><span id="bpr-fname">g.txt</span></div>
+  <button class="bpr-btn" onclick="doBypassRing('Add to Todo')"><div style="width:26px;height:26px;" data-ico="todo"></div><span>Add to Todo</span></button>
+</div>
+<div id="ctx-menu"></div>
+
+<script>
+/* ============================================================================
+   M4KK1 System Logo (Exact Ratio: 1 : 1.25 : 1) & All Bespoke SVGs
+   ========================================================================== */
+function logoSVG(col) {
+  col = col || 'currentColor';
+  /* Left 28 : Middle V 35 (1.25) : Right 28 (1) */
+  return '<svg viewBox="0 0 112 82" width="100%" height="100%" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+    '<rect x="4" y="6" width="28" height="70" rx="2.5" fill="' + col + '"/>' +
+    '<polygon points="38.5,6 73.5,6 56,76" fill="' + col + '"/>' +
+    '<rect x="80" y="6" width="28" height="70" rx="2.5" fill="' + col + '"/>' +
+  '</svg>';
+}
+
+function teethPath(x0, y0, x1, y1, n, amp) {
+  function edge(ax, ay, bx, by) {
+    var s = '', dx = (bx - ax) / n, dy = (by - ay) / n, len = Math.hypot(dx, dy) || 1;
+    var nx = -dy / len * amp, ny = dx / len * amp;
+    for (var i = 0; i < n; i++) {
+      var px = ax + dx * i, py = ay + dy * i;
+      s += 'L' + (px + dx * 0.5 + nx).toFixed(1) + ' ' + (py + dy * 0.5 + ny).toFixed(1);
+      s += 'L' + (px + dx).toFixed(1) + ' ' + (py + dy).toFixed(1);
+    }
+    return s;
+  }
+  return 'M' + x0 + ' ' + y0 + edge(x0,y0,x1,y0) + edge(x1,y0,x1,y1) + edge(x1,y1,x0,y1) + edge(x0,y1,x0,y0) + 'Z';
+}
+
+const ICONS = {
+  /* Elevated Week 1 7773B2C2 Core Icons — Nordic/Swiss Gradients + Glass Specular, Exact Silhouettes */
+  term: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="it-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#273142"/><stop offset="100%" stop-color="#111622"/></linearGradient></defs><rect x="6" y="6" width="52" height="52" rx="14" fill="url(#it-bg)" stroke="#0b0f17" stroke-width="1.8"/><rect x="8" y="8" width="48" height="22" rx="10" fill="rgba(255,255,255,.07)"/><path d="M18 20l12 9-12 9" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="32" y1="42" x2="46" y2="42" stroke="#e2e8f0" stroke-width="4" stroke-linecap="round"/></svg>`,
+  files: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="if-a" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#0284c7"/></linearGradient></defs><path d="M7 17a6 6 0 0 1 6-6h13l6 5h19a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V17z" fill="#38bdf8" stroke="#0369a1" stroke-width="1.6"/><path d="M7 24h50v24a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V24z" fill="url(#if-a)" stroke="#075985" stroke-width="1.4"/><line x1="12" y1="27" x2="52" y2="27" stroke="rgba(255,255,255,.45)" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+  turing: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="itu-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e2e8f0"/></linearGradient></defs><rect x="6" y="6" width="52" height="52" rx="6" fill="url(#itu-bg)" stroke="#141923" stroke-width="2"/><path d="M16 14h32v10H26v16h22v10H16V14z" fill="#141923"/><circle cx="38" cy="32" r="5.2" fill="#0ea5e9"/></svg>`,
+  papers: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="ip-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e9eff5"/></linearGradient></defs><rect x="6" y="6" width="52" height="52" rx="14" fill="url(#ip-bg)" stroke="#334155" stroke-width="1.8"/><rect x="32" y="12" width="17" height="22" rx="2.5" transform="rotate(10 32 12)" fill="#e0f2fe" stroke="#1e293b" stroke-width="1.6"/><path d="M12 46c7-3 14-2 20 2 6-4 13-5 20-2V26c-7-3-14-2-20 2-6-4-13-5-20-2v20z" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><line x1="32" y1="28" x2="32" y2="48" stroke="#475569" stroke-width="1.8"/></svg>`,
+  autonomous: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="ia-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#334155"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><path d="M32 8L10 54h11l11-24 11 24h11L32 8z" fill="url(#ia-g)"/><path d="M32 8l11 24-6 12-5-12-5 12-6-12L32 8z" fill="#1e293b" opacity=".55"/><path d="M21 39h22l-4 7H25l-4-7z" fill="#0ea5e9"/></svg>`,
+  cylinder: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="ic-g" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#64748b"/><stop offset="48%" stop-color="#cbd5e1"/><stop offset="100%" stop-color="#475569"/></linearGradient></defs><g transform="rotate(-20 32 32)"><rect x="18" y="11" width="28" height="42" rx="5" fill="url(#ic-g)" stroke="#141923" stroke-width="1.8"/><ellipse cx="32" cy="13" rx="14" ry="5.5" fill="#f1f5f9" stroke="#141923" stroke-width="1.8"/><ellipse cx="32" cy="51" rx="14" ry="5" fill="#64748b" stroke="#141923" stroke-width="1.6"/></g></svg>`,
+  player: `<svg viewBox="0 0 64 64" width="100%" height="100%"><defs><linearGradient id="ipl-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect x="15" y="10" width="12" height="44" rx="3" fill="url(#ipl-g)"/><path d="M29 10h9c10 0 16 6 16 13.5S48 37 38 37h-9V10z" fill="#0ea5e9"/></svg>`,
+  stacks: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="18" y="11" width="28" height="11" rx="5.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/><rect x="12" y="26.5" width="40" height="11" rx="5.5" fill="#38bdf8" stroke="#0284c7" stroke-width="1.2"/><rect x="6" y="42" width="52" height="11" rx="5.5" fill="#14b8a6" stroke="#0f766e" stroke-width="1.2"/></svg>`,
+  write: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="13" y="7" width="40" height="50" rx="7" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><path d="M18 14l4 14 4-10 4 10 4-14" stroke="#0ea5e9" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="20" y1="38" x2="46" y2="38" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/><line x1="20" y1="45" x2="38" y2="45" stroke="#cbd5e1" stroke-width="2.5" stroke-linecap="round"/></svg>`,
+  demos: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="16" y="9" width="38" height="27" rx="5" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><circle cx="35" cy="22.5" r="7.5" fill="#38bdf8"/><path d="M35 22.5V15a7.5 7.5 0 0 1 7.5 7.5Z" fill="#0284c7"/><path d="M35 36v15M24 51h22" stroke="#141923" stroke-width="3" stroke-linecap="round"/><rect x="8" y="34" width="14" height="14" rx="3" fill="#e2e8f0" stroke="#141923" stroke-width="1.8"/></svg>`,
+  charts: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M46 28c7 0 7 14 0 14" fill="none" stroke="#334155" stroke-width="3.2"/><rect x="11" y="31" width="11" height="22" rx="4" fill="#bae6fd" stroke="#141923" stroke-width="1.6"/><rect x="24" y="21" width="11" height="32" rx="4" fill="#38bdf8" stroke="#141923" stroke-width="1.6"/><rect x="37" y="13" width="11" height="40" rx="4" fill="#0284c7" stroke="#141923" stroke-width="1.6"/></svg>`,
+  notes: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="11" y="10" width="42" height="46" rx="8" fill="#fef9c3" stroke="#141923" stroke-width="1.8"/><path d="M17 28V17l9 11V17" stroke="#141923" stroke-width="2.8" fill="none" stroke-linecap="round"/><path d="M27 45l17-17 5 5-17 17-7 2 2-7z" fill="#334155"/></svg>`,
+  pkgmgr: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M12 24l20-9 20 9v22L32 55 12 46V24z" fill="#d9a566" stroke="#451a03" stroke-width="1.8"/><path d="M12 24l20 9 20-9" fill="#f3d2a2" stroke="#451a03" stroke-width="1.6"/><path d="M32 33v22" stroke="#451a03" stroke-width="1.8"/></svg>`,
+  calendar: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="8" y="11" width="48" height="45" rx="10" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><path d="M8 20a9 9 0 0 1 9-9h30a9 9 0 0 1 9 9v4H8v-4z" fill="#141923"/><text x="32" y="21" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="sans-serif">Jul</text><text x="32" y="46" text-anchor="middle" fill="#141923" font-size="22" font-weight="800" font-family="sans-serif">27</text></svg>`,
+  mail: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="${teethPath(8,10,56,54,8,2.2)}" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><rect x="15" y="17" width="34" height="30" fill="#f0f9ff" stroke="#334155" stroke-width="1.6"/><path d="M17 45l10-14 8 9 6-7 7 12H17z" fill="#475569"/><circle cx="40" cy="24" r="3.5" fill="#0ea5e9"/></svg>`,
+  todo: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="13" y="8" width="42" height="48" rx="10" fill="#ffffff" stroke="#141923" stroke-width="1.8"/><path d="M22 33l8 8 15-17" stroke="#14b8a6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+  prefs: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#e2e8f0" stroke="#334155" stroke-width="2"/><circle cx="32" cy="32" r="13" stroke="#1e293b" stroke-width="4.5" fill="none" stroke-dasharray="6 4"/><circle cx="32" cy="32" r="5" fill="#1e293b"/></svg>`,
+  calc: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="8" y="8" width="48" height="48" rx="11" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><rect x="15" y="14" width="34" height="11" rx="3" fill="#e2e8f0"/><circle cx="20" cy="35" r="3.4" fill="#1e293b"/><circle cx="32" cy="35" r="3.4" fill="#1e293b"/><circle cx="44" cy="35" r="3.4" fill="#0284c7"/><circle cx="20" cy="46" r="3.4" fill="#1e293b"/><circle cx="32" cy="46" r="3.4" fill="#1e293b"/><circle cx="44" cy="46" r="3.4" fill="#0284c7"/></svg>`,
+  saves: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="13" y="8" width="38" height="48" rx="6" fill="#ffffff" stroke="#1e293b" stroke-width="2.2"/><line x1="13" y1="24" x2="51" y2="24" stroke="#1e293b" stroke-width="1.8"/><line x1="13" y1="40" x2="51" y2="40" stroke="#1e293b" stroke-width="1.8"/><line x1="27" y1="16" x2="37" y2="16" stroke="#1e293b" stroke-width="2.5" stroke-linecap="round"/><line x1="27" y1="32" x2="37" y2="32" stroke="#1e293b" stroke-width="2.5" stroke-linecap="round"/><line x1="27" y1="48" x2="37" y2="48" stroke="#1e293b" stroke-width="2.5" stroke-linecap="round"/></svg>`,
+  disk: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M12 30l8-16h24l8 16v14a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V30z" fill="#ffffff" stroke="#1e293b" stroke-width="2.2"/><line x1="12" y1="34" x2="52" y2="34" stroke="#1e293b" stroke-width="1.8"/><circle cx="44" cy="41" r="2.6" fill="#16a34a"/></svg>`,
+  /* Week 2 New 7 File & Drive Icons (4.jpg exact!) */
+  f_dir: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M8 18a5 5 0 0 1 5-5h14l5 5h19a5 5 0 0 1 5 5v25a5 5 0 0 1-5 5H13a5 5 0 0 1-5-5V18z" fill="#e0f2fe" stroke="#1e293b" stroke-width="2"/><line x1="8" y1="24" x2="56" y2="24" stroke="#1e293b" stroke-width="1.6"/></svg>`,
+  f_txt: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M14 8h24l12 12v36a3 3 0 0 1-3 3H14a3 3 0 0 1-3-3V11a3 3 0 0 1 3-3z" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><path d="M38 8v12h12" fill="none" stroke="#1e293b" stroke-width="2"/><line x1="19" y1="28" x2="43" y2="28" stroke="#334155" stroke-width="2.2"/><line x1="19" y1="36" x2="43" y2="36" stroke="#334155" stroke-width="2.2"/><line x1="19" y1="44" x2="36" y2="44" stroke="#334155" stroke-width="2.2"/></svg>`,
+  f_zip: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="12" y="10" width="40" height="44" rx="5" fill="#fef3c7" stroke="#1e293b" stroke-width="2"/><line x1="32" y1="10" x2="32" y2="54" stroke="#1e293b" stroke-width="2" stroke-dasharray="4 3"/><rect x="27" y="24" width="10" height="10" rx="2" fill="#ffffff" stroke="#1e293b" stroke-width="1.8"/></svg>`,
+  f_md: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M14 8h24l12 12v36a3 3 0 0 1-3 3H14a3 3 0 0 1-3-3V11a3 3 0 0 1 3-3z" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><rect x="16" y="28" width="32" height="18" rx="3" fill="#f1f5f9" stroke="#1e293b" stroke-width="1.6"/><text x="24" y="41" font-size="11" font-weight="800" fill="#111827" font-family="sans-serif">M</text><path d="M40 32v9m-3-3l3 3 3-3" stroke="#0284c7" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`,
+  f_iso: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="24" cy="32" r="15" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/><circle cx="24" cy="32" r="4" fill="#ffffff" stroke="#1e293b" stroke-width="1.6"/><rect x="24" y="14" width="28" height="36" rx="3" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><line x1="24" y1="26" x2="52" y2="26" stroke="#94a3b8" stroke-width="1.5"/></svg>`,
+  f_aud: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="29" cy="32" r="18" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><circle cx="29" cy="32" r="5" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/><path d="M46 46V30l9-2v14" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round"/><circle cx="43.5" cy="46" r="3" fill="#1e293b"/><circle cx="52.5" cy="43" r="3" fill="#1e293b"/></svg>`,
+  f_hdd: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M11 32l8-14h26l8 14v12a4 4 0 0 1-4 4H15a4 4 0 0 1-4-4V32z" fill="#ffffff" stroke="#1e293b" stroke-width="2.2"/><line x1="11" y1="35" x2="53" y2="35" stroke="#1e293b" stroke-width="1.8"/><rect x="18" y="40" width="14" height="3" rx="1.5" fill="#94a3b8"/><circle cx="45" cy="41.5" r="2.4" fill="#16a34a"/></svg>`,
+  /* Week 2 New Suites (1.jpg: Vioxide, M² Suite, Dev Suite, QEMU-Forked, Init) */
+  vioxide: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#111827"/><path d="M18 18l14 28 14-28" fill="none" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><text x="32" y="54" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="700" font-family="monospace">v11de</text></svg>`,
+  qemu: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><rect x="14" y="16" width="36" height="24" rx="4" fill="#1e293b"/><polyline points="18,32 25,24 31,30 38,22 46,28" fill="none" stroke="#4ade80" stroke-width="2.2"/><text x="32" y="52" text-anchor="middle" fill="#111827" font-size="9.5" font-weight="800" font-family="monospace">QEMU</text></svg>`,
+  init: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#f0f9ff" stroke="#0284c7" stroke-width="2"/><circle cx="32" cy="32" r="15" fill="none" stroke="#0284c7" stroke-width="2.5"/><polygon points="32,20 36,32 32,44 28,32" fill="#0284c7"/></svg>`,
+  diff: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><text x="23" y="38" text-anchor="middle" fill="#16a34a" font-size="22" font-weight="800">+</text><text x="42" y="38" text-anchor="middle" fill="#dc2626" font-size="22" font-weight="800">-</text></svg>`,
+  wiretrap: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#0f172a"/><path d="M14 42c6-20 18-24 34-24-8 10-8 18-6 24H14z" fill="#38bdf8"/></svg>`,
+  bench: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="#ffffff" stroke="#1e293b" stroke-width="2"/><path d="M16 42a18 18 0 1 1 32 0" fill="none" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round"/><line x1="32" y1="40" x2="43" y2="25" stroke="#dc2626" stroke-width="3" stroke-linecap="round"/></svg>`,
+  m2: function(sub, bg) {
+    return `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="6" y="6" width="52" height="52" rx="13" fill="${bg||'#1e293b'}"/><text x="32" y="34" text-anchor="middle" fill="#fff" font-size="16" font-weight="800" font-family="sans-serif">M²</text><text x="32" y="48" text-anchor="middle" fill="#cbd5e1" font-size="9" font-weight="700" font-family="sans-serif">${sub}</text></svg>`;
+  }
+};
+ICONS.m2ovie = ICONS.m2('ovie', '#1e1b4b');
+ICONS.m2edium = ICONS.m2('edium', '#0c4a6e');
+ICONS.m2ontagem = ICONS.m2('ontagem', '#3b0764');
+ICONS.m2atte = ICONS.m2('atte', '#064e3b');
+ICONS.m2esh = ICONS.m2('esh', '#7c2d12');
+ICONS.m2otif = ICONS.m2('otif', '#831843');
+ICONS.m2ake = ICONS.m2('ake', '#1e293b');
+
+/* Week 2 Complete Launchpad Catalog (1.jpg: Core + M² Suite + Dev Suite + QEMU-Forked + Init) */
+const APPS = [
+  { id:'turing', name:'Turing', ico:'turing' },
+  { id:'term', name:'Terminal', ico:'term' },
+  { id:'files', name:'Files', ico:'files' },
+  { id:'player', name:'Player', ico:'player' },
+  { id:'prefs', name:'Settings', ico:'prefs' },
+  { id:'vioxide', name:'Vioxide', ico:'vioxide' },
+  { id:'autonomous', name:'Autonomous', ico:'autonomous' },
+  { id:'disk', name:'Disk Utility', ico:'disk' },
+  { id:'calendar', name:'Calendar', ico:'calendar' },
+  { id:'saves', name:'Saves', ico:'saves' },
+  { id:'qemu', name:'QEMU-Forked', ico:'qemu' },
+  { id:'stacks', name:'Stacks', ico:'stacks' },
+  { id:'calc', name:'Calculator', ico:'calc' },
+  { id:'pkgmgr', name:'PkgMgr', ico:'pkgmgr' },
+  { id:'m2ovie', name:'M²ovie', ico:'m2ovie' },
+  { id:'m2edium', name:'M²edium', ico:'m2edium' },
+  { id:'m2ontagem', name:'M²ontagem', ico:'m2ontagem' },
+  { id:'m2atte', name:'M²atte', ico:'m2atte' },
+  { id:'m2esh', name:'M²esh', ico:'m2esh' },
+  { id:'m2otif', name:'M²otif', ico:'m2otif' },
+  { id:'m2ake', name:'M²ake', ico:'m2ake' },
+  { id:'diff', name:'Diff', ico:'diff' },
+  { id:'wiretrap', name:'Wiretrap', ico:'wiretrap' },
+  { id:'bench', name:'Bench', ico:'bench' },
+  { id:'init', name:'Init', ico:'init' },
+  { id:'write', name:'Write', ico:'write' },
+  { id:'demos', name:'Demos', ico:'demos' },
+  { id:'charts', name:'Charts', ico:'charts' },
+  { id:'notes', name:'Notes', ico:'notes' },
+  { id:'papers', name:'Papers', ico:'papers' },
+  { id:'mail', name:'Mail', ico:'mail' },
+  { id:'todo', name:'Todo', ico:'todo' }
+];
+
+/* Dynamic Global Application Menubar Table (3.jpg exact!) */
+const APP_MENUS = {
+  desktop:    { name:'Desktop', items:['Files','Window'] },
+  player:     { name:'Player', items:['Play','Files'] },
+  files:      { name:'Files', items:['About'] },
+  m2ontagem:  { name:'M²ontagem', items:['Files','Actions','Nodes'] },
+  autonomous: { name:'Autonomous', items:['Schedules','Nodes','About'] },
+  vioxide:    { name:'Vioxide', items:['Files','Build','QEMU','AI'] },
+  disk:       { name:'Disk Utility', items:['Disks','Partitions','Blocks'] },
+  calendar:   { name:'Calendar', items:['View','Events'] },
+  turing:     { name:'Turing', items:['Tabs','History','Bookmarks'] },
+  qemu:       { name:'QEMU-Forked', items:['Machines','Monitor','Snapshot'] },
+  prefs:      { name:'Settings', items:['Appearance','Privacy','Developer'] },
+  saves:      { name:'Saves', items:['Snapshots','Disk','Options'] },
+  diff:       { name:'Diff', items:['Files','Compare','Sync Scroll'] }
+};
+
+const OS = {
+  theme:'light', wallpaper:'mist', desktop:0, z:120, wins:[], focused:null,
+  showDesk:false, peekDesk:false, ovStage:0, cfIdx:0, lpPage:0, batState:0,
+  vol:50, bright:67, playing:true, trIdx:3, trSec:250, loginIdx:0,
+  loginUsers:[{ name:'User 2', role:'Developer' },{ name:'User 1', role:'Admin' }],
+  tracks:[
+    { title:'Breath (in the air)', artist:'Pink Floyd', fmt:'.MP4 File', size:'505MB', dur:179 },
+    { title:'Time', artist:'Pink Floyd', fmt:'.MP3 File', size:'512MB', dur:413 },
+    { title:'Greatest Gig in the sky', artist:'Pink Floyd', fmt:'.mp3 File', size:'512MB', dur:276 },
+    { title:'Money', artist:'Pink Floyd', fmt:'.mp3 File', size:'460MB', dur:326 },
+    { title:'Brain Damage', artist:'Pink Floyd', fmt:'.mp3 File', size:'310MB', dur:228 },
+    { title:'Any colour you like', artist:'Pink Floyd', fmt:'.mp3 File', size:'290MB', dur:205 },
+    { title:'Eclipse', artist:'Pink Floyd', fmt:'.mp3 File', size:'210MB', dur:125 }
+  ],
+  queue:{
+    cur:{ name:'Demos', pct:67 },
+    scheduled:[{ name:'Papers', size:'64MB' },{ name:'Terminal', size:'67MB' }],
+    completed:[{ name:'Player', size:'123MB' }]
+  }
+};
+
+/* ============================================================================
+   Dynamic Wallpaper, Toast, Boot Splash, Dynamic Menubar & Unified Panel
+   ========================================================================== */
+const wpC = document.getElementById('wp-canvas'), wpG = wpC.getContext('2d');
+let wW = 0, wH = 0, wT = 0;
+function fitWP() { wW = wpC.width = window.innerWidth; wH = wpC.height = window.innerHeight; }
+window.addEventListener('resize', fitWP); fitWP();
+function tickWP() {
+  wT += 0.008;
+  const dark = OS.theme === 'dark';
+  const g = wpG.createLinearGradient(0, 0, wW, wH);
+  g.addColorStop(0, dark ? '#111622' : '#eef3f9');
+  g.addColorStop(0.5, dark ? '#171f30' : '#f6f8fc');
+  g.addColorStop(1, dark ? '#1a1e2e' : '#e6eef7');
+  wpG.fillStyle = g; wpG.fillRect(0, 0, wW, wH);
+  const cols = dark
+    ? ['rgba(56,189,248,.14)','rgba(129,140,248,.12)','rgba(45,212,191,.10)']
+    : ['rgba(56,189,248,.15)','rgba(99,102,241,.09)','rgba(20,184,166,.11)'];
+  for (let i = 0; i < 3; i++) {
+    const cx = wW * (0.25 + i * 0.27) + Math.sin(wT + i * 2) * wW * 0.1;
+    const cy = wH * (0.4 + (i % 2) * 0.2) + Math.cos(wT * 0.8 + i) * wH * 0.12;
+    const r = Math.max(wW, wH) * 0.36;
+    const rg = wpG.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, cols[i]); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    wpG.fillStyle = rg; wpG.beginPath(); wpG.arc(cx, cy, r, 0, Math.PI * 2); wpG.fill();
+  }
+  requestAnimationFrame(tickWP);
+}
+requestAnimationFrame(tickWP);
+
+let toastT = 0;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 2000);
+}
+function hideToast() { clearTimeout(toastT); const el = document.getElementById('toast'); if (el) el.classList.remove('show'); }
+
+let bootInt = 0;
+function replayBoot() {
+  const sp = document.getElementById('boot-splash'), f = document.getElementById('boot-fill');
+  sp.classList.remove('done'); let p = 0; f.style.width = '0%';
+  clearInterval(bootInt);
+  bootInt = setInterval(() => {
+    p += Math.random() * 18 + 10;
+    if (p >= 100) { f.style.width = '100%'; clearInterval(bootInt); setTimeout(finishBoot, 220); }
+    else f.style.width = p + '%';
+  }, 90);
+}
+function finishBoot() { clearInterval(bootInt); document.getElementById('boot-splash').classList.add('done'); }
+
+function updateClock() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2,'0'), mm = String(d.getMinutes()).padStart(2,'0'), ss = String(d.getSeconds()).padStart(2,'0');
+  const mo = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+  document.getElementById('mb-clock').textContent = `${hh}:${mm}:${ss}, ${mo} ${d.getDate()}`;
+  document.getElementById('lk-tm').textContent = `${hh}:${mm}`;
+  document.getElementById('lk-date').textContent = `${mo} ${d.getDate()}`;
+}
+setInterval(updateClock, 1000);
+
+/* Dynamic Global Application Menubar (3.jpg) */
+function renderAppMenubar(appId) {
+  const cfg = APP_MENUS[appId] || APP_MENUS.desktop;
+  const box = document.getElementById('mb-app-menus');
+  box.innerHTML = `<button class="mb-btn mb-app-name" onclick="toggleMenu('app',this)">${cfg.name}</button>` +
+    cfg.items.map(it => `<button class="mb-btn" onclick="toggleMenu('${it.toLowerCase()}',this)">${it}</button>`).join('');
+}
+
+let openMenu = null;
+function toggleMenu(name, btn) {
+  const m = document.getElementById('mb-menu');
+  if (openMenu === name && m.classList.contains('open')) { m.classList.remove('open'); openMenu = null; return; }
+  openMenu = name;
+  m.style.left = Math.max(6, btn.getBoundingClientRect().left) + 'px';
+  const defs = {
+    sys: [
+      { t:'About M4KK1', k:'', fn:() => toggleAbout(true) },
+      { t:'Settings (20-Item Week 2)', k:'', fn:() => openApp('prefs') },
+      { sep:1 },
+      { t:'Launchpad (7×4 · M² & Dev)', k:'Sys+R', fn:() => toggleLP(true) },
+      { t:'Quick Control + Notifications', k:'Sys+N', fn:() => toggleUnified(true) },
+      { t:'Vioxide IDE (v11de)', k:'', fn:() => openApp('vioxide') },
+      { t:'Disk Utility (Physical Grid)', k:'', fn:() => openApp('disk') },
+      { t:'QEMU-Forked VM Monitor', k:'', fn:() => openApp('qemu') },
+      { t:'Terminal (Sys+T)', k:'Sys+T', fn:() => openApp('term') },
+      { sep:1 },
+      { t:'Lock Screen & Card-Flip Login', k:'Sys+L', fn:() => openLock(false) },
+      { t:'Open M4KK1 Mobile Edition →', k:'Mobile', fn:() => { window.location.href = 'm4kk1-mobile-demo.html'; } },
+      { t:'Trigger Kernel Panic (10.jpg)', k:'', fn:() => openPanic(0) },
+      { t:'Replay Boot Splash', k:'', fn:() => replayBoot() }
+    ],
+    window: [
+      { t:'Coverflow Switcher', k:'Sys+Tab', fn:() => toggleCF(true) },
+      { t:'Expanding Bottom Pill', k:'Alt+Tab', fn:() => toggleAltTab(true) },
+      { t:'2-Stage Overview', k:'Sys+Space', fn:() => cycleOverview() },
+      { sep:1 },
+      { t:'Close Focused Window', k:'Esc', fn:() => { if (OS.focused) closeWin(OS.focused); } }
+    ],
+    files: [
+      { t:'Files (~/Devel)', k:'', fn:() => openApp('files') },
+      { t:'Files (~/Music Coverflow)', k:'', fn:() => openApp('files',{tab:'music'}) },
+      { t:'Saves (Settings & Time-Machine)', k:'', fn:() => openApp('saves') },
+      { t:'Stacks Installer', k:'', fn:() => openApp('stacks') }
+    ]
+  };
+  const list = defs[name] || [
+    { t:'Show Desktop', k:'Sys+D', fn:() => toggleShowDesk() },
+    { t:'Preview Desktop', k:'Sys+⇧D', fn:() => togglePeekDesk() },
+    { t:'Toggle Light / Dark', k:'', fn:() => toggleTheme() },
+    { t:'Open About M4KK1', k:'', fn:() => toggleAbout(true) }
+  ];
+  m.innerHTML = '';
+  list.forEach(it => {
+    if (it.sep) { const s = document.createElement('div'); s.className = 'dd-sep'; m.appendChild(s); }
+    else {
+      const b = document.createElement('button'); b.className = 'dd-row';
+      b.innerHTML = `<span>${it.t}</span><span class="dd-k">${it.k}</span>`;
+      b.onclick = () => { m.classList.remove('open'); openMenu = null; it.fn(); };
+      m.appendChild(b);
+    }
+  });
+  m.classList.add('open');
+}
+
+/* Unified Top-Right Quick Control + Notification Panel (8.jpg) */
+function toggleUnified(f) {
+  const el = document.getElementById('unified-panel');
+  const open = typeof f === 'boolean' ? f : !el.classList.contains('open');
+  if (open) hideToast();
+  el.classList.toggle('open', open);
+}
+const BATS = [
+  { p:70, txt:'70%', bg:'var(--surf-a)' },
+  { p:92, txt:'92% ⚡', bg:'rgba(22,163,74,.28)' },
+  { p:45, txt:'45% Saver', bg:'rgba(202,138,4,.28)' },
+  { p:16, txt:'16% Low', bg:'rgba(220,38,38,.28)' }
+];
+function cycleBat() {
+  OS.batState = (OS.batState + 1) % BATS.length;
+  const b = BATS[OS.batState];
+  document.getElementById('up-bat-f').style.width = b.p + '%';
+  document.getElementById('up-bat-f').style.background = b.bg;
+  document.getElementById('up-bat-v').textContent = b.txt;
+}
+function setBright(v) {
+  OS.bright = Number(v);
+  document.getElementById('cc-br-v').textContent = v + '%';
+  document.getElementById('cc-br-f').style.width = v + '%';
+  document.getElementById('br-veil').style.opacity = ((100 - OS.bright) * 0.0068).toFixed(3);
+}
+function setVol(v) {
+  OS.vol = Number(v);
+  document.getElementById('cc-vo-v').textContent = v + '%';
+  document.getElementById('cc-vo-f').style.width = v + '%';
+  const ci = document.getElementById('cc-vo-in'); if (ci) ci.value = v;
+}
+function takeShot() {
+  toggleUnified(false);
+  const f = document.getElementById('shot-flash'); f.classList.add('flash');
+  setTimeout(() => f.classList.remove('flash'), 60);
+  toast('Screenshot saved');
+}
+function toggleTheme(f) {
+  OS.theme = f || (OS.theme === 'light' ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', OS.theme);
+}
+
+/* Player Sync */
+function fmtT(s) { return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; }
+setInterval(() => {
+  if (OS.playing) { OS.trSec = (OS.trSec + 1) % OS.tracks[OS.trIdx].dur; syncPlayer(); }
+}, 1000);
+let npUserChanged = false;
+function syncPlayer() {
+  const tr = OS.tracks[OS.trIdx];
+  const nl = document.getElementById('np-lbl'); if (nl && npUserChanged) nl.textContent = tr.title;
+  const nt = document.getElementById('np-tm'); if (nt) nt.textContent = `${fmtT(OS.trSec)}/${fmtT(tr.dur)}`;
+  const pt = document.getElementById('pl2-title'); if (pt) pt.textContent = tr.title;
+  const ptm = document.getElementById('pl2-tm'); if (ptm) ptm.textContent = `${fmtT(OS.trSec)}/${fmtT(tr.dur)}`;
+  const ppr = document.getElementById('pl2-prog'); if (ppr) ppr.value = Math.round((OS.trSec / tr.dur) * 100);
+}
+function plToggle() { OS.playing = !OS.playing; syncPlayer(); }
+function plNext() { npUserChanged = true; OS.trIdx = (OS.trIdx + 1) % OS.tracks.length; OS.trSec = 0; OS.playing = true; syncPlayer(); }
+function plPrev() { npUserChanged = true; OS.trIdx = (OS.trIdx - 1 + OS.tracks.length) % OS.tracks.length; OS.trSec = 0; OS.playing = true; syncPlayer(); }
+function plSeek(d) { const dur = OS.tracks[OS.trIdx].dur; OS.trSec = Math.max(0, Math.min(dur - 1, OS.trSec + d)); syncPlayer(); }
+
+/* New About M4KK1 (8.jpg) */
+function toggleAbout(f) {
+  const el = document.getElementById('about-ov');
+  el.classList.toggle('open', typeof f === 'boolean' ? f : !el.classList.contains('open'));
+}
+function copyVersion() {
+  const txt = 'M4KK1 1.1.2 build 2017 (ahead branch)';
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+  toast('Copied: ' + txt);
+}
+let updT = 0;
+function triggerUpdate() {
+  toggleAbout(false); toggleUnified(true);
+  const c = document.getElementById('nc-upd'), b = document.getElementById('nc-upd-b'),
+        p = document.getElementById('nc-upd-p'), t = document.getElementById('nc-upd-t');
+  c.style.display = 'flex'; t.textContent = 'Updating M4KK1 (background)...';
+  let v = 0; clearInterval(updT);
+  updT = setInterval(() => {
+    v += 15;
+    if (v >= 100) { b.style.width = '100%'; p.textContent = '100%'; t.textContent = '✓ Updated (no reboot required)'; clearInterval(updT); }
+    else { b.style.width = v + '%'; p.textContent = v + '%'; }
+  }, 220);
+}
+
+/* New Lock Screen & 3D Card-Flip Login (5.jpg) */
+function openLock(directLogin) {
+  closeOverlays();
+  const l = document.getElementById('lock-ov');
+  l.classList.toggle('login-mode', !!directLogin);
+  l.classList.add('open');
+  renderLoginCards();
+  if (directLogin) setTimeout(() => document.getElementById('lk-in').focus(), 120);
+}
+function lockToLogin() {
+  const l = document.getElementById('lock-ov');
+  if (!l.classList.contains('login-mode')) {
+    l.classList.add('login-mode');
+    renderLoginCards();
+    setTimeout(() => document.getElementById('lk-in').focus(), 140);
+  }
+}
+document.getElementById('lock-ov').addEventListener('wheel', (e) => {
+  const l = document.getElementById('lock-ov');
+  if (!l.classList.contains('login-mode') && e.deltaY < 0) lockToLogin();
+  else if (l.classList.contains('login-mode')) { OS.loginIdx = (OS.loginIdx + 1) % OS.loginUsers.length; renderLoginCards(); }
+});
+function renderLoginCards() {
+  const box = document.getElementById('login-cards');
+  box.innerHTML = OS.loginUsers.map((u, i) => {
+    const cls = i === OS.loginIdx ? 'front' : (i < OS.loginIdx ? 'back-l' : 'back-r');
+    return `<div class="u-card ${cls}" onclick="OS.loginIdx=${i};renderLoginCards()">
+      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+      <span style="font-size:12px;font-weight:700;">${u.name}</span>
+    </div>`;
+  }).join('');
+  document.getElementById('login-uname').textContent = OS.loginUsers[OS.loginIdx].name;
+}
+function unlock() {
+  document.getElementById('lock-ov').classList.remove('open','login-mode');
+  document.getElementById('lk-in').value = '';
+}
+
+/* Kernel Panic Screen (10.jpg) */
+let prayCount = 0;
+function openPanic(ring) {
+  closeOverlays();
+  prayCount = 0;
+  document.getElementById('pn-pray-btn').innerHTML = '<b>[P]</b>ray';
+  document.getElementById('pn-out').textContent = '';
+  setPanicRing(ring == null ? 0 : ring);
+  document.getElementById('panic-ov').classList.add('open');
+}
+function closePanic() { document.getElementById('panic-ov').classList.remove('open'); }
+function setPanicRing(ring) {
+  const face = ring === 0 ? 'qwq' : ring === 3 ? '>_<' : '=(';
+  const label = ring === 0 ? 'Ring 0' : ring === 3 ? 'Ring 3' : 'Unknown Ring';
+  document.getElementById('pn-face').textContent = face;
+  document.getElementById('pn-title').textContent = `Fatal Exception on 0x3fee9178, at ${label}!`;
+}
+function panicPray() {
+  prayCount++;
+  document.getElementById('pn-pray-btn').innerHTML = '<b>[P]</b>ray &nbsp; <span style="color:#4ade80;">[P]rayed' + (prayCount > 1 ? ' ×' + prayCount : '') + '</span>';
+  document.getElementById('pn-out').textContent = '[P]rayed (虽然没什么用)';
+}
+function panicLog(msg) { document.getElementById('pn-out').textContent = msg; }
+function panicSnap() {
+  document.getElementById('pn-out').textContent = 'mkrn_yafs_snap_restore(): Restoring CoW Snapshot #1 (2027/07/27 11:45:14)...';
+  setTimeout(() => { closePanic(); openApp('saves'); toast('CoW Snapshot #1 Restored'); }, 520);
+}
+function panicTty() {
+  document.getElementById('pn-out').textContent = 'Entering TTY Rescue Shell (m4sh --rescue)...';
+  setTimeout(() => { closePanic(); openApp('term'); toast('TTY Rescue Shell Active'); }, 420);
+}
+
+/* Desktop, Overview, Coverflow, Alt+Tab, Launchpad, Local Bypass Ring */
+function toggleShowDesk() { OS.showDesk = !OS.showDesk; OS.peekDesk = false; const wl = document.getElementById('win-layer'); wl.classList.toggle('show-desk', OS.showDesk); wl.classList.remove('peek-desk'); }
+function togglePeekDesk() { OS.peekDesk = !OS.peekDesk; OS.showDesk = false; const wl = document.getElementById('win-layer'); wl.classList.remove('show-desk'); wl.classList.toggle('peek-desk', OS.peekDesk); }
+function switchDesktop(i, silent) {
+  OS.desktop = ((i % 4) + 4) % 4;
+  document.querySelectorAll('.mb-dot').forEach((d, idx) => d.classList.toggle('on', idx === OS.desktop));
+  OS.wins.forEach(w => w.el.classList.toggle('other-desk', w.desktop !== OS.desktop));
+  const vis = OS.wins.filter(w => w.desktop === OS.desktop);
+  renderAppMenubar(vis.length ? vis[vis.length - 1].appId : 'desktop');
+  if (!silent) toast(`Desktop ${OS.desktop + 1}`);
+}
+window.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); switchDesktop(OS.desktop + (e.deltaY > 0 ? 1 : -1)); } }, { passive: false });
+
+function cycleOverview() { if (OS.ovStage === 0) openOV(1); else if (OS.ovStage === 1) openOV(2); else closeOV(); }
+function openOV(stage) {
+  closeOverlays('ov'); OS.ovStage = stage;
+  const ov = document.getElementById('ov-ov'), body = document.getElementById('ov-body');
+  ov.classList.add('open');
+  if (stage === 1) {
+    const dw = OS.wins.filter(w => w.desktop === OS.desktop);
+    if (!dw.length) { body.innerHTML = `<div style="margin:auto;color:var(--ink2);">Desktop ${OS.desktop+1} 当前无窗口 · 再按一次 Sys+Space 查看 2×2 虚拟桌面</div>`; return; }
+    const g = document.createElement('div'); g.className = 'ov-tiles';
+    dw.forEach(w => {
+      const t = document.createElement('div'); t.className = 'ov-tile';
+      t.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-weight:600;"><span style="width:18px;height:18px;">${ICONS[w.ico]||''}</span><span>${w.title}</span></div><div style="flex:1;border-radius:8px;background:var(--surf);display:flex;align-items:center;justify-content:center;color:var(--ink3);font-size:12px;">${w.title}</div>`;
+      t.onclick = () => { closeOV(); focusWin(w.id); }; g.appendChild(t);
+    });
+    body.innerHTML = ''; body.appendChild(g);
+  } else {
+    const g = document.createElement('div'); g.className = 'ov-2x2';
+    for (let d = 0; d < 4; d++) {
+      const b = document.createElement('div'); b.className = 'ov-desk' + (d === OS.desktop ? ' on' : '');
+      b.innerHTML = `<div style="position:absolute;top:8px;left:10px;font-size:11.5px;font-weight:600;color:var(--ink2);">Desktop ${d + 1}</div>`;
+      OS.wins.filter(w => w.desktop === d).forEach((w, idx) => {
+        const mc = document.createElement('div'); mc.className = 'ov-mini';
+        mc.style.left = (12 + (idx * 24) % 48) + '%'; mc.style.top = (24 + (idx * 20) % 42) + '%';
+        mc.style.width = '40%'; mc.style.height = '38%'; mc.textContent = w.title; b.appendChild(mc);
+      });
+      b.onclick = () => { switchDesktop(d); closeOV(); }; g.appendChild(b);
+    }
+    body.innerHTML = ''; body.appendChild(g);
+  }
+}
+function closeOV() { OS.ovStage = 0; document.getElementById('ov-ov').classList.remove('open'); }
+
+function toggleCF(f) {
+  const ov = document.getElementById('cf-ov'), open = typeof f === 'boolean' ? f : !ov.classList.contains('open');
+  if (!open) { closeCF(); return; }
+  if (!OS.wins.length) { toast('无运行中的应用'); return; }
+  closeOverlays('cf'); ov.classList.add('open'); OS.cfIdx = Math.min(OS.cfIdx, OS.wins.length - 1); renderCF();
+}
+function closeCF() { document.getElementById('cf-ov').classList.remove('open'); }
+function renderCF() {
+  const sh = document.getElementById('cf-shell'); sh.innerHTML = '';
+  OS.wins.forEach((w, i) => {
+    const off = i - OS.cfIdx, c = document.createElement('div');
+    c.className = 'cf-ic' + (off === 0 ? ' on' : '');
+    c.style.transform = `rotateY(${Math.max(-42,Math.min(42,-off*24))}deg) scale(${Math.max(.75,1-Math.abs(off)*.12)})`;
+    c.innerHTML = ICONS[w.ico] || '';
+    c.onclick = () => { if (i === OS.cfIdx) { switchDesktop(w.desktop); focusWin(w.id); closeCF(); } else { OS.cfIdx = i; renderCF(); } };
+    sh.appendChild(c);
+  });
+  const cur = OS.wins[OS.cfIdx];
+  if (cur) document.getElementById('cf-name').textContent = `${cur.title} (Desktop ${cur.desktop + 1})`;
+}
+document.getElementById('cf-ov').addEventListener('wheel', (e) => {
+  if (!OS.wins.length) return;
+  OS.cfIdx = (OS.cfIdx + (e.deltaY > 0 ? 1 : -1) + OS.wins.length) % OS.wins.length; renderCF();
+});
+
+function toggleAltTab(f) {
+  const p = document.getElementById('at-pill'), open = typeof f === 'boolean' ? f : !p.classList.contains('open');
+  if (!open) { p.classList.remove('open'); return; }
+  if (!OS.wins.length) { toast('无运行应用时底部胶囊条自动隐藏'); return; }
+  p.innerHTML = '';
+  OS.wins.forEach(w => {
+    const b = document.createElement('button'); b.className = 'at-ic' + (w.id === OS.focused ? ' on' : '');
+    b.title = w.title; b.innerHTML = ICONS[w.ico] || '';
+    b.onclick = () => { switchDesktop(w.desktop); focusWin(w.id); p.classList.remove('open'); };
+    p.appendChild(b);
+  });
+  p.classList.add('open');
+}
+
+function toggleLP(f) {
+  const ov = document.getElementById('lp-ov'), open = typeof f === 'boolean' ? f : !ov.classList.contains('open');
+  if (!open) { closeLP(); return; }
+  closeOverlays('lp'); ov.classList.add('open'); document.getElementById('lp-q').value = ''; renderLP();
+  setTimeout(() => document.getElementById('lp-q').focus(), 80);
+}
+function closeLP() { document.getElementById('lp-ov').classList.remove('open'); }
+function swipeLP(d) {
+  const g = document.getElementById('lp-grid'); g.style.transform = `translateX(${-d*34}px)`;
+  setTimeout(() => { OS.lpPage = (OS.lpPage + d + 2) % 2; renderLP(); g.style.transform = 'translateX(0)'; }, 125);
+}
+let lpWheelLock = 0;
+document.getElementById('lp-ov').addEventListener('wheel', (e) => {
+  const now = Date.now();
+  if (now - lpWheelLock < 240) return;
+  lpWheelLock = now;
+  swipeLP(e.deltaY > 0 ? 1 : -1);
+});
+function renderLP() {
+  const q = document.getElementById('lp-q').value.trim().toLowerCase(), g = document.getElementById('lp-grid');
+  let list = APPS.filter(a => a.name.toLowerCase().includes(q) || a.id.includes(q));
+  if (!q) list = OS.lpPage === 0 ? APPS.slice(0, 28) : APPS.slice(14);
+  g.innerHTML = '';
+  list.forEach(a => {
+    const c = document.createElement('div'); c.className = 'lp-cell';
+    c.innerHTML = `<div class="ic">${ICONS[a.ico]||''}</div><span>${a.name}</span>`;
+    c.onclick = () => { closeLP(); openApp(a.id); }; g.appendChild(c);
+  });
+  document.getElementById('lp-dots').innerHTML = [0,1].map(p =>
+    `<span style="width:7px;height:7px;border-radius:50%;background:${p===OS.lpPage?'var(--ink)':'transparent'};border:1.2px solid var(--ink2);display:inline-block;"></span>`
+  ).join('');
+}
+
+/* New Bypass (7.jpg): Floating Local Compact Ring around file */
+function openBypassRing(x, y, fname) {
+  document.getElementById('ctx-menu').classList.remove('open');
+  const r = document.getElementById('bypass-ring');
+  document.getElementById('bpr-fname').textContent = fname || 'g.txt';
+  r.style.left = Math.max(12, Math.min(window.innerWidth - 206, x - 97)) + 'px';
+  r.style.top = Math.max(38, Math.min(window.innerHeight - 178, y - 83)) + 'px';
+  r.classList.add('open');
+}
+function doBypassRing(action) {
+  const fn = document.getElementById('bpr-fname').textContent;
+  document.getElementById('bypass-ring').classList.remove('open');
+  if (action === 'Terminal') { openApp('term'); toast(`Bypass → Terminal: ${fn}`); }
+  else toast(`Bypass → ${action}: ${fn}`);
+}
+
+function closeOverlays(keep) {
+  hideToast();
+  if (keep !== 'ov') closeOV();
+  if (keep !== 'cf') closeCF();
+  if (keep !== 'lp') closeLP();
+  toggleUnified(false); toggleAltTab(false);
+  document.getElementById('mb-menu').classList.remove('open');
+  document.getElementById('ctx-menu').classList.remove('open');
+  document.getElementById('bypass-ring').classList.remove('open');
+}
+
+/* ============================================================================
+   Window Manager (Monochrome ○ ○ ○ Controls + Global Menubar Sync + Clamping)
+   ========================================================================== */
+function openApp(appId, opts) {
+  opts = opts || {};
+  if (OS.showDesk) toggleShowDesk();
+  if (OS.peekDesk) togglePeekDesk();
+  const ex = OS.wins.find(w => w.appId === appId);
+  if (ex && !opts.forceNew) {
+    if (ex.desktop !== OS.desktop) switchDesktop(ex.desktop, !!opts.silent);
+    const maxL = Math.max(12, window.innerWidth - ex.el.offsetWidth - 16);
+    const maxT = Math.max(8, window.innerHeight - 30 - ex.el.offsetHeight - 12);
+    if (ex.el.offsetLeft > maxL) ex.el.style.left = maxL + 'px';
+    if (ex.el.offsetTop > maxT) ex.el.style.top = maxT + 'px';
+    focusWin(ex.id);
+    if (opts.tab || opts.pane || opts.mode) mountApp(appId, ex.el.querySelector('.win-body'), opts);
+    return ex;
+  }
+  const meta = APPS.find(a => a.id === appId) || { id:appId, name:appId, ico:'term' };
+  const sz = {
+    files:      { w:740, h:455, t:'Files', dots:1 },
+    player:     { w:660, h:395, t:'Player', dots:1 },
+    vioxide:    { w:820, h:490, t:'Vioxide (v11de)', dots:1 },
+    disk:       { w:800, h:460, t:'Disk Utility', dots:0 },
+    autonomous: { w:760, h:445, t:'Autonomous', dots:0 },
+    calendar:   { w:780, h:470, t:'Calendar', dots:0 },
+    turing:     { w:780, h:470, t:'Turing — turing://home', dots:0 },
+    qemu:       { w:780, h:465, t:'QEMU-Forked', dots:0 },
+    term:       { w:660, h:380, t:'Terminal', dots:0 },
+    saves:      { w:740, h:455, t:'Saves', dots:0 },
+    prefs:      { w:780, h:495, t:'Settings', dots:0 },
+    stacks:     { w:680, h:435, t:'Stacks', dots:0 },
+    calc:       { w:520, h:290, t:'Calculator', dots:0 },
+    diff:       { w:720, h:430, t:'Diff — Side-by-Side', dots:1 }
+  }[appId] || { w:540, h:350, t:meta.name, dots:0 };
+
+  const id = 'w-' + Date.now() + '-' + Math.floor(Math.random() * 999);
+  const desk = typeof opts.desktop === 'number' ? opts.desktop : OS.desktop;
+  const off = (OS.wins.length % 5) * 24;
+  const el = document.createElement('div');
+  el.className = 'm4-win' + (desk !== OS.desktop ? ' other-desk' : '');
+  el.style.width = Math.min(sz.w, window.innerWidth - 28) + 'px';
+  el.style.height = Math.min(sz.h, window.innerHeight - 54) + 'px';
+  const rawL = opts.x != null ? opts.x : (96 + off);
+  const rawT = opts.y != null ? opts.y : (24 + off);
+  el.style.left = Math.max(12, Math.min(window.innerWidth - Math.min(sz.w, window.innerWidth - 28) - 16, rawL)) + 'px';
+  el.style.top = Math.max(8, Math.min(window.innerHeight - 30 - Math.min(sz.h, window.innerHeight - 54) - 12, rawT)) + 'px';
+  el.style.zIndex = ++OS.z;
+
+  const leftCtrl = sz.dots
+    ? `<div class="win-dots"><button class="wdot" title="Close" onclick="event.stopPropagation();closeWin('${id}')"></button><button class="wdot" title="Minimize" onclick="event.stopPropagation();closeWin('${id}')"></button><button class="wdot" title="Maximize" onclick="event.stopPropagation();document.getElementById('${id}').classList.toggle('maxed')"></button></div>`
+    : `<span style="font-weight:600;">${sz.t}</span>`;
+  const rightCtrl = sz.dots
+    ? `<span style="font-weight:600;">${sz.t}</span><button class="win-x" title="Close" onclick="event.stopPropagation();closeWin('${id}')">×</button>`
+    : `<button class="win-x" title="Close" onclick="event.stopPropagation();closeWin('${id}')">×</button>`;
+
+  el.id = id;
+  el.innerHTML = `<div class="win-bar">${leftCtrl}${rightCtrl}</div><div class="win-body"></div>`;
+  el.addEventListener('mousedown', () => focusWin(id));
+  dragWin(el, el.querySelector('.win-bar'));
+
+  const wObj = { id, appId, title:sz.t, ico:meta.ico, desktop:desk, el };
+  OS.wins.push(wObj);
+  document.getElementById('win-layer').appendChild(el);
+  focusWin(id);
+  mountApp(appId, el.querySelector('.win-body'), opts);
+  return wObj;
+}
+function focusWin(id) {
+  OS.focused = id;
+  let focusedApp = 'desktop';
+  OS.wins.forEach(w => {
+    const f = w.id === id;
+    w.el.classList.toggle('focused', f);
+    if (f) { w.el.style.zIndex = ++OS.z; focusedApp = w.appId; }
+  });
+  renderAppMenubar(focusedApp);
+}
+function closeWin(id) {
+  const i = OS.wins.findIndex(w => w.id === id);
+  if (i >= 0) { OS.wins[i].el.remove(); OS.wins.splice(i, 1); }
+  const vis = OS.wins.filter(w => w.desktop === OS.desktop);
+  renderAppMenubar(vis.length ? vis[vis.length - 1].appId : 'desktop');
+}
+function dragWin(el, h) {
+  h.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.win-x') || e.target.closest('.wdot') || el.classList.contains('maxed')) return;
+    const sx = e.clientX, sy = e.clientY, ox = el.offsetLeft, oy = el.offsetTop;
+    const mv = (ev) => { el.style.left = (ox + ev.clientX - sx) + 'px'; el.style.top = Math.max(0, oy + ev.clientY - sy) + 'px'; };
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+  });
+}
+
+function mountApp(id, body, opts) {
+  if (id === 'files') return appFiles(body, opts);
+  if (id === 'player') return appPlayer(body);
+  if (id === 'vioxide') return appVioxide(body);
+  if (id === 'disk') return appDisk(body);
+  if (id === 'autonomous') return appAuto(body);
+  if (id === 'calendar') return appCalendar(body);
+  if (id === 'turing') return appTuring(body);
+  if (id === 'qemu') return appQemu(body);
+  if (id === 'term') return appTerm(body);
+  if (id === 'saves') return appSaves(body);
+  if (id === 'prefs') return appSettings(body, opts);
+  if (id === 'stacks') return appStacks(body, opts);
+  if (id === 'calc') return appCalc(body);
+  if (id === 'pkgmgr') return appPkgMgr(body);
+  if (id === 'init') return appInitGuide(body);
+  if (id === 'diff') return appDiff(body);
+  const meta = APPS.find(a => a.id === id) || { name:id, ico:'term' };
+  body.innerHTML = `<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;">
+    <div style="width:62px;height:62px;">${ICONS[meta.ico]||''}</div>
+    <b>${meta.name}</b><div style="font-size:12px;color:var(--ink2);">M4KK1 Week 2 Suite · ${meta.name}.prog</div></div>`;
+}
+
+/* ==================== 1. Files (4.jpg & 7.jpg: Multi-Tab + 7 New Icons + Music Coverflow + Double Right-Click Bypass) ==================== */
+function appFiles(body, opts) {
+  opts = opts || {};
+  let cwd = opts.tab === 'music' ? '~/Music' : '~/Devel';
+  let cfIdx = 3, lastRClick = 0;
+  const dirs = {
+    '~/Home': [{ n:'Downloads', i:'f_dir' },{ n:'Devel', i:'f_dir' },{ n:'Documents', i:'f_dir' },{ n:'Music', i:'f_dir' },{ n:'m4kk1.iso', i:'f_iso' }],
+    '~/Downloads': [{ n:'m4kk1-1.1.2.iso', i:'f_iso' },{ n:'a.tar.gz', i:'f_zip' },{ n:'README.md', i:'f_md' }],
+    '~/Devel': [{ n:'CProj', i:'f_dir' },{ n:'CppProj', i:'f_dir' },{ n:'Final', i:'f_dir' },{ n:'a.txt', i:'f_txt' },{ n:'a.tar.gz', i:'f_zip' },{ n:'a.md', i:'f_md' },{ n:'g.txt', i:'f_txt' }],
+    '~/Documents': [{ n:'spec.md', i:'f_md' },{ n:'notes.txt', i:'f_txt' }],
+    '~/Music': []
+  };
+  body.innerHTML = `<div class="fm-wrap">
+    <div class="fm-side">
+      <button class="nav-btn" data-d="~/Home">Home</button>
+      <button class="nav-btn" data-d="~/Downloads">Downloads</button>
+      <button class="nav-btn" data-d="~/Devel">Devel</button>
+      <button class="nav-btn" data-d="~/Documents">Documents</button>
+      <button class="nav-btn" data-d="~/Music">Music</button>
+      <div class="dd-sep"></div>
+      ${[['Red','#dc2626'],['Yellow','#ca8a04'],['Green','#16a34a'],['Blue','#0284c7'],['Orange','#ea580c']].map(([n,c]) =>
+        `<button class="nav-btn" onclick="toast('Tag: ${n}')"><span style="width:8px;height:8px;border-radius:50%;background:${c};display:inline-block;"></span>${n}</button>`
+      ).join('')}
+      <div class="dd-sep"></div>
+      <button class="nav-btn" onclick="openApp('disk')"><span style="width:15px;height:15px;">${ICONS.f_hdd}</span>225G Disk</button>
+    </div>
+    <div class="fm-main">
+      <div class="fm-tabs">
+        <div class="fm-tab" id="ft-dev">~/Devel</div>
+        <div class="fm-tab" id="ft-mus">~/Music</div>
+        <span style="padding:0 6px;color:var(--ink3);">+ &nbsp; ∨</span>
+      </div>
+      <div class="fm-bar">
+        <button class="up-sq" style="width:24px;height:24px;" onclick="toast('Back')">‹</button>
+        <button class="up-sq" style="width:24px;height:24px;" onclick="toast('Forward')">›</button>
+        <div class="fm-path" id="fm-p">${cwd}</div>
+        <span style="font-size:10.5px;color:var(--ink3);">双击右键唤出 Bypass</span>
+      </div>
+      <div id="fm-content" style="flex:1;display:flex;flex-direction:column;overflow:hidden;"></div>
+    </div></div>`;
+
+  const content = body.querySelector('#fm-content'), path = body.querySelector('#fm-p');
+  function render() {
+    path.textContent = cwd;
+    body.querySelectorAll('.fm-side .nav-btn[data-d]').forEach(b => b.classList.toggle('on', b.dataset.d === cwd));
+    body.querySelector('#ft-dev').classList.toggle('on', cwd !== '~/Music');
+    body.querySelector('#ft-mus').classList.toggle('on', cwd === '~/Music');
+
+    if (cwd === '~/Music') {
+      content.innerHTML = `
+        <div style="height:142px;border-bottom:1px solid var(--bd-s);display:flex;align-items:center;justify-content:center;gap:8px;perspective:700px;background:var(--surf);" id="fm-mcf"></div>
+        <div style="flex:1;overflow:auto;padding:6px 10px;">
+          ${OS.tracks.map((t, i) => `
+            <div class="nav-btn ${i===cfIdx?'on':''}" style="justify-content:space-between;" onclick="this.dispatchEvent(new CustomEvent('mcf',{bubbles:true,detail:${i}}))">
+              <span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:16px;height:16px;">${ICONS.f_aud}</span><span>${t.title}</span></span>
+              <span style="font-family:var(--mono);font-size:11px;color:var(--ink2);">${t.fmt} &nbsp; ${t.artist} &nbsp; ${t.size}</span>
+            </div>`).join('')}
+        </div>`;
+      const mcf = content.querySelector('#fm-mcf');
+      mcf.onwheel = (e) => { e.preventDefault(); cfIdx = (cfIdx + (e.deltaY > 0 ? 1 : -1) + OS.tracks.length) % OS.tracks.length; render(); };
+      mcf.innerHTML = OS.tracks.map((t, i) => {
+        const off = i - cfIdx;
+        if (Math.abs(off) > 3) return '';
+        return `<div onclick="this.dispatchEvent(new CustomEvent('mcf',{bubbles:true,detail:${i}}))" style="width:${off===0?96:64}px;height:${off===0?96:84}px;border-radius:8px;background:#111827;color:#fff;border:1.4px solid var(--bd);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;transform:rotateY(${-off*28}deg);transition:all .22s;">
+          <svg viewBox="0 0 40 40" width="32" height="32"><polygon points="20,6 6,32 34,32" fill="none" stroke="#fff" stroke-width="2"/><line x1="25" y1="19" x2="37" y2="16" stroke="#38bdf8" stroke-width="1.5"/></svg>
+        </div>`;
+      }).join('');
+      content.addEventListener('mcf', (e) => { cfIdx = e.detail; render(); }, { once: true });
+    } else {
+      const grid = document.createElement('div'); grid.className = 'fm-grid';
+      (dirs[cwd] || dirs['~/Devel']).forEach(it => {
+        const c = document.createElement('div'); c.className = 'fm-cell';
+        c.innerHTML = `<div style="width:42px;height:42px;">${ICONS[it.i]||ICONS.f_txt}</div><span style="font-size:11.5px;">${it.n}</span>`;
+        c.ondblclick = () => { if (it.i === 'f_dir' && dirs['~/' + it.n]) { cwd = '~/' + it.n; render(); } else toast(`Opened ${it.n}`); };
+        c.oncontextmenu = (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const now = Date.now();
+          if (now - lastRClick < 550) { openBypassRing(e.clientX, e.clientY, it.n); lastRClick = 0; }
+          else { lastRClick = now; showFileCtx(e.clientX, e.clientY, it.n); }
+        };
+        grid.appendChild(c);
+      });
+      content.innerHTML = ''; content.appendChild(grid);
+    }
+  }
+  body.querySelectorAll('.fm-side .nav-btn[data-d]').forEach(b => b.onclick = () => { cwd = b.dataset.d; render(); });
+  body.querySelector('#ft-dev').onclick = () => { cwd = '~/Devel'; render(); };
+  body.querySelector('#ft-mus').onclick = () => { cwd = '~/Music'; render(); };
+  render();
+}
+function showFileCtx(x, y, name) {
+  const m = document.getElementById('ctx-menu');
+  m.style.left = Math.min(window.innerWidth - 214, x) + 'px';
+  m.style.top = Math.min(window.innerHeight - 210, y) + 'px';
+  m.innerHTML = `<div class="ctx-5">
+      <button class="ctx-5b" onclick="ctxDo('Cut','${name}')"><span>✂</span><span>剪切</span></button>
+      <button class="ctx-5b" onclick="openBypassRing(${x},${y},'${name}')"><span>⚡</span><span>Bypass</span></button>
+      <button class="ctx-5b" onclick="ctxDo('Copy','${name}')"><span>📋</span><span>拷贝</span></button>
+      <button class="ctx-5b" onclick="ctxDo('Rename','${name}')"><span>✎</span><span>重命名</span></button>
+      <button class="ctx-5b" onclick="ctxDo('Delete','${name}')"><span>🗑</span><span>删除</span></button>
+    </div>
+    <button class="dd-row" onclick="openBypassRing(${x},${y},'${name}')"><span>⚡ Open Bypass Ring</span><span>›</span></button>
+    <button class="dd-row" onclick="ctxDo('Install','${name}')"><span>Install (Stacks)</span><span></span></button>
+    <button class="dd-row" onclick="ctxDo('Extract','${name}')"><span>Extract</span><span>›</span></button>`;
+  m.classList.add('open');
+}
+function ctxDo(a, n) { document.getElementById('ctx-menu').classList.remove('open'); toast(`${a}: ${n}`); }
+
+/* ==================== 2. Player (3.jpg: Expanded Coverflow + Spotlight + Gloss Toggle + Pull-Out Vinyl) ==================== */
+function appPlayer(body) {
+  let gloss = true, discOut = true;
+  body.innerHTML = `<div class="pl2-wrap">
+    <div class="pl2-quick">
+      <button class="up-sq" title="Toggle Plastic Gloss" id="pl2-gloss">✨</button>
+      <button class="up-sq" title="Pull Out / Insert Vinyl" id="pl2-disc-btn">💿</button>
+      <button class="up-sq" title="Open Music Folder" onclick="openApp('files',{tab:'music'})">📁</button>
+    </div>
+    <div class="pl2-stage">
+      <div class="pl2-spot"></div>
+      <div class="pl2-cf" id="pl2-cf"></div>
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        <div style="display:flex;justify-content:space-between;font-size:12px;">
+          <b id="pl2-title">${OS.tracks[OS.trIdx].title}</b>
+          <span id="pl2-tm" style="font-family:var(--mono);color:var(--ink2);">${fmtT(OS.trSec)}/${fmtT(OS.tracks[OS.trIdx].dur)}</span>
+        </div>
+        <input type="range" id="pl2-prog" min="0" max="100" value="76" style="width:100%;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11px;color:var(--ink2);">点击唱片可抽出/收回</span>
+          <div style="display:flex;gap:6px;">
+            <button class="up-sq" onclick="plPrev()">⏮</button>
+            <button class="up-sq" onclick="plSeek(-10)">◁</button>
+            <button class="up-sq" onclick="plToggle()" style="background:var(--ink);color:var(--glass-hi);">⏸</button>
+            <button class="up-sq" onclick="plSeek(10)">▷</button>
+            <button class="up-sq" onclick="plNext()">⏭</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;width:90px;">
+            <span style="font-size:11px;">🔊</span><input type="range" min="0" max="100" value="${OS.vol}" style="width:100%;" oninput="setVol(this.value)">
+          </div>
+        </div>
+      </div>
+    </div></div>`;
+
+  const cf = body.querySelector('#pl2-cf');
+  function renderCF() {
+    cf.innerHTML = OS.tracks.slice(0, 5).map((t, i) => {
+      const off = i - (OS.trIdx % 5);
+      const isC = off === 0;
+      return `<div style="position:relative;margin:0 ${isC?20:-16}px;z-index:${10-Math.abs(off)};transform:rotateY(${-off*32}deg) scale(${isC?1.08:.82});transition:all .3s;" onclick="${isC?'this.dispatchEvent(new Event(\'togdisc\',{bubbles:true}))':'OS.trIdx='+i+';syncPlayer();this.dispatchEvent(new Event(\'recf\',{bubbles:true}))'}">
+        ${isC ? `<div class="pl2-disc ${discOut?'out':'in'}"><div style="width:34px;height:34px;border-radius:50%;background:#1e293b;border:1.5px solid #38bdf8;"></div></div>` : ''}
+        <div class="pl2-case ${gloss?'gloss':''}">
+          <svg viewBox="0 0 60 60" width="66" height="66"><polygon points="30,10 10,48 50,48" fill="none" stroke="#fff" stroke-width="2.4"/><line x1="2" y1="33" x2="20" y2="28" stroke="#fff" stroke-width="2"/><line x1="40" y1="28" x2="58" y2="23" stroke="#f87171" stroke-width="1.8"/><line x1="40" y1="30" x2="58" y2="30" stroke="#facc15" stroke-width="1.8"/><line x1="40" y1="32" x2="58" y2="37" stroke="#38bdf8" stroke-width="1.8"/></svg>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  cf.addEventListener('recf', renderCF);
+  cf.addEventListener('togdisc', () => { discOut = !discOut; renderCF(); });
+  body.querySelector('#pl2-gloss').onclick = () => { gloss = !gloss; renderCF(); toast(`Plastic Gloss: ${gloss?'On':'Off'}`); };
+  body.querySelector('#pl2-disc-btn').onclick = () => { discOut = !discOut; renderCF(); };
+  body.querySelector('#pl2-prog').oninput = (e) => { OS.trSec = (e.target.value / 100) * OS.tracks[OS.trIdx].dur; syncPlayer(); };
+  renderCF();
+}
+
+/* ==================== 3. Vioxide (v11de, 6.jpg & 7.jpg: 5-Feature IDE) ==================== */
+function appVioxide(body) {
+  let mode = 'render'; // render | git | hex | ai
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd-s);background:var(--surf);">
+      <button class="ab-btn pri" data-vm="render" style="width:auto;padding:3px 10px;font-size:11.5px;">1. UI/UX Renderer</button>
+      <button class="ab-btn" data-vm="git" style="width:auto;padding:3px 10px;font-size:11.5px;">2+3. Git + QEMU Debug</button>
+      <button class="ab-btn" data-vm="hex" style="width:auto;padding:3px 10px;font-size:11.5px;">4. Hex / Oct / Bin</button>
+      <button class="ab-btn" data-vm="ai" style="width:auto;padding:3px 10px;font-size:11.5px;">5. Native AI Plugin</button>
+      <span style="margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink2);">v11de · fm.c · v11de.c · ipc.c</span>
+    </div>
+    <div id="vx-body" style="flex:1;display:flex;overflow:hidden;"></div></div>`;
+  const vb = body.querySelector('#vx-body');
+  function render() {
+    body.querySelectorAll('[data-vm]').forEach(b => b.classList.toggle('pri', b.dataset.vm === mode));
+    if (mode === 'render') {
+      vb.innerHTML = `<div style="width:52%;border-right:1px solid var(--bd-s);padding:10px;font-family:var(--mono);font-size:11.5px;overflow:auto;background:#11151d;color:#e5e7eb;" class="sel-txt">
+        <div style="color:#64748b;">// v11de.c — Live M²ovie UI Renderer</div>
+        <div><span style="color:#38bdf8;">int</span> v11de_render_m2ovie(ui_ctx *c) {</div>
+        <div>&nbsp;&nbsp;ui_panel(c, <span style="color:#4ade80;">"M²ovie Preview"</span>, 0, 0);</div>
+        <div>&nbsp;&nbsp;ui_timeline(c, 60.0f, 1920, 1080);</div>
+        <div>&nbsp;&nbsp;log_info(<span style="color:#4ade80;">"Render OK."</span>);</div>
+        <div>&nbsp;&nbsp;<span style="color:#38bdf8;">return</span> 0;</div><div>}</div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;">
+        <div style="padding:5px 10px;font-size:11px;font-weight:700;border-bottom:1px solid var(--bd-s);background:var(--surf);">Renderer — M²ovie Live Preview</div>
+        <div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="flex:1;border-radius:9px;border:1.2px solid var(--bd);background:#181c24;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;">M²ovie 16:9 Viewport</div>
+          <div style="height:28px;border-radius:6px;background:var(--surf);border:1px solid var(--bd-s);display:flex;align-items:center;padding:0 8px;gap:6px;">
+            <span style="height:12px;width:40%;background:#38bdf8;border-radius:3px;"></span><span style="height:12px;width:28%;background:#818cf8;border-radius:3px;"></span>
+          </div>
+        </div>
+        <div style="padding:7px 10px;border-top:1px solid var(--bd-s);font-family:var(--mono);font-size:11.5px;background:var(--surf);color:var(--green);">Log: Render OK.</div>
+      </div>`;
+    } else if (mode === 'git') {
+      const commits = [
+        ['ef3f66b','+16501','-12100','feat(sprach): week2 global menubar'],
+        ['6a7f1c4','+96761','-21037','feat(vioxide): live renderer & hex'],
+        ['7ffca1e','+46125','-4376','feat(disk): physical block grid'],
+        ['ef31a1b','+102216','-17122','feat(m2): M² creative suite'],
+        ['ccbabff','+57','-11','fix(panic): [P]rayed counter'],
+        ['af1b6cd','+63','-171','refactor(bypass): local ring'],
+        ['abcdef1','+2601','-1071','feat(saves): smart disk panel']
+      ];
+      vb.innerHTML = `<div style="width:52%;border-right:1px solid var(--bd-s);padding:10px;font-family:var(--mono);font-size:11.5px;overflow:auto;">
+        <b style="display:block;margin-bottom:8px;">Git Graph (ahead)</b>
+        ${commits.map(([h,a,d,m]) => `<div style="display:flex;gap:8px;padding:4px 0;border-bottom:1px solid var(--bd-s);">
+          <span style="color:var(--blue);font-weight:700;">● ${h}</span><span style="color:var(--green);">${a}</span><span style="color:var(--red);">${d}</span><span style="color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m}</span>
+        </div>`).join('')}
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;">
+        <div style="padding:5px 10px;font-size:11px;font-weight:700;border-bottom:1px solid var(--bd-s);background:var(--surf);">QEMU (Embedded Debug)</div>
+        <div style="flex:1;background:#0f172a;color:#e2e8f0;padding:12px;font-family:var(--mono);font-size:11.5px;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="border:1px solid rgba(255,255,255,.18);border-radius:8px;padding:14px;text-align:center;">M4KK1 Guest VM · Middle-click UI → jump to source</div>
+          <div style="border-top:1px solid rgba(255,255,255,.15);padding-top:8px;color:#4ade80;">[log] System started.<br>[debug] 0.</div>
+        </div>
+      </div>`;
+    } else if (mode === 'hex') {
+      vb.innerHTML = `<div style="flex:1;padding:12px;font-family:var(--mono);font-size:12px;overflow:auto;background:#11151d;color:#e5e7eb;" class="sel-txt">
+        <div style="color:#38bdf8;margin-bottom:8px;">Hex view (16进制 / 8进制 / 2进制) — v11de.prog</div>
+        <div>00000000: 7f 45 4c 46 01 01 01 00 4d 34 4b 4b 31 00 00 00  |.ELF....M4KK1...|</div>
+        <div>00000010: 4a 6c 76 2f 11 76 fb b2 b6 c4 a2 11 13 a7 bb 6e  |Jlv/.v.........n|</div>
+        <div>00000020: a2 17 91 18 14 75 dd aa 00 01 12 00 e7 07 00 00  |.....u..........|</div>
+      </div>`;
+    } else {
+      vb.innerHTML = `<div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:10px;overflow:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;"><b>Native AI Plugin</b><span style="font-size:11px;color:var(--ink2);">API: Custom Endpoint Ready</span></div>
+        <div id="vx-ai-log" style="flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="padding:9px 12px;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);">
+            <b>AI:</b> Done. I've already fix things:<br>• renderer.c<br>• task.c<br>• vioxide.c<br>What should I do next?
+          </div>
+          <div style="padding:9px 12px;border-radius:10px;background:var(--ink);color:var(--glass-hi);align-self:flex-end;">Fix the disk parts.</div>
+          <div style="padding:9px 12px;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);"><b>AI:</b> Thinking... I'll modify fm.c &amp; disk_gui.c.</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input id="vx-ai-in" placeholder="Send Message......" style="flex:1;padding:7px 11px;border-radius:9px;border:1px solid var(--bd);background:var(--glass-hi);color:var(--ink);">
+          <button class="ab-btn pri" id="vx-ai-send" style="width:76px;">Send</button>
+        </div>
+      </div>`;
+      const send = () => {
+        const inp = vb.querySelector('#vx-ai-in'), txt = inp.value.trim(); if (!txt) return; inp.value = '';
+        const log = vb.querySelector('#vx-ai-log');
+        log.innerHTML += `<div style="padding:8px 11px;border-radius:10px;background:var(--ink);color:var(--glass-hi);align-self:flex-end;">${txt}</div>` +
+          `<div style="padding:8px 11px;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);"><b>AI:</b> Applied patch for "${txt}".</div>`;
+        log.scrollTop = log.scrollHeight;
+      };
+      vb.querySelector('#vx-ai-send').onclick = send;
+      vb.querySelector('#vx-ai-in').onkeydown = (e) => { if (e.key === 'Enter') send(); };
+    }
+  }
+  body.querySelectorAll('[data-vm]').forEach(b => b.onclick = () => { mode = b.dataset.vm; render(); });
+  render();
+}
+
+/* ==================== 4. Disk Utility (8.jpg: 3-Col + hda 64MB / nvme0n1 + 98% YAFS LRU Cache + Physical Block Grid) ==================== */
+function appDisk(body) {
+  let disk = 'nvme0n1', selBlk = 14;
+  const diskInfo = {
+    nvme0n1: { snap:'Snap 1.2G', root:'/ 512GB', free:'Unused 504GB', meta:'Used: 520GB · Unused: 504GB', hrs:'Disk Hour: 1885H' },
+    sda:     { snap:'Snap 0.8G', root:'/export 256GB', free:'Unused 255GB', meta:'Used: 257GB · Unused: 255GB', hrs:'Disk Hour: 942H' },
+    hda:     { snap:'Snap 4MB',  root:'YAFS 42MB', free:'Unused 18MB', meta:'hda 64MB ATA · Used: 46MB', hrs:'Disk Hour: 412H' }
+  };
+  const blocks = Array.from({length: 96}, (_, i) => i < 10 ? 'snap' : i < 42 ? 'sys' : i < 66 ? 'usr' : 'free');
+  const blkFiles = { snap:'/export/.snapshot_saves/s1', sys:'/bin/sprach_wm', usr:'/home/Devel/M4KK1/fm.c', free:'(Unused physical block)' };
+  body.innerHTML = `<div class="du-wrap">
+    <div class="du-col" style="background:var(--surf);">
+      <b style="font-size:11px;color:var(--ink2);">DISKS (/proc/disks)</b>
+      <button class="nav-btn on" data-dk="nvme0n1"><span style="width:16px;height:16px;">${ICONS.f_hdd}</span>nvme0n1</button>
+      <button class="nav-btn" data-dk="sda"><span style="width:16px;height:16px;">${ICONS.f_hdd}</span>sda</button>
+      <button class="nav-btn" data-dk="hda"><span style="width:16px;height:16px;">${ICONS.f_hdd}</span>hda (64MB)</button>
+    </div>
+    <div class="du-col">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:8px;"><span style="width:20px;height:20px;">${ICONS.f_hdd}</span><b id="du-name">nvme0n1</b></div>
+        <span style="font-family:var(--mono);font-size:10.5px;padding:2px 8px;border-radius:99px;background:rgba(22,163,74,.14);color:var(--green);font-weight:700;">98% YAFS LRU Cache</span>
+      </div>
+      <div style="display:flex;height:44px;border-radius:8px;overflow:hidden;border:1.3px solid var(--bd);font-size:10.5px;font-weight:600;">
+        <div id="du-p1" style="width:14%;background:#fef3c7;display:flex;align-items:center;justify-content:center;border-right:1px solid var(--bd);color:#92400e;">Snap 1.2G</div>
+        <div id="du-p2" style="width:48%;background:#e0f2fe;display:flex;align-items:center;justify-content:center;border-right:1px solid var(--bd);color:#075985;">/ 512GB</div>
+        <div id="du-p3" style="flex:1;background:var(--surf);display:flex;align-items:center;justify-content:center;color:var(--ink2);">Unused 504GB</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--ink2);background:var(--surf);padding:7px 9px;border-radius:8px;">
+        <span id="du-meta">Used: 520GB · Unused: 504GB</span><span id="du-hrs">Disk Hour: 1885H</span>
+      </div>
+      <div style="font-size:11.5px;font-weight:600;margin-top:4px;">Abstract File Tree (/proc/yafs_blocks)</div>
+      <div id="du-file-hl" style="padding:8px 10px;border-radius:8px;background:var(--inp);font-family:var(--mono);font-size:11.5px;">Selected: /bin/sprach_wm (Block #14)</div>
+      <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;">
+        <div>📁 /bin &nbsp; 📁 /export &nbsp; 📁 /home/Devel</div>
+      </div>
+    </div>
+    <div class="du-col">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:11.5px;">Physical Blocks</b><span style="font-size:10px;color:var(--ink3);">Click/Drag</span></div>
+      <div class="du-blocks" id="du-grid"></div>
+    </div></div>`;
+  const grid = body.querySelector('#du-grid'), hl = body.querySelector('#du-file-hl');
+  function renderGrid() {
+    grid.innerHTML = '';
+    blocks.forEach((t, i) => {
+      const b = document.createElement('div');
+      b.className = 'du-blk ' + (t !== 'free' ? t : '') + (i === selBlk ? ' sel' : '');
+      b.title = `Block #${i}: ${blkFiles[t]}`;
+      b.onclick = () => { selBlk = i; hl.textContent = `Selected: ${blkFiles[blocks[i]]} (Block #${i})`; renderGrid(); };
+      b.ondragstart = () => { selBlk = i; };
+      b.draggable = true;
+      b.ondragover = (e) => e.preventDefault();
+      b.ondrop = () => { const tmp = blocks[selBlk]; blocks[selBlk] = blocks[i]; blocks[i] = tmp; selBlk = i; toast(`Relocated Block #${i}`); renderGrid(); };
+      grid.appendChild(b);
+    });
+  }
+  body.querySelectorAll('[data-dk]').forEach(b => b.onclick = () => {
+    disk = b.dataset.dk; const di = diskInfo[disk];
+    body.querySelector('#du-name').textContent = disk;
+    body.querySelector('#du-p1').textContent = di.snap;
+    body.querySelector('#du-p2').textContent = di.root;
+    body.querySelector('#du-p3').textContent = di.free;
+    body.querySelector('#du-meta').textContent = di.meta;
+    body.querySelector('#du-hrs').textContent = di.hrs;
+    body.querySelectorAll('[data-dk]').forEach(x => x.classList.toggle('on', x.dataset.dk === disk));
+  });
+  renderGrid();
+}
+
+/* ==================== 5. Autonomous (9.jpg: Left Palette + Horizontal Blueprint + Minimap) ==================== */
+function appAuto(body) {
+  const nodes = [
+    { id:'n0', t:'At 05:20 AM &\nOn Tuesday\ntriggered', x:26, y:108 },
+    { id:'n1', t:'Opened Terminal\ntriggered', x:224, y:24 },
+    { id:'n2', t:'Opened Turing\ntriggered', x:224, y:116 },
+    { id:'n3', t:'Check Calendar\ntriggered [True/False]', x:224, y:208 },
+    { id:'n4', t:'Notify / Log', x:452, y:116 }
+  ];
+  const edges = [['n0','n1'],['n0','n2'],['n0','n3'],['n1','n4'],['n2','n4'],['n3','n4']];
+  body.innerHTML = `<div class="au-wrap">
+    <div class="au-pal">
+      <b style="font-size:10.5px;color:var(--ink2);">NODE LIBRARY</b>
+      ${['Start.1','Start.2','Start.3','NOT.1','XOR.1'].map(n => `<button class="au-pal-item" onclick="toast('Added node: ${n}')">${n}</button>`).join('')}
+    </div>
+    <div class="au-cv">
+      <svg id="au-svg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></svg>
+      <div id="au-n"></div>
+      <div class="au-mini">
+        <div style="width:74px;height:36px;border:1px solid var(--bd-s);border-radius:4px;background:var(--surf);font-size:9px;display:flex;align-items:center;justify-content:center;color:var(--ink3);">Minimap</div>
+        <div style="display:flex;gap:4px;justify-content:center;">
+          <button class="up-sq" style="width:22px;height:22px;" id="au-run" title="Run">▶</button>
+          <button class="up-sq" style="width:22px;height:22px;" onclick="toast('Zoom +')">+</button>
+          <button class="up-sq" style="width:22px;height:22px;" onclick="toast('Zoom -')">-</button>
+        </div>
+      </div>
+    </div></div>`;
+  const svg = body.querySelector('#au-svg'), box = body.querySelector('#au-n');
+  function draw() {
+    svg.innerHTML = edges.map(([u, v]) => {
+      const a = nodes.find(n => n.id === u), b = nodes.find(n => n.id === v);
+      const x1 = a.x + 124, y1 = a.y + 24, x2 = b.x, y2 = b.y + 24, mx = (x1 + x2) / 2;
+      return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="var(--ink2)" stroke-width="1.8"/>`;
+    }).join('');
+  }
+  nodes.forEach(n => {
+    const el = document.createElement('div'); el.className = 'au-nd';
+    el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; el.innerHTML = n.t.replace(/\n/g,'<br>');
+    el.onmousedown = (e) => {
+      e.stopPropagation(); const sx = e.clientX, sy = e.clientY, ox = n.x, oy = n.y;
+      const mv = (ev) => { n.x = Math.max(4, ox + ev.clientX - sx); n.y = Math.max(4, oy + ev.clientY - sy); el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; draw(); };
+      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+    };
+    box.appendChild(el);
+  });
+  body.querySelector('#au-run').onclick = () => {
+    const els = Array.from(box.querySelectorAll('.au-nd'));
+    els.forEach((el, i) => setTimeout(() => { els.forEach(x => x.classList.remove('lit')); el.classList.add('lit'); }, i * 240));
+  };
+  draw();
+}
+
+/* ==================== 6. Calendar (9.jpg: Fullscreen Timeline + Non-Fullscreen Month Grid Toggle) ==================== */
+function appCalendar(body) {
+  let compact = false;
+  const events = [
+    { t:'Standard Discuss Meeting', h:'14:00-18:00', left:'6%', w:'44%' },
+    { t:'Date with GF', h:'18:30-22:00', left:'56%', w:'36%' },
+    { t:'Training CS2', h:'22:30-05:30', left:'12%', w:'40%' }
+  ];
+  function render() {
+    if (!compact) {
+      body.innerHTML = `<div style="display:flex;height:100%;">
+        <div style="width:176px;border-right:1px solid var(--bd-s);padding:10px 8px;background:var(--surf);display:flex;flex-direction:column;gap:8px;">
+          ${events.map(e => `<div style="padding:7px 8px;border-radius:8px;background:var(--glass-hi);border:1px solid var(--bd-s);font-size:11.5px;"><b>${e.t}</b><div style="font-family:var(--mono);font-size:10.5px;color:var(--ink2);margin-top:2px;">${e.h}</div></div>`).join('')}
+        </div>
+        <div style="flex:1;display:flex;flex-direction:column;padding:10px 14px;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;gap:4px;"><button class="up-sq" style="width:24px;height:24px;">‹</button><button class="up-sq" style="width:24px;height:24px;">›</button></div>
+            <b style="font-family:var(--mono);font-size:13.5px;">2027/07/27</b>
+            <button class="ab-btn" id="cal-tog" style="width:auto;padding:3px 10px;font-size:11px;">切换非全屏月历</button>
+          </div>
+          <div style="flex:1;border:1px solid var(--bd);border-radius:10px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;position:relative;background:var(--surf);">
+            <div style="position:relative;height:46px;border-bottom:1px dashed var(--bd-s);">
+              <div style="position:absolute;left:2%;width:40%;top:4px;padding:6px 9px;border-radius:7px;background:var(--glass-hi);border:1.2px solid var(--bd);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>Standard Discuss Meeting</b> 14:00-18:00</div>
+            </div>
+            <div style="position:relative;height:46px;border-bottom:1px dashed var(--bd-s);">
+              <div style="position:absolute;left:43%;width:28%;top:4px;padding:6px 9px;border-radius:7px;background:var(--glass-hi);border:1.2px solid var(--bd);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>Date with GF</b> 18:30-22:00</div>
+            </div>
+            <div style="position:relative;height:46px;">
+              <div style="position:absolute;left:70%;width:28%;top:4px;padding:6px 9px;border-radius:7px;background:var(--glass-hi);border:1.2px solid var(--bd);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>Training CS2</b> 22:30-05:30</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px;color:var(--ink3);border-top:1px solid var(--bd-s);padding-top:6px;">
+              <span>14:00</span><span>17:00</span><span>18:30</span><span>22:30</span><span>05:30</span>
+            </div>
+          </div>
+        </div></div>`;
+    } else {
+      body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;padding:12px 16px;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b style="font-family:var(--mono);">2027/07/27 · Compact Month Grid</b>
+          <button class="ab-btn pri" id="cal-tog" style="width:auto;padding:3px 10px;font-size:11px;">切换全屏时间轴</button>
+        </div>
+        <div style="flex:1;display:grid;grid-template-columns:repeat(7,1fr);gap:4px;">
+          ${Array.from({length:35},(_,i) => `<div style="border:1px solid var(--bd-s);border-radius:6px;padding:6px;font-size:11px;background:${i===26?'var(--ink)':'var(--surf)'};color:${i===26?'var(--glass-hi)':'var(--ink)'};">${i<31?i+1:''}</div>`).join('')}
+        </div></div>`;
+    }
+    body.querySelector('#cal-tog').onclick = () => { compact = !compact; render(); };
+  }
+  render();
+}
+
+/* ==================== 7. Turing Browser (10.jpg: turing://home + Right Pinned/Tabs Sidebar) ==================== */
+function appTuring(body) {
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--bd-s);background:var(--surf);">
+      <button class="up-sq" style="width:24px;height:24px;">‹</button>
+      <button class="up-sq" style="width:24px;height:24px;">›</button>
+      <button class="up-sq" style="width:24px;height:24px;">↻</button>
+      <input id="tur-url" value="turing://home" style="flex:1;padding:4px 10px;border-radius:7px;border:1px solid var(--bd-s);background:var(--glass-hi);color:var(--ink);font-family:var(--mono);font-size:12px;">
+    </div>
+    <div style="flex:1;display:flex;overflow:hidden;">
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;">
+        <div style="width:78px;height:78px;">${ICONS.turing}</div>
+        <div style="display:flex;gap:8px;width:100%;max-width:440px;">
+          <input id="tur-q" placeholder="Search the web or enter address..." style="flex:1;padding:8px 14px;border-radius:99px;border:1.3px solid var(--bd);background:var(--glass-hi);color:var(--ink);outline:none;">
+          <button class="ab-btn" style="width:auto;padding:0 14px;white-space:nowrap;" onclick="toast('Random Website: https://4p1.org/m4kk1')">Random Website</button>
+        </div>
+        <div style="font-size:11px;color:var(--ink3);">Turing (Gecko Engine) · 4 Channels: Turing / Ahead / Nightly / LTS</div>
+      </div>
+      <div style="width:154px;border-left:1px solid var(--bd-s);background:var(--surf);padding:10px 8px;display:flex;flex-direction:column;gap:8px;">
+        <div style="font-size:10.5px;font-weight:700;color:var(--ink2);">Pinned</div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;">
+          ${['G','M','D'].map(x => `<button class="up-sq" style="width:100%;height:30px;font-weight:700;" onclick="toast('Pinned: ${x}')">${x}</button>`).join('')}
+        </div>
+        <div class="dd-sep"></div>
+        <div style="font-size:10.5px;font-weight:700;color:var(--ink2);">Tabs</div>
+        <button class="nav-btn on" onclick="document.getElementById('tur-url').value='https://github.com'">🌐 Github.com</button>
+        <button class="nav-btn" onclick="document.getElementById('tur-url').value='turing://home'">⌂ turing://home</button>
+      </div>
+    </div></div>`;
+}
+
+/* ==================== 8. QEMU-Forked (11.jpg: Multi-Tab + Live CPU/RAM/GPU/Disk Graphs + Embedded M4KK1) ==================== */
+function appQemu(body) {
+  let vmTab = 'M4KK1';
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd-s);background:var(--surf);">
+      ${['M4KK1','ArchLinux','Debian 13 x64'].map(t => `<button class="ab-btn ${t==='M4KK1'?'pri':''}" data-qt="${t}" style="width:auto;padding:3px 10px;font-size:11.5px;">QEMU: ${t}</button>`).join('')}
+      <span style="padding:0 6px;color:var(--ink3);">+</span>
+    </div>
+    <div style="flex:1;display:flex;overflow:hidden;">
+      <div style="width:168px;border-right:1px solid var(--bd-s);padding:10px 8px;background:var(--surf);display:flex;flex-direction:column;gap:10px;overflow:auto;">
+        ${[['CPU','52%','#0284c7','0,24 22,18 44,22 66,12 88,16 110,9 130,14'],
+           ['RAM','40%','#16a34a','0,22 26,20 52,18 78,21 104,19 130,18'],
+           ['GPU','21%','#7c3aed','0,26 30,25 60,22 90,26 115,20 130,23'],
+           ['Disk Read','40%','#ea580c','0,26 20,16 40,24 65,14 95,20 130,12']].map(([k,v,c,pts]) => `
+          <div style="padding:6px 8px;border-radius:8px;background:var(--glass-hi);border:1px solid var(--bd-s);">
+            <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;margin-bottom:4px;"><span>${k}</span><span style="font-family:var(--mono);">${v}</span></div>
+            <svg viewBox="0 0 130 30" width="100%" height="28"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.8"/></svg>
+          </div>`).join('')}
+      </div>
+      <div id="qm-view" style="flex:1;background:linear-gradient(135deg,#eef3f9,#dbeafe);display:flex;flex-direction:column;position:relative;overflow:hidden;">
+        <div style="height:22px;background:rgba(255,255,255,.85);border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;padding:0 8px;font-size:10px;color:#111827;">
+          <span><b>|V|</b> Files &nbsp; About</span><span>• • • •</span><span>11:45:14, Jul 27</span>
+        </div>
+        <div style="flex:1;display:flex;align-items:center;justify-content:center;">
+          <div style="width:190px;padding:16px;border-radius:14px;background:rgba(255,255,255,.94);border:1px solid var(--bd);text-align:center;color:#111827;box-shadow:var(--sh-pop);">
+            <div style="width:58px;height:44px;margin:0 auto 6px;">${logoSVG('#111827')}</div>
+            <b>M4KK1</b><div style="font-size:10.5px;color:#4b5563;font-family:var(--mono);margin:2px 0 10px;">1.1.2 build 1145</div>
+            <div style="display:flex;flex-direction:column;gap:5px;"><span style="padding:3px;border-radius:6px;background:#111827;color:#fff;font-size:10.5px;">Update</span><span style="padding:3px;border-radius:6px;border:1px solid #cbd5e1;font-size:10.5px;">More info</span></div>
+          </div>
+        </div>
+      </div>
+    </div></div>`;
+  body.querySelectorAll('[data-qt]').forEach(b => b.onclick = () => {
+    vmTab = b.dataset.qt;
+    body.querySelectorAll('[data-qt]').forEach(x => x.classList.toggle('pri', x.dataset.qt === vmTab));
+    toast(`QEMU-Forked switched to ${vmTab}`);
+  });
+}
+
+/* ==================== 9. Terminal (Sys+T, 11.jpg: Exact Prompt + Working su - / exit) ==================== */
+function appTerm(body) {
+  let isRoot = false;
+  body.innerHTML = `<div style="flex:1;background:#10141c;color:#e5e7eb;font-family:var(--mono);font-size:12px;padding:12px;overflow:auto;line-height:1.6;" class="sel-txt" id="t-scroll">
+    <div id="t-out">
+      <div><span style="color:#38bdf8;">[|V|]</span> - ~/Devel/M4KK1 <span style="color:#f59e0b;">git:ahead ✗</span> - 2.7s - 9:03 $ whoami</div>
+      <div>Yabumakki</div>
+    </div>
+    <div style="display:flex;gap:6px;margin-top:4px;align-items:center;">
+      <span id="t-prompt" style="white-space:nowrap;"><span style="color:#38bdf8;">[|V|]</span> - ~/Devel/M4KK1 <span style="color:#f59e0b;">git:ahead ✗</span> - 0.1s - 9:03 $</span>
+      <input id="t-in" style="flex:1;background:none;border:none;color:#fff;outline:none;font:inherit;" placeholder="Try: ccf --info, mdb /bin/v11de --hex, su -, blkid, panic">
+    </div></div>`;
+  const out = body.querySelector('#t-out'), inp = body.querySelector('#t-in'), pr = body.querySelector('#t-prompt'), sc = body.querySelector('#t-scroll');
+  function updatePrompt() {
+    pr.innerHTML = isRoot
+      ? `<span style="color:#f87171;">[|V|] (root)</span> - ~ - 0.1s - 9:03 %`
+      : `<span style="color:#38bdf8;">[|V|]</span> - ~/Devel/M4KK1 <span style="color:#f59e0b;">git:ahead ✗</span> - 0.1s - 9:03 $`;
+  }
+  inp.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    const cmd = inp.value.trim(); inp.value = '';
+    const line = document.createElement('div');
+    line.innerHTML = pr.innerHTML + ' ' + cmd;
+    out.appendChild(line);
+    const res = document.createElement('div');
+    if (cmd === 'su -' || cmd === 'su') { isRoot = true; res.textContent = 'Log in root in 07/27, 9:03:57 from m4sh, Yabumakki'; updatePrompt(); }
+    else if (cmd === 'exit' && isRoot) { isRoot = false; res.textContent = 'logout'; updatePrompt(); }
+    else if (cmd === 'whoami') res.textContent = isRoot ? 'root' : 'Yabumakki';
+    else if (cmd === 'git status') res.textContent = isRoot ? 'git: not a repo. Use "git init".' : 'On branch ahead — clean working tree';
+    else if (cmd === 'ls') res.textContent = 'CProj/  CppProj/  Final/  a.txt  a.tar.gz  a.md  g.txt';
+    else if (cmd === 'uname') res.textContent = 'M4KK1 1.1.2 build 2017 (ahead branch)';
+    else if (cmd === 'help') res.textContent = 'Commands: ccf [-O0..-Of|--target=..|--live-build=ring3|--info], mdb <elf|pid> [--regs|--disasm|--hex], blkid, su -, whoami, git status, ls, uname, panic';
+    else if (cmd === 'blkid') res.innerHTML = 'hda: LABEL="M4KK1_YAFS" SIZE="64MB" LRU_CACHE="98%"<br>nvme0n1: LABEL="M4KK1_ROOT" SIZE="1TB" TYPE="yafs"';
+    else if (cmd.startsWith('ccf')) {
+      if (cmd.includes('--info') || cmd.includes('--version')) res.innerHTML = 'CCF (Compiler Collection Forked) 1.1.2 · default=-Of target=i386/x86_64/riscv64/aarch64 · formats=.prog/.lf';
+      else if (cmd.includes('--live-build')) res.innerHTML = '[CCF] Live-building (Ring 3) via /bin/pcc...<br>[CCF] Hot-reloaded target ELF (0 warnings, 0 errors).';
+      else if (cmd.includes('--check')) res.textContent = '[CCF] Lint & syntax check OK (0 issues).';
+      else res.textContent = `[CCF] Compiled (${cmd.slice(3).trim() || '-Of --target=i386'}) → a.prog OK`;
+    }
+    else if (cmd.startsWith('mdb')) {
+      if (cmd.includes('--hex')) res.innerHTML = 'MDB Hex Dump (/bin/v11de @ 0x01800000):<br>01800000: 7f 45 4c 46 01 01 01 00 55 89 e5 83 ec 18';
+      else if (cmd.includes('--regs')) res.innerHTML = 'MDB Regs: EAX=00000000 EBX=01804000 ECX=00000010 EIP=01800080 ESP=03fffed0';
+      else if (cmd.includes('--disasm')) res.innerHTML = 'MDB Disasm: 0x01800080: push ebp ; mov ebp, esp ; call v11de_main';
+      else res.innerHTML = 'MDB 1.1.2 (M4KK1 Debugger) — ELF32 i386 entry=0x01800080 phdrs=3 shdrs=9 (/proc/meminfo: 2048MB)';
+    }
+    else if (cmd === 'panic') { openPanic(0); return; }
+    else if (cmd) res.textContent = `m4sh: ${cmd}: ok`;
+    if (res.innerHTML || res.textContent) out.appendChild(res);
+    sc.scrollTop = sc.scrollHeight;
+  };
+  sc.onclick = () => inp.focus();
+}
+
+/* ==================== 10. Saves Settings (12.jpg: Filing Cabinet + S.M.A.R.T + Lock + Time-Machine Toggle) ==================== */
+function appSaves(body) {
+  let mode = 'settings', on = true, locked = true, idx = 0;
+  const snaps = [
+    { ts:'2027/07/27, 11:45:14', ch:['[+] Opened About','[-] Delete 6 bit','[-] Remove 1 Program'] },
+    { ts:'2027/07/27, 11:30:02', ch:['[+] Saved a.md','[+] Compiled v11de.c','[~] M-Compress OK'] },
+    { ts:'2026/12/21, 20:54:50', ch:['[+] Oldest Save on nvme0n1'] }
+  ];
+  function render() {
+    if (mode === 'settings') {
+      body.innerHTML = `<div style="display:flex;height:100%;padding:16px;gap:18px;">
+        <div style="width:170px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border-right:1px solid var(--bd-s);padding-right:16px;">
+          <div style="width:74px;height:74px;">${ICONS.saves}</div>
+          <b style="font-size:15px;">Saves</b>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:11.5px;">Off</span>
+            <button class="tog ${on?'on':''}" id="sv-tog"></button>
+            <span style="font-size:11.5px;">On</span>
+          </div>
+          <button class="ab-btn" id="sv-lock" style="font-size:11px;display:flex;align-items:center;justify-content:center;gap:5px;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            ${locked?'Locked':'Unlocked'}
+          </button>
+          <div style="font-size:10px;color:var(--ink3);text-align:center;">Click the lock to prevent further changes</div>
+          <button class="ab-btn pri" id="sv-tm-btn" style="font-size:11px;margin-top:6px;">Open 3D Time-Machine →</button>
+        </div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:10px;overflow:auto;">
+          <div style="display:flex;gap:14px;padding:12px;border-radius:11px;border:1px solid var(--bd);background:var(--surf);">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:5px;min-width:86px;">
+              <div style="width:42px;height:42px;">${ICONS.f_hdd}</div>
+              <b style="font-size:12px;">nvme0n1</b>
+              <button class="ab-btn" style="padding:2px 6px;font-size:10px;" onclick="toast('Select Disk')">Select disk</button>
+              <button class="ab-btn" style="padding:2px 6px;font-size:10px;" onclick="toast('Options')">Options</button>
+            </div>
+            <div style="font-family:var(--mono);font-size:11px;line-height:1.65;color:var(--ink2);">
+              <div><b>Available:</b> 1.14TB of 2TB, 58.368%</div>
+              <div><b>Power-On Hours:</b> 2321.6H</div>
+              <div><b>Sequential:</b> Read 7050MB/s · Write 6900MB/s</div>
+              <div><b>Percentage Used:</b> 24% · <b>Data Written:</b> 155TB</div>
+              <div><b>Temperature:</b> 47°C · <b>Unsafe Shutdowns:</b> 21</div>
+            </div>
+          </div>
+          <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--bd-s);background:var(--glass-hi);">
+            <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:5px;">
+              <span>Saving Datas ......</span><span style="font-family:var(--mono);font-size:11px;color:var(--ink2);">50MB of 105MB</span>
+            </div>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--ink3);margin-bottom:5px;">~/Devel/a.bak</div>
+            <div style="height:7px;border-radius:99px;background:var(--inp);overflow:hidden;"><div style="height:100%;width:48%;background:var(--ink);"></div></div>
+          </div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--ink2);line-height:1.7;">
+            <div>Oldest Saves on this disk: 2026/12/21, 20:54:50</div>
+            <div>Latest Saves on this disk: 2027/07/27, 11:45:14</div>
+            <div>Saves Folder: ~/.snapshot_saves</div>
+            <div style="margin-top:4px;color:var(--ink3);">Saves was developed by Yabu Makki with M-Compress.</div>
+          </div>
+        </div></div>`;
+      body.querySelector('#sv-tog').onclick = () => { if (!locked) { on = !on; render(); } else toast('Unlock first'); };
+      body.querySelector('#sv-lock').onclick = () => { locked = !locked; render(); };
+      body.querySelector('#sv-tm-btn').onclick = () => { mode = 'tm'; render(); };
+    } else {
+      body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;padding:12px 16px;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <button class="ab-btn" id="sv-back" style="width:auto;padding:4px 12px;">← Saves Settings</button>
+          <div style="display:flex;gap:6px;"><button class="ab-btn" id="sv-p" style="width:auto;padding:4px 10px;">Earlier</button><button class="ab-btn" id="sv-n" style="width:auto;padding:4px 10px;">Newer</button></div>
+        </div>
+        <div class="sv-stack" id="sv-st"></div>
+        <div style="display:flex;justify-content:space-between;border-top:1px solid var(--bd-s);padding-top:8px;font-family:var(--mono);font-size:11.5px;">
+          <b>${snaps[idx].ts}</b><div><b>Changes:</b> ${snaps[idx].ch.join(' · ')}</div>
+        </div></div>`;
+      const st = body.querySelector('#sv-st');
+      st.onwheel = (e) => { e.preventDefault(); idx = Math.max(0, Math.min(snaps.length - 1, idx + (e.deltaY > 0 ? 1 : -1))); render(); };
+      snaps.forEach((s, i) => {
+        const d = i - idx, f = document.createElement('div'); f.className = 'sv-frame';
+        if (d < 0) { f.style.opacity = '0'; f.style.pointerEvents = 'none'; }
+        else { f.style.transform = `translateY(${-d*18}px) translateZ(${-d*55}px) scale(${1-d*0.07})`; f.style.zIndex = 10 - d; f.style.opacity = String(1 - d * 0.22); }
+        f.innerHTML = `<div style="font-size:10px;color:var(--ink3);border-bottom:1px solid var(--bd-s);padding-bottom:4px;">M4KK1 Snapshot · ${s.ts}</div>
+          <div style="margin-top:26px;display:flex;flex-direction:column;align-items:center;gap:6px;"><div style="width:48px;height:36px;">${logoSVG('currentColor')}</div><b>M4KK1</b></div>`;
+        f.onclick = () => { idx = i; render(); }; st.appendChild(f);
+      });
+      body.querySelector('#sv-back').onclick = () => { mode = 'settings'; render(); };
+      body.querySelector('#sv-p').onclick = () => { idx = Math.min(snaps.length - 1, idx + 1); render(); };
+      body.querySelector('#sv-n').onclick = () => { idx = Math.max(0, idx - 1); render(); };
+    }
+  }
+  render();
+}
+
+/* ==================== 11. Full 20-Item 5-Group Settings (12-16.jpg exact!) ==================== */
+function appSettings(body, opts) {
+  opts = opts || {};
+  let pane = opts.pane || 'appearance';
+  const groups = [
+    [['user','User'],['config','Config Files']],
+    [['appearance','Appearance'],['quick','Quick Control'],['notif','Notification'],['search','Search'],['region','Region, Language & Keyboard'],['datetime','Date, Time & Temp']],
+    [['net','Network'],['bt','Bluetooth'],['proxy','Proxy'],['power','Power'],['display','Display'],['mouse','Mouse, Touchpad & TrackPoint'],['wacom','Wacom Tablet'],['printer','Printer']],
+    [['dev','Developer & Automation'],['ssh','SSH'],['privacy','Privacy & Invisible']],
+    [['detail','Detail Preference'],['machine','This Machine']]
+  ];
+  body.innerHTML = `<div class="set-wrap"><div class="set-side" id="set-side"></div><div class="set-main" id="set-main"></div></div>`;
+  const side = body.querySelector('#set-side'), main = body.querySelector('#set-main');
+
+  function mkSel(lbl, optsArr) {
+    return `<div class="set-row"><span>${lbl}</span><select class="set-sel" onchange="toast('${lbl}: '+this.value)">${optsArr.map(o => `<option>${o}</option>`).join('')}</select></div>`;
+  }
+  function mkTog(lbl, on) {
+    return `<div class="set-row"><span>${lbl}</span><button class="tog ${on?'on':''}" onclick="this.classList.toggle('on')"></button></div>`;
+  }
+  function render() {
+    side.innerHTML = groups.map((g, gi) =>
+      g.map(([k, l]) => `<button class="nav-btn ${pane===k?'on':''}" data-sp="${k}">${l}</button>`).join('') +
+      (gi < groups.length - 1 ? '<div class="set-grp-sep"></div>' : '')
+    ).join('');
+    side.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => { pane = b.dataset.sp; render(); });
+
+    if (pane === 'appearance') {
+      main.innerHTML = `<h3 style="margin:0;">Appearance (15.jpg)</h3>
+        <b style="font-size:11.5px;color:var(--ink2);">General &amp; Decoration</b>
+        <div class="set-row"><span>Theme Engine</span><div style="display:flex;gap:6px;"><button class="ab-btn ${OS.theme==='light'?'pri':''}" style="width:auto;padding:3px 10px;" onclick="toggleTheme('light');this.dispatchEvent(new Event('re',{bubbles:true}))">Light</button><button class="ab-btn ${OS.theme==='dark'?'pri':''}" style="width:auto;padding:3px 10px;" onclick="toggleTheme('dark');this.dispatchEvent(new Event('re',{bubbles:true}))">Dark</button></div></div>
+        ${mkSel('Wallpaper & Palette',['Frosted Mist','Cyan Wave','Dynamic .mp4'])}
+        ${mkSel('Cursor Theme & Size',['M4KK1 Clean (24px)','High-DPI (32px)'])}
+        ${mkSel('Round Radius',['14px (Default)','8px','0px (Sharp)'])}
+        ${mkSel('Gaps In/Out',['8px / 12px','4px / 8px'])}
+        ${mkTog('Active & Inactive Borders', true)}${mkTog('Dynamic Opacity', true)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Blur &amp; Shadows</b>
+        ${mkSel('Blur Sizes & Passes',['Size 8 · 3 Passes','Size 12 · 4 Passes'])}${mkTog('Vibrancy', true)}${mkTog('Blur X-ray', false)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Animations &amp; Beziers</b>
+        ${mkSel('Bezier Curves',['ease-out (.22, 1, .36, 1)','spring (.22, 1.25, .36, 1)'])}
+        ${mkSel('Animation Speed & Styles',['1.0x Smooth','1.5x Fast','Off'])}
+        ${mkTog('Window Rules & Layer Rules', true)}`;
+    } else if (pane === 'detail') {
+      main.innerHTML = `<h3 style="margin:0;">Detail Preference (13.jpg)</h3>
+        ${mkSel('Scheduler',['LNN+EEVDF','CFS','RT'])}
+        ${mkSel('Preemption Model',['Preempt','Voluntary','None'])}
+        ${mkTog('Tickless Idle', true)}${mkSel('Memory Allocator',['M4K Slab','Buddy+TLSF'])}${mkTog('Huge Pages', true)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">YAFS Tweaks</b>
+        ${mkTog('CoW Cache', true)}${mkSel('Compress Option',['M-Compress','Zstd','LZ4'])}${mkSel('Block Size',['4 KB','16 KB'])}${mkSel('Encryption Cipher',['AES-256-XTS','ChaCha20'])}
+        ${mkSel('Debug Info',['INFO','ERROR','WARNING','DEBUG','VERBOSE'])}${mkTog('KASAN Detect', false)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Rendering &amp; GUI / 4P1 Core</b>
+        ${mkTog('Dirty Rectangle Merge', true)}${mkSel('AA-Engine',['CNN (4x)','SIMD (2x)','Transformer (8x)','None'])}${mkTog('Lazy Rendering', true)}
+        ${mkTog('Capability Audit Log', true)}${mkSel('IPC Bypass Rules',['Allow <20GB','Strict'])}${mkSel('IPC Queue Depth',['256','512'])}
+        <div class="set-row"><span>Panic Screen Action</span><button class="ab-btn" style="width:auto;padding:3px 10px;" onclick="openPanic(0)">Test Panic</button></div>
+        ${mkSel('Update Branch',['ahead','main','lts'])}`;
+    } else if (pane === 'privacy') {
+      main.innerHTML = `<h3 style="margin:0;">Privacy &amp; Invisible (14.jpg)</h3>
+        <b style="font-size:11.5px;color:var(--ink2);">Network Anonymity</b>
+        ${mkSel('Global Onion Routing',['Off','Tor-Circuit','obfs4','Shadowsocks'])}
+        ${mkSel('DNS over HTTPS/TLS',['DoH','DoT','None'])}
+        ${mkTog('DNS Leak Protection', true)}${mkTog('Kill Switch', true)}${mkTog('MAC Randomization', true)}${mkTog('TCP Timestamp Obfuscation', true)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Anti Exploit</b>
+        ${mkTog('Anti Code Injection', true)}${mkTog('Disable Global Handle Scan', true)}${mkTog('Strict Memory W^X', true)}${mkTog('Bypass Transfer Integrity', true)}${mkTog('Syscall Rate Limiting', true)}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Auditing &amp; Telemetry</b>
+        ${mkTog('IPC Eavesdropping Alert', true)}${mkTog('Zero Telemetry Mode', true)}${mkTog('Hardware Port Lockdown', false)}${mkTog('Prompt on Capability Request', true)}${mkTog('Invisible Mode', false)}`;
+    } else if (pane === 'dev') {
+      main.innerHTML = `<h3 style="margin:0;">Developer &amp; Automation (16.jpg)</h3>
+        ${mkSel('Default Compiler',['CCF','Clangd (Legacy)'])}
+        ${mkSel('Default Debugger',['MDB','GDB (Legacy)','Valkyrie (Legacy)'])}
+        ${mkSel('Optimization Level',['-Of (Optimization Fastest)','-O3','-O2','-O1','-O0'])}
+        ${mkSel('Target Architecture',['x86-64','x86-64_v3','RISC-V 64','AArch64','i386'])}
+        <b style="font-size:11.5px;color:var(--ink2);margin-top:4px;">Live Building</b>
+        ${mkSel('Target',['Ring 3','Ring 0','Full'])}${mkSel('Building Strategy',['Replace','Adding'])}
+        ${mkSel('Autonomous Daemon',['Always On','Idle','Disable'])}
+        ${mkSel('Local Service Ports',['8080, 9000 (Isolated)','Restricted'])}
+        ${mkSel('Runtime & Environments',['CCF + Python + Rust + Go + Zig + Node.js'])}
+        <div class="set-row"><span>Quick Toolchain Actions</span><div style="display:flex;gap:6px;">
+          <button class="ab-btn" style="width:auto;padding:3px 9px;font-size:11px;" onclick="openApp('term');toast('CCF -Of --live-build=ring3 ready')">Test CCF</button>
+          <button class="ab-btn" style="width:auto;padding:3px 9px;font-size:11px;" onclick="openApp('term');toast('MDB ELF debugger ready')">Launch MDB</button>
+          <button class="ab-btn pri" style="width:auto;padding:3px 9px;font-size:11px;" onclick="openApp('diff')">Open Diff</button>
+        </div></div>`;
+    } else if (pane === 'machine') {
+      main.innerHTML = `<h3 style="margin:0;">This Machine</h3>
+        <div class="set-row"><span>System</span><b>M4KK1 1.1.2 build 2017 (ahead)</b></div>
+        <div class="set-row"><span>CPU / RAM</span><b>Intel i5-7200U · 8GB DDR4 3200</b></div>
+        <div class="set-row"><span>Storage</span><b>nvme0n1 (1TB YAFS) · sda (512GB)</b></div>
+        <button class="ab-btn pri" style="width:160px;" onclick="toggleAbout(true)">Open About M4KK1</button>`;
+    } else {
+      const label = groups.flat().find(x => x[0] === pane)?.[1] || pane;
+      main.innerHTML = `<h3 style="margin:0;">${label}</h3>${mkTog('Enable ' + label, true)}${mkSel('Profile',['Default (4P1)','Performance','Power Save'])}`;
+    }
+  }
+  main.addEventListener('re', render);
+  render();
+}
+
+/* ==================== 12. Calculator, Stacks, PkgMgr, Init ==================== */
+function appCalc(body) {
+  let mode = 'fraction', expr = '0 + 0 + 650/2', ans = 325;
+  body.innerHTML = `<div class="calc-wrap"><div class="calc-pad" id="c-pad"></div><div class="calc-disp">
+    <div><select id="c-mode" class="set-sel"><option value="fraction">≡ 分数</option><option value="std">≡ 普通</option><option value="prog">≡ 程序员 (2·8·10·16)</option></select></div>
+    <div id="c-out" style="font-size:24px;font-weight:700;text-align:right;margin:8px 0;"></div>
+    <div id="c-sub" style="font-size:11px;color:var(--ink2);border-top:1px solid var(--bd-s);padding-top:6px;"></div></div></div>`;
+  const pad = body.querySelector('#c-pad'), out = body.querySelector('#c-out'), sub = body.querySelector('#c-sub');
+  const keys = ['7','8','9','DEL','AC','4','5','6','×','÷','1','2','3','+','-','0','.','10ˣ','Ans','='];
+  function evalE() { try { const v = Function('"use strict";return ('+(expr.replace(/×/g,'*').replace(/÷/g,'/').replace(/[^0-9+\-*/().\s]/g,'')||'0')+')')(); if (Number.isFinite(v)) ans = Number(v.toFixed(6)); } catch {} }
+  function render() {
+    evalE();
+    if (mode === 'prog') { const iv = Math.max(0, Math.floor(Math.abs(ans))); out.textContent = iv; sub.textContent = `HEX 0x${iv.toString(16).toUpperCase()} · OCT 0o${iv.toString(8)} · BIN 0b${iv.toString(2)}`; }
+    else { out.innerHTML = expr.replace(/(\d+)\s*\/\s*(\d+)/g,'<span class="frac"><span class="n">$1</span><span class="d">$2</span></span>') + ' = ' + ans; sub.textContent = `Ans = ${ans}`; }
+  }
+  keys.forEach(k => {
+    const b = document.createElement('button'); b.className = 'ckey' + (k==='='?' eq':''); b.textContent = k;
+    b.onclick = () => { if (k==='AC') expr='0'; else if (k==='DEL') expr=expr.slice(0,-1)||'0'; else if (k==='=') { evalE(); expr=String(ans); } else if (k==='Ans') expr+=ans; else if (k==='10ˣ') expr+='*10'; else expr=(expr==='0'&&!'+-×/.'.includes(k))?k:expr+(k==='÷'?'/':k); render(); };
+    pad.appendChild(b);
+  });
+  body.querySelector('#c-mode').onchange = (e) => { mode = e.target.value; render(); }; render();
+}
+
+function appStacks(body, opts) {
+  opts = opts || {};
+  let tab = opts.tab || 'queue', step = 1;
+  const steps = ['Language','Location','Keyboard','Partition & Encrypt','Net & Mirrors','User','Install','Done'];
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;gap:6px;padding:7px 10px;border-bottom:1px solid var(--bd-s);background:var(--surf);">
+      <button class="ab-btn" id="sk-q" style="width:auto;padding:4px 12px;">In-System Queue</button>
+      <button class="ab-btn" id="sk-w" style="width:auto;padding:4px 12px;">OS Install Wizard (8 Steps)</button>
+    </div><div id="sk-b" style="flex:1;display:flex;overflow:auto;"></div></div>`;
+  const sb = body.querySelector('#sk-b');
+  function render() {
+    body.querySelector('#sk-q').classList.toggle('pri', tab === 'queue');
+    body.querySelector('#sk-w').classList.toggle('pri', tab === 'wizard');
+    if (tab === 'queue') {
+      sb.innerHTML = `<div style="flex:1;padding:18px 22px;display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;gap:12px;"><div style="width:36px;height:36px;">${ICONS.demos}</div>
+          <div style="flex:1;"><div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:5px;"><span>Now installing: ${OS.queue.cur.name}</span><span>${OS.queue.cur.pct}%</span></div>
+            <div style="height:7px;border-radius:99px;background:var(--inp);overflow:hidden;"><div style="height:100%;width:${OS.queue.cur.pct}%;background:var(--ink);"></div></div></div></div>
+        <div><b>Scheduled: (${OS.queue.scheduled.length})</b>${OS.queue.scheduled.map(s=>`<div style="padding:7px 10px;margin-top:5px;border-radius:8px;background:var(--surf);display:flex;justify-content:space-between;"><span>${s.name}</span><span style="color:var(--ink2);">${s.size}</span></div>`).join('')}</div>
+        <div><b>Completed: (17)</b>${OS.queue.completed.map(c=>`<div style="padding:7px 10px;margin-top:5px;border-radius:8px;background:var(--surf);display:flex;justify-content:space-between;"><span>${c.name}</span><span style="color:var(--ink2);">${c.size}</span></div>`).join('')}</div>
+      </div>`;
+    } else {
+      sb.innerHTML = `<div style="width:164px;border-right:1px solid var(--bd-s);padding:10px 8px;background:var(--surf);display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="display:flex;flex-direction:column;gap:3px;">${steps.map((s,i)=>`<button class="nav-btn ${i===step?'on':''}" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${i}}))">${i+1}. ${s}</button>`).join('')}</div>
+          <div style="width:44px;height:34px;margin-top:8px;">${logoSVG('currentColor')}</div>
+        </div>
+        <div style="flex:1;padding:16px 20px;display:flex;flex-direction:column;justify-content:space-between;">
+          <div><h3 style="margin:0 0 10px;">${steps[step]}</h3>
+            ${step===1?`<div style="height:176px;border-radius:10px;border:1px solid var(--bd);background:var(--surf);display:flex;align-items:center;justify-content:center;">
+                <svg viewBox="0 0 400 170" width="100%" height="100%"><path d="M35,55 Q95,28 145,60 T215,50 T315,44 T365,80 L345,126 Q290,116 260,136 T170,126 T75,134 Z" fill="rgba(15,23,42,.09)" stroke="var(--ink2)" stroke-width="1.2"/><circle cx="305" cy="78" r="5" fill="#dc2626"/><text x="242" y="68" fill="var(--ink)" font-size="11.5" font-weight="700">Asia, Shanghai</text></svg>
+              </div><div style="margin-top:8px;font-size:12px;">Asia, Shanghai</div>`
+            : `<div style="padding:14px;border-radius:10px;background:var(--surf);color:var(--ink2);line-height:1.6;">Step ${step+1}/8: ${steps[step]} · Optional Suites: M² Creative Suite, Dev Suite (Vioxide/Autonomous/Diff/Wiretrap/Bench)</div>`}
+          </div>
+          <div style="display:flex;justify-content:space-between;margin-top:12px;">
+            <button class="ab-btn" style="width:90px;" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${Math.max(0,step-1)}}))">Back</button>
+            <button class="ab-btn pri" style="width:90px;" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${Math.min(7,step+1)}}))">${step===7?'Done':'Next'}</button>
+          </div></div>`;
+    }
+  }
+  sb.addEventListener('ws', (e) => { step = e.detail; render(); });
+  body.querySelector('#sk-q').onclick = () => { tab = 'queue'; render(); };
+  body.querySelector('#sk-w').onclick = () => { tab = 'wizard'; render(); };
+  render();
+}
+
+function appPkgMgr(body) {
+  body.innerHTML = `<div style="padding:14px 18px;display:flex;flex-direction:column;gap:10px;overflow:auto;">
+    <b>PkgMgr · Week 2 App Suites (1.jpg)</b>
+    <div style="padding:10px 12px;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);"><b>M² Creative Suite (M4KK1 Make)</b><div style="font-size:11.5px;color:var(--ink2);margin-top:3px;">M²ovie (Video) · M²edium (Paint) · M²ontagem (DAW) · M²atte (Photo) · M²esh (3D) · M²otif (Vector) · M²ake (Asset Hub)</div></div>
+    <div style="padding:10px 12px;border-radius:10px;background:var(--surf);border:1px solid var(--bd-s);"><b>Dev Suite</b><div style="font-size:11.5px;color:var(--ink2);margin-top:3px;">Vioxide (v11de) · Autonomous · Diff · Wiretrap · Bench · QEMU-Forked</div></div>
+  </div>`;
+}
+function appInitGuide(body) {
+  body.innerHTML = `<div style="padding:18px 22px;display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;align-items:center;gap:10px;"><div style="width:36px;height:36px;">${ICONS.init}</div><h3 style="margin:0;">Init — M4KK1 Tour Guide</h3></div>
+    <p style="font-size:12px;color:var(--ink2);margin:0;">Welcome to M4KK1 Week 2! Explore the dynamic menubar, unified top-right Quick Control + Notifications, Vioxide IDE, Disk Utility physical block grid, and double right-click Bypass in Files.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="ab-btn pri" style="width:auto;padding:5px 12px;" onclick="openApp('vioxide')">Open Vioxide</button>
+      <button class="ab-btn" style="width:auto;padding:5px 12px;" onclick="openApp('disk')">Open Disk Utility</button>
+      <button class="ab-btn" style="width:auto;padding:5px 12px;" onclick="openApp('diff')">Open Diff</button>
+      <button class="ab-btn" style="width:auto;padding:5px 12px;" onclick="openApp('prefs')">Open 20-Item Settings</button>
+    </div></div>`;
+}
+
+/* ==================== 13. Diff GUI (Side-by-Side Synchronized Wheel Scroll) ==================== */
+function appDiff(body) {
+  const files = {
+    'fm.c': [
+      ['=', '101', 'static void fm_draw_grid(fm_state *s) {', '101', 'static void fm_draw_grid(fm_state *s) {'],
+      ['-', '102', '    int cols = 5;', '', ''],
+      ['+', '', '', '102', '    int cols = s->music_mode ? 1 : 6;'],
+      ['=', '103', '    for (int i = 0; i < s->count; i++) {', '103', '    for (int i = 0; i < s->count; i++) {'],
+      ['+', '', '', '104', '        if (s->filter[0] && !strstr(s->ent[i].name, s->filter)) continue;'],
+      ['=', '104', '        fm_draw_entry(s, i);', '105', '        fm_draw_entry(s, i);'],
+      ['=', '105', '    }', '106', '    }']
+    ],
+    'kmain.c': [
+      ['=', '412', 'void mkrn_panic_ex(uint32_t addr, int ring) {', '412', 'void mkrn_panic_ex(uint32_t addr, int ring) {'],
+      ['-', '413', '    mkrn_puts("Kernel Panic");', '', ''],
+      ['+', '', '', '413', '    mkrn_puts(ring == 0 ? "qwq" : ring == 3 ? ">_<" : "=(");'],
+      ['+', '', '', '414', '    if (ch == \'s\') mkrn_yafs_snap_restore(0);'],
+      ['+', '', '', '415', '    if (ch == \'p\') mkrn_puts("[P]rayed\\n");'],
+      ['=', '414', '}', '416', '}']
+    ]
+  };
+  let cur = 'fm.c';
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--bd-s);background:var(--surf);">
+      <b>Diff</b>
+      <select id="df-sel" class="set-sel"><option>fm.c</option><option>kmain.c</option></select>
+      <span style="font-size:11px;color:var(--ink2);margin-left:auto;">HEAD vs working tree · Sync Scroll</span>
+    </div>
+    <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;overflow:hidden;font-family:var(--mono);font-size:11.5px;">
+      <div id="df-l" style="overflow:auto;border-right:1px solid var(--bd-s);padding:8px;"></div>
+      <div id="df-r" style="overflow:auto;padding:8px;"></div>
+    </div></div>`;
+  const dl = body.querySelector('#df-l'), dr = body.querySelector('#df-r');
+  dl.onscroll = () => { dr.scrollTop = dl.scrollTop; };
+  dr.onscroll = () => { dl.scrollTop = dr.scrollTop; };
+  function render() {
+    const rows = files[cur];
+    dl.innerHTML = rows.map(r => `<div style="padding:2px 6px;border-radius:4px;background:${r[0]==='-'?'rgba(220,38,38,.14)':'transparent'};color:${r[0]==='-'?'var(--red)':'var(--ink)'};white-space:pre;">${(r[1]||'   ').padStart(3)} ${r[0]==='-'?'-':' '} ${r[2]}</div>`).join('');
+    dr.innerHTML = rows.map(r => `<div style="padding:2px 6px;border-radius:4px;background:${r[0]==='+'?'rgba(22,163,74,.14)':'transparent'};color:${r[0]==='+'?'var(--green)':'var(--ink)'};white-space:pre;">${(r[3]||'   ').padStart(3)} ${r[0]==='+'?'+':' '} ${r[4]}</div>`).join('');
+  }
+  body.querySelector('#df-sel').onchange = (e) => { cur = e.target.value; render(); };
+  render();
+}
+
+/* ==================== Global Shortcuts & ?view= Deep-Link Router ==================== */
+window.addEventListener('keydown', (e) => {
+  if (document.getElementById('panic-ov').classList.contains('open')) {
+    const k = e.key.toLowerCase();
+    if (k === 's') panicSnap();
+    else if (k === 'r') { closePanic(); replayBoot(); }
+    else if (k === 'l') panicLog('Crash log dumped to /var/log/panic.log (USB/YAFS, 4096 bytes OK).');
+    else if (k === 't') panicTty();
+    else if (k === 'p') panicPray();
+    else if (e.key === 'Escape') closePanic();
+    return;
+  }
+  if (e.key === 'Escape') { closeOverlays(); toggleAbout(false); return; }
+  const sys = e.metaKey || (e.ctrlKey && e.altKey);
+  if (sys && e.key.toLowerCase() === 'd' && e.shiftKey) { e.preventDefault(); togglePeekDesk(); }
+  else if (sys && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleShowDesk(); }
+  else if (sys && e.code === 'Space') { e.preventDefault(); cycleOverview(); }
+  else if (sys && e.key.toLowerCase() === 'l') { e.preventDefault(); openLock(false); }
+  else if (sys && e.key.toLowerCase() === 'n') { e.preventDefault(); toggleUnified(); }
+  else if (sys && e.key.toLowerCase() === 'r') { e.preventDefault(); toggleLP(); }
+  else if (sys && e.key.toLowerCase() === 't') { e.preventDefault(); openApp('term'); }
+  else if (sys && e.key === 'Tab') { e.preventDefault(); toggleCF(); }
+  else if (e.altKey && e.key === 'Tab') { e.preventDefault(); toggleAltTab(); }
+});
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('#mb-menu') && !e.target.closest('#menubar')) { document.getElementById('mb-menu').classList.remove('open'); openMenu = null; }
+  if (!e.target.closest('#unified-panel') && !e.target.closest('#mb-cc') && !e.target.closest('#mb-clock')) toggleUnified(false);
+  if (!e.target.closest('#ctx-menu')) document.getElementById('ctx-menu').classList.remove('open');
+  if (!e.target.closest('#bypass-ring')) document.getElementById('bypass-ring').classList.remove('open');
+});
+
+function init() {
+  document.getElementById('boot-logo').innerHTML = logoSVG('currentColor');
+  document.getElementById('mb-logo').innerHTML = `<div style="width:20px;height:14px;">${logoSVG('currentColor')}</div>`;
+  document.getElementById('about-logo').innerHTML = logoSVG('currentColor');
+  document.querySelectorAll('[data-ico]').forEach(el => { el.innerHTML = ICONS[el.dataset.ico] || ''; });
+  updateClock();
+  renderAppMenubar('desktop');
+
+  /* Keep Desktop 1 100% pure; populate Desktops 2-4 for Overview / Coverflow / Alt+Tab */
+  openApp('files', { desktop: 1, x: 90, y: 30, silent: true });
+  openApp('autonomous', { desktop: 2, x: 110, y: 36, silent: true });
+  openApp('player', { desktop: 3, x: 120, y: 40, silent: true });
+  switchDesktop(0, true);
+  syncPlayer();
+
+  const view = (location.search.match(/[?&]view=([\w-]+)/) || [])[1];
+  if (view === 'boot') { replayBoot(); return; }
+  if (view) {
+    finishBoot(); hideToast();
+    if (view === 'lp') toggleLP(true);
+    else if (view === 'cc' || view === 'nc') toggleUnified(true);
+    else if (view === 'about') toggleAbout(true);
+    else if (view === 'lock') openLock(false);
+    else if (view === 'login') openLock(true);
+    else if (view === 'panic') openPanic(0);
+    else if (view === 'cf') toggleCF(true);
+    else if (view === 'ov1') openOV(1);
+    else if (view === 'ov2') openOV(2);
+    else if (view === 'alttab') toggleAltTab(true);
+    else if (view === 'files-music') openApp('files', { desktop: 0, tab: 'music', silent: true });
+    else if (view === 'bypass') { openApp('files', { desktop: 0, silent: true }); setTimeout(() => openBypassRing(420, 260, 'g.txt'), 40); }
+    else if (view === 'prefs-detail') openApp('prefs', { desktop: 0, pane: 'detail', silent: true });
+    else if (view === 'prefs-privacy') openApp('prefs', { desktop: 0, pane: 'privacy', silent: true });
+    else if (view === 'prefs-dev') openApp('prefs', { desktop: 0, pane: 'dev', silent: true });
+    else if (view === 'stacks-wizard') openApp('stacks', { desktop: 0, tab: 'wizard', silent: true });
+    else if (view === 'm2') openApp('m2ovie', { desktop: 0, silent: true });
+    else if (view !== 'desktop') openApp(view, { desktop: 0, silent: true });
+  } else {
+    replayBoot();
+  }
+}
+init();
+</script>
+</body>
+</html>

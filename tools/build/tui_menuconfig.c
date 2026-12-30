@@ -34,7 +34,7 @@ struct cfg {
 };
 
 static struct cfg C = {
-	"full", "output", "512", "std",
+	"full", "output", "2048", "std",
 	1, 1, 0, 0, 1, "4",
 };
 

@@ -1,0 +1,2387 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-edition="main">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>M4KK1 OS — 手稿 1:1 交互原型</title>
+<style>
+/* ==========================================================================
+   M4KK1 OS — Crisp Minimalist Frosted Glass Aesthetic (1:1 Sketch Fidelity)
+   ========================================================================== */
+:root {
+  --glass-bg: rgba(252, 253, 255, 0.78);
+  --glass-strong: rgba(255, 255, 255, 0.92);
+  --panel-bg: rgba(250, 251, 254, 0.90);
+  --surface: rgba(15, 23, 42, 0.045);
+  --surface-hover: rgba(15, 23, 42, 0.085);
+  --surface-active: rgba(15, 23, 42, 0.12);
+  --input-bg: rgba(15, 23, 42, 0.055);
+  --border: rgba(15, 23, 42, 0.14);
+  --border-soft: rgba(15, 23, 42, 0.08);
+  --ink: #111827;
+  --ink-2: #4b5563;
+  --ink-3: #6b7280;
+  --accent: #0f172a;
+  --accent-blue: #0284c7;
+  --accent-teal: #0d9488;
+  --accent-green: #16a34a;
+  --accent-yellow: #ca8a04;
+  --accent-red: #dc2626;
+  /* 图标主色 / 中心点色（4P1 版本配色，默认 main = 深绿 + 黄点） */
+  --ic: #14683f;
+  --ic-2: #1f8a58;
+  --ic-dot: #f2c219;
+  --ic-line: #f4fbf6;
+  --shadow-win: 0 18px 48px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.11);
+  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.12);
+  --mb-h: 30px;
+  --r-win: 14px;
+  --font: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+[data-theme="dark"] {
+  --glass-bg: rgba(24, 28, 36, 0.78);
+  --glass-strong: rgba(28, 32, 42, 0.92);
+  --panel-bg: rgba(30, 34, 44, 0.90);
+  --surface: rgba(255, 255, 255, 0.06);
+  --surface-hover: rgba(255, 255, 255, 0.11);
+  --surface-active: rgba(255, 255, 255, 0.16);
+  --input-bg: rgba(0, 0, 0, 0.25);
+  --border: rgba(255, 255, 255, 0.14);
+  --border-soft: rgba(255, 255, 255, 0.08);
+  --ink: #f3f4f6;
+  --ink-2: #9ca3af;
+  --ink-3: #6b7280;
+  --accent: #f3f4f6;
+  --accent-blue: #38bdf8;
+  --accent-teal: #2dd4bf;
+  --shadow-win: 0 22px 54px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --ic: #2fbf7a;
+  --ic-2: #48d693;
+  --ic-dot: #ffd84d;
+  --ic-line: #0d1f18;
+}
+
+/* === 4P1 版本配色：main 深绿+黄点 / ahead / private / legacy === */
+[data-edition="main"]    { --ic:#14683f; --ic-2:#1f8a58; --ic-dot:#f2c219; }
+[data-edition="ahead"]   { --ic:#1d4ed8; --ic-2:#3b82f6; --ic-dot:#f97316; }
+[data-edition="private"] { --ic:#7c3aed; --ic-2:#a78bfa; --ic-dot:#eab308; }
+[data-edition="legacy"]  { --ic:#475569; --ic-2:#64748b; --ic-dot:#dc2626; }
+
+* { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  font-family: var(--font); color: var(--ink); font-size: 13px; background: #e8eef5;
+}
+input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
+button { font-family: inherit; color: inherit; cursor: pointer; border: none; background: none; padding: 0; }
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); border-radius: 99px; }
+
+/* Wallpaper & Overlays */
+#wp-canvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; display: block; }
+#brightness-veil { position: fixed; inset: 0; z-index: 99990; pointer-events: none; background: #000; opacity: 0; transition: opacity 0.1s; }
+#shot-flash { position: fixed; inset: 0; z-index: 99995; pointer-events: none; background: #fff; opacity: 0; transition: opacity 0.35s; }
+#shot-flash.flash { opacity: 0.9; transition: none; }
+
+/* ==========================================================================
+   Boot Splash (7B40EA2F: Centered |V| with breathing glow, initiating DE... above bar)
+   ========================================================================== */
+#boot-splash {
+  position: fixed; inset: 0; z-index: 90000; background: #f7f9fc; color: #111827;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 36px;
+  transition: opacity 0.55s ease, transform 0.55s ease;
+}
+[data-theme="dark"] #boot-splash { background: #10141c; color: #f3f4f6; }
+#boot-splash.done { opacity: 0; pointer-events: none; transform: scale(1.02); }
+.boot-logo {
+  width: 140px; height: 112px;
+  animation: breath 2.4s ease-in-out infinite;
+}
+@keyframes breath {
+  0%, 100% { opacity: 0.62; transform: scale(0.985); filter: drop-shadow(0 0 0 rgba(15,23,42,0)); }
+  50% { opacity: 1; transform: scale(1.025); filter: drop-shadow(0 8px 24px rgba(15,23,42,0.16)); }
+}
+.boot-prog-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 240px; }
+.boot-label { font-size: 12px; font-weight: 500; letter-spacing: 0.3px; opacity: 0.78; }
+.boot-track {
+  width: 100%; height: 6px; border-radius: 99px;
+  border: 1.2px solid currentColor; overflow: hidden; padding: 1px;
+}
+.boot-fill { height: 100%; width: 0%; border-radius: 99px; background: currentColor; transition: width 0.1s linear; }
+
+/* ==========================================================================
+   Menubar (05376D93, DEDAF230)
+   Left: [|V|] Window File Desktop | Center: • • • • | Right: [CC][Bat][Notif] 11:45:14, Jul 27
+   ========================================================================== */
+#menubar {
+  position: fixed; top: 0; left: 0; right: 0; height: var(--mb-h); z-index: 5000;
+  display: flex; align-items: center; justify-content: space-between; padding: 0 10px;
+  background: var(--glass-bg); backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 500;
+}
+.mb-l, .mb-c, .mb-r { display: flex; align-items: center; gap: 2px; }
+.mb-btn {
+  height: 22px; padding: 0 8px; border-radius: 5px; display: inline-flex;
+  align-items: center; gap: 5px; transition: background 0.12s;
+}
+.mb-btn:hover, .mb-btn.open { background: var(--surface-hover); }
+.mb-dots { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 99px; cursor: pointer; }
+.mb-dot {
+  width: 6.5px; height: 6.5px; border-radius: 50%; border: 1.2px solid var(--ink-2);
+  background: transparent; transition: all 0.2s;
+}
+.mb-dot.active { background: var(--ink); border-color: var(--ink); transform: scale(1.15); }
+.mb-clock { font-variant-numeric: tabular-nums; padding: 0 6px; height: 22px; display: inline-flex; align-items: center; border-radius: 5px; cursor: pointer; }
+.mb-clock:hover { background: var(--surface-hover); }
+
+#mb-dropdown {
+  position: fixed; top: calc(var(--mb-h) + 4px); left: 8px; min-width: 215px; z-index: 6200;
+  background: var(--glass-strong); backdrop-filter: blur(24px);
+  border: 1px solid var(--border); border-radius: 10px; padding: 4px;
+  box-shadow: var(--shadow-pop); display: none;
+}
+#mb-dropdown.open { display: block; animation: pop 0.12s ease-out; }
+.dd-row {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; border-radius: 6px; font-size: 12.5px; text-align: left;
+}
+.dd-row:hover { background: var(--surface-hover); }
+.dd-kbd { font-size: 10.5px; color: var(--ink-3); font-family: var(--mono); }
+.dd-sep { height: 1px; background: var(--border-soft); margin: 4px 6px; }
+
+/* ==========================================================================
+   Clean Desktop (05376D93: Left ONLY Turing + Files; Top-Right 2 Drives; NO Dock!)
+   ========================================================================== */
+#desktop { position: fixed; top: var(--mb-h); left: 0; right: 0; bottom: 0; z-index: 10; }
+.desk-left { position: absolute; top: 14px; left: 14px; display: flex; flex-direction: column; gap: 14px; }
+.desk-right { position: absolute; top: 14px; right: 14px; display: flex; flex-direction: column; gap: 12px; }
+.desk-item {
+  width: 66px; padding: 6px 4px; border-radius: 10px; display: flex; flex-direction: column;
+  align-items: center; gap: 4px; cursor: pointer; transition: background 0.14s, transform 0.14s;
+}
+.desk-item:hover { background: var(--surface-hover); transform: translateY(-1px); }
+.desk-item .ico { width: 42px; height: 42px; }
+.desk-item span { font-size: 11.5px; font-weight: 500; color: var(--ink); text-align: center; }
+
+/* ==========================================================================
+   Minimalist Window Manager (ZERO macOS traffic lights!)
+   ========================================================================== */
+#win-layer {
+  position: fixed; top: var(--mb-h); left: 0; right: 0; bottom: 0; z-index: 100;
+  pointer-events: none; transition: opacity 0.25s, transform 0.3s cubic-bezier(0.22,1,0.36,1);
+}
+#win-layer.show-desk { opacity: 0; transform: translateY(28px) scale(0.95); pointer-events: none !important; }
+#win-layer.peek-desk .m4-win { opacity: 0.14 !important; pointer-events: none; }
+
+.m4-win {
+  position: absolute; pointer-events: auto; display: flex; flex-direction: column;
+  background: var(--panel-bg); backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border-radius: var(--r-win); box-shadow: var(--shadow-win); overflow: hidden;
+  transition: opacity 0.2s, transform 0.2s;
+}
+.m4-win.other-desk { display: none; }
+.m4-win.focused { box-shadow: 0 24px 60px rgba(15, 23, 42, 0.2), 0 0 0 1.2px rgba(15, 23, 42, 0.22); }
+.win-drag-bar {
+  height: 26px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 10px; cursor: grab; border-bottom: 1px solid var(--border-soft);
+  font-size: 11.5px; color: var(--ink-2);
+}
+.win-drag-bar:active { cursor: grabbing; }
+.win-close-min {
+  width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-3); font-size: 13px; opacity: 0.55; transition: all 0.12s;
+}
+.win-close-min:hover { opacity: 1; background: var(--surface-hover); color: var(--ink); }
+.win-body { flex: 1; overflow: auto; display: flex; flex-direction: column; position: relative; }
+
+/* ==========================================================================
+   Control Center (DEDAF230 exact vertical card)
+   ========================================================================== */
+#control-center {
+  position: fixed; top: calc(var(--mb-h) + 6px); right: 10px; width: 296px; z-index: 6400;
+  background: var(--glass-strong); backdrop-filter: blur(28px);
+  border: 1px solid var(--border); border-radius: 16px; padding: 12px;
+  box-shadow: var(--shadow-pop); display: none; flex-direction: column; gap: 9px;
+}
+#control-center.open { display: flex; animation: pop 0.16s ease-out; }
+.cc-pill-slider {
+  position: relative; height: 36px; border-radius: 10px; background: var(--input-bg);
+  border: 1px solid var(--border-soft); overflow: hidden; display: flex; align-items: center;
+  padding: 0 11px; justify-content: space-between; font-size: 12px; font-weight: 500;
+}
+.cc-pill-fill {
+  position: absolute; top: 0; left: 0; bottom: 0; background: var(--surface-active);
+  pointer-events: none; transition: width 0.06s linear;
+}
+.cc-pill-slider input[type="range"] {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0;
+}
+.cc-pill-slider > span { position: relative; z-index: 2; pointer-events: none; }
+/* 电量条（DEDAF230：位于亮度条上方；状态配色 正常白/充电绿/性能黄/节电紫/低电红） */
+.cc-bat-slider {
+  position: relative; height: 36px; border-radius: 10px; background: var(--input-bg);
+  border: 1px solid var(--border-soft); overflow: hidden; display: flex; align-items: center;
+  padding: 0 11px; justify-content: space-between; font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.cc-bat-fill { position: absolute; top:0; left:0; bottom:0; background: var(--surface-active); transition: width .2s, background .2s; }
+.cc-bat-slider > span { position: relative; z-index: 2; pointer-events: none; display:flex; align-items:center; gap:6px; }
+.cc-bat-st { font-size:10px; padding:1px 6px; border-radius:99px; background:rgba(127,127,127,.18); }
+.cc-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cc-pill-btn {
+  height: 36px; padding: 0 12px; border-radius: 10px; background: var(--surface);
+  border: 1px solid var(--border-soft); display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; font-weight: 500; transition: background 0.12s;
+}
+.cc-pill-btn:hover { background: var(--surface-hover); }
+.cc-pill-btn.on { background: var(--ink); color: var(--glass-strong); border-color: var(--ink); }
+.cc-bottom-row { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
+.cc-user-pill {
+  flex: 1; height: 38px; border-radius: 10px; background: var(--surface);
+  border: 1px solid var(--border-soft); display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  font-weight: 600; font-size: 12.5px;
+}
+.cc-pwr-group { display: flex; gap: 4px; }
+.cc-pwr-btn {
+  width: 32px; height: 32px; border-radius: 8px; background: var(--surface);
+  border: 1px solid var(--border-soft); display: flex; align-items: center; justify-content: center; font-size: 13px;
+}
+.cc-pwr-btn:hover { background: var(--surface-hover); }
+
+/* ==========================================================================
+   Notification Center (E0569C33 & DEDAF230: Stacked floating cards + Merged Now Playing)
+   ========================================================================== */
+/* E0569C33：通知卡片居中显示（不再贴右侧） */
+#notif-center {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 380px; max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 90px); z-index: 6350; display: none; flex-direction: column;
+  gap: 10px; overflow-y: auto; padding: 4px;
+}
+#notif-center.open { display: flex; animation: ncPop 0.22s cubic-bezier(0.22,1,0.36,1); }
+@keyframes ncPop {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.94); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+.nc-card {
+  background: var(--glass-strong); backdrop-filter: blur(26px);
+  border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px;
+  box-shadow: var(--shadow-pop);
+}
+.nc-wave {
+  height: 46px; display: flex; align-items: center; gap: 2.5px;
+  background: var(--surface); border-radius: 9px; padding: 6px 8px; margin-bottom: 8px;
+}
+.nc-wbar { flex: 1; background: var(--ink); border-radius: 99px; min-height: 4px; transition: height 0.12s; opacity: 0.8; }
+.nc-np-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; margin-bottom: 8px; }
+.nc-np-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.nc-icon-btn { width: 28px; height: 28px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; }
+.nc-icon-btn:hover { background: var(--surface-hover); }
+
+/* ==========================================================================
+   About M4KK1 (DEDAF230 & E0569C33 exact vertical card)
+   ========================================================================== */
+#about-card {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 280px; z-index: 6800; background: var(--glass-strong); backdrop-filter: blur(28px);
+  border: 1px solid var(--border); border-radius: 18px; padding: 26px 22px 18px;
+  box-shadow: var(--shadow-win); display: none; flex-direction: column; align-items: center; text-align: center;
+}
+#about-card.open { display: flex; animation: pop 0.16s ease-out; }
+.ab-btn {
+  width: 100%; padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--surface); transition: background 0.12s;
+}
+.ab-btn:hover { background: var(--surface-hover); }
+.ab-btn.primary { background: var(--ink); color: var(--glass-strong); border-color: var(--ink); }
+
+/* ==========================================================================
+   Sys+Tab Coverflow Horizontal Pill (05376D93 margin diagram)
+   ========================================================================== */
+#coverflow-ov {
+  position: fixed; inset: 0; z-index: 7500; display: none; flex-direction: column;
+  align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.18);
+  backdrop-filter: blur(8px);
+}
+#coverflow-ov.open { display: flex; animation: fadeIn 0.15s; }
+.cf-pill-shell {
+  padding: 18px 28px; border-radius: 22px; background: var(--glass-strong);
+  border: 1px solid var(--border); box-shadow: var(--shadow-win);
+  perspective: 900px; display: flex; align-items: center; gap: 14px;
+}
+.cf-icon-card {
+  width: 64px; height: 64px; border-radius: 14px; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: transform 0.28s cubic-bezier(0.22,1,0.36,1), opacity 0.25s;
+  background: var(--surface); border: 1px solid transparent; padding: 8px;
+}
+.cf-icon-card.active {
+  transform: scale(1.26) translateZ(36px) !important;
+  border-color: var(--ink); background: var(--glass-strong);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+}
+
+/* ==========================================================================
+   Alt+Tab Expanding Bottom Pill (05376D93 — ONLY visible on Alt+Tab!)
+   ========================================================================== */
+#alttab-pill {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(24px);
+  z-index: 7400; display: flex; align-items: center; gap: 8px; padding: 7px 14px;
+  border-radius: 18px; background: var(--glass-strong); backdrop-filter: blur(26px);
+  border: 1px solid var(--border); box-shadow: var(--shadow-win);
+  opacity: 0; pointer-events: none; transition: all 0.22s cubic-bezier(0.22,1,0.36,1);
+}
+#alttab-pill.open { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+.at-item {
+  width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+  padding: 5px; transition: transform 0.14s, background 0.14s;
+}
+.at-item:hover, .at-item.active { background: var(--surface-hover); transform: translateY(-2px); }
+
+/* ==========================================================================
+   Sys+Space 2-Stage Overview (5FDC0A31)
+   ========================================================================== */
+#overview-ov {
+  position: fixed; top: var(--mb-h); left: 0; right: 0; bottom: 0; z-index: 7200;
+  display: none; flex-direction: column; padding: 20px 32px 24px;
+  background: rgba(240, 244, 250, 0.72); backdrop-filter: blur(24px);
+}
+[data-theme="dark"] #overview-ov { background: rgba(15, 19, 28, 0.76); }
+#overview-ov.open { display: flex; animation: fadeIn 0.18s; }
+.ov-tiles { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; align-content: center; max-width: 1080px; width: 100%; margin: 0 auto; }
+.ov-tile {
+  background: var(--glass-strong); border: 1px solid var(--border); border-radius: 14px;
+  padding: 14px; min-height: 180px; display: flex; flex-direction: column; gap: 8px;
+  cursor: pointer; transition: transform 0.18s, box-shadow 0.18s;
+}
+.ov-tile:hover { transform: scale(1.02); box-shadow: var(--shadow-win); }
+.ov-2x2 {
+  flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;
+  gap: 18px; max-width: 980px; width: 100%; margin: 0 auto;
+}
+.ov-desk-box {
+  position: relative; border-radius: 14px; background: var(--glass-bg);
+  border: 1.5px solid var(--border); cursor: pointer; overflow: hidden; transition: all 0.18s;
+}
+.ov-desk-box.active { border-color: var(--ink); box-shadow: var(--shadow-pop); }
+.ov-desk-box:hover { transform: scale(1.015); }
+.ov-desk-tag { position: absolute; top: 8px; left: 10px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); }
+.ov-mini-card {
+  position: absolute; border-radius: 6px; background: var(--glass-strong);
+  border: 1px solid var(--border); padding: 3px 6px; font-size: 10px; font-weight: 500;
+}
+
+/* ==========================================================================
+   Sys+L Lock Screen (5FDC0A31)
+   ========================================================================== */
+#lock-ov {
+  position: fixed; inset: 0; z-index: 8000; display: none; flex-direction: column;
+  align-items: center; justify-content: center;
+  background: rgba(244, 247, 252, 0.74); backdrop-filter: blur(30px);
+}
+[data-theme="dark"] #lock-ov { background: rgba(12, 16, 24, 0.78); }
+#lock-ov.open { display: flex; animation: fadeIn 0.2s; }
+.lk-clock { text-align: center; transition: transform 0.42s cubic-bezier(0.22,1,0.36,1); cursor: pointer; }
+#lock-ov.unlocking .lk-clock { transform: translateY(-88px) scale(0.72); }
+.lk-time { font-size: 72px; font-weight: 700; letter-spacing: 2px; font-variant-numeric: tabular-nums; line-height: 1.05; }
+/* 头像卡牌堆（5FDC0A31 批注：滚轮/轻扫头像切换，类似卡牌动画） */
+.lk-user-cards {
+  position: relative; width: 132px; height: 60px; margin: 16px auto 0;
+  cursor: grab; touch-action: none;
+}
+.lk-user-cards:active { cursor: grabbing; }
+.lk-user-card {
+  position: absolute; top: 0; left: 50%; width: 128px; height: 56px; margin-left: -64px;
+  border-radius: 14px; background: var(--glass-strong); border: 1.5px solid var(--border);
+  box-shadow: var(--shadow-pop); display: flex; align-items: center; gap: 9px; padding: 0 12px;
+  transform-origin: 50% 100%; transition: transform 0.42s cubic-bezier(0.22,1,0.36,1), opacity 0.42s, box-shadow 0.42s;
+  will-change: transform;
+}
+.lk-user-av {
+  width: 34px; height: 34px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--ic); color: var(--ic-line); display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 700; border: 2px solid var(--ic-2);
+}
+.lk-user-meta { text-align: left; line-height: 1.25; min-width: 0; }
+.lk-user-meta b { font-size: 12px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lk-user-meta small { font-size: 10px; color: var(--ink-2); }
+.lk-user-card.sel { z-index: 3; box-shadow: var(--shadow-win); }
+.lk-user-card.near1 { transform: translateY(-9px) scale(0.92) rotate(-3deg); opacity: .72; z-index: 2; }
+.lk-user-card.near2 { transform: translateY(-17px) scale(0.84) rotate(3deg); opacity: .45; z-index: 1; }
+.lk-user-card.hidden { opacity: 0; transform: translateX(-140px) rotate(-16deg); pointer-events: none; }
+.lk-auto-pill {
+  margin-top: 18px; display: flex; align-items: center; gap: 11px; padding: 10px 16px;
+  border-radius: 14px; background: var(--glass-strong); border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop); transition: all 0.3s;
+}
+#lock-ov.unlocking .lk-auto-pill { opacity: 0; transform: translateY(-20px); pointer-events: none; }
+.lk-pw-card {
+  margin-top: -16px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  opacity: 0; transform: translateY(36px) rotateX(14deg); pointer-events: none;
+  transition: all 0.38s cubic-bezier(0.22,1,0.36,1);
+}
+#lock-ov.unlocking .lk-pw-card { opacity: 1; transform: translateY(0) rotateX(0); pointer-events: auto; }
+.lk-pw-in {
+  width: 220px; padding: 8px 14px; border-radius: 99px; background: var(--glass-strong);
+  border: 1px solid var(--border); text-align: center; outline: none; font-size: 13px; color: var(--ink);
+}
+.lk-corner { position: absolute; bottom: 22px; right: 24px; display: flex; gap: 10px; }
+.lk-round {
+  width: 34px; height: 34px; border-radius: 50%; background: var(--glass-strong);
+  border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+}
+.lk-pwr-menu {
+  position: absolute; bottom: 66px; right: 24px; z-index: 2;
+  display: none; flex-direction: column; gap: 2px; padding: 5px;
+  border-radius: 12px; background: var(--glass-strong); border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop); backdrop-filter: blur(20px);
+}
+.lk-pwr-menu.open { display: flex; animation: pop 0.14s ease-out; }
+.lk-pwr-menu button {
+  padding: 7px 14px; border-radius: 7px; font-size: 12px; font-weight: 500;
+  white-space: nowrap; text-align: left;
+}
+.lk-pwr-menu button:hover { background: var(--surface-hover); }
+
+/* ==========================================================================
+   Sys+R 7x4 Launchpad (788234A1)
+   ========================================================================== */
+#lp-ov {
+  position: fixed; inset: 0; z-index: 7600; display: none; flex-direction: column;
+  align-items: center; justify-content: space-between; padding: 48px 36px 32px;
+  background: rgba(244, 247, 252, 0.80); backdrop-filter: blur(32px);
+}
+[data-theme="dark"] #lp-ov { background: rgba(14, 18, 26, 0.84); }
+#lp-ov.open { display: flex; animation: fadeIn 0.18s; }
+.lp-search {
+  width: 300px; padding: 8px 16px; border-radius: 99px; background: var(--glass-strong);
+  border: 1px solid var(--border); color: var(--ink); font-size: 13px; text-align: center; outline: none;
+}
+.lp-grid {
+  width: 100%; max-width: 920px; display: grid; grid-template-columns: repeat(7, 1fr);
+  gap: 20px 10px; transition: transform 0.36s cubic-bezier(0.22,1.25,0.36,1);
+}
+.lp-cell {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 4px;
+  border-radius: 12px; cursor: pointer; transition: transform 0.14s, background 0.14s;
+}
+.lp-cell:hover { background: var(--surface-hover); transform: translateY(-3px); }
+.lp-cell .ico { width: 48px; height: 48px; }
+.lp-cell span { font-size: 11.5px; font-weight: 500; text-align: center; }
+
+/* ==========================================================================
+   Sys+Z Bypass (788234A1: Top [Recent Pic | Paste Board | Files] + Bottom Icon Bar)
+   ========================================================================== */
+#bypass-ov {
+  position: fixed; inset: 0; z-index: 7550; display: none; flex-direction: column;
+  align-items: center; justify-content: space-between; padding: 48px 24px 22px;
+  background: rgba(244, 247, 252, 0.45); backdrop-filter: blur(10px);
+}
+[data-theme="dark"] #bypass-ov { background: rgba(12, 16, 24, 0.55); }
+#bypass-ov.open { display: flex; animation: fadeIn 0.16s; }
+.bp-top-pill {
+  display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px;
+  background: var(--glass-strong); border: 1px solid var(--border); box-shadow: var(--shadow-pop);
+}
+.bp-tab { padding: 5px 12px; border-radius: 99px; font-size: 12px; font-weight: 500; }
+.bp-tab:hover, .bp-tab.active { background: var(--surface-hover); }
+.bp-bottom-dock {
+  display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 18px;
+  background: var(--glass-strong); border: 1px solid var(--border); box-shadow: var(--shadow-win);
+}
+.bp-target {
+  width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+  background: var(--surface); font-size: 16px; transition: transform 0.14s, background 0.14s;
+}
+.bp-target:hover { background: var(--surface-hover); transform: translateY(-3px); }
+
+/* ==========================================================================
+   Files Right-Click Context Menu (2819D39C exact top 5-icon bar)
+   ========================================================================== */
+#ctx-menu {
+  position: fixed; z-index: 8600; width: 204px; background: var(--glass-strong);
+  backdrop-filter: blur(24px); border: 1px solid var(--border); border-radius: 12px;
+  padding: 6px; box-shadow: var(--shadow-pop); display: none;
+}
+#ctx-menu.open { display: block; animation: pop 0.12s ease-out; }
+.ctx-5bar {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+  padding-bottom: 6px; margin-bottom: 5px; border-bottom: 1px solid var(--border-soft);
+}
+.ctx-5btn {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 5px 2px; border-radius: 7px; font-size: 9.5px; color: var(--ink-2);
+}
+.ctx-5btn:hover { background: var(--surface-hover); color: var(--ink); }
+
+/* Subtle Toast */
+#toast {
+  position: fixed; top: 44px; left: 50%; transform: translateX(-50%) translateY(-10px);
+  z-index: 8800; padding: 6px 16px; border-radius: 99px; background: var(--glass-strong);
+  border: 1px solid var(--border); box-shadow: var(--shadow-pop); font-size: 12px; font-weight: 500;
+  opacity: 0; pointer-events: none; transition: all 0.2s;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ==========================================================================
+   App Layouts (Strict 1:1 Sketch Proportions)
+   ========================================================================== */
+/* Calculator (B2A8B114: Landscape, left 4x5 keypad, right ≡ + stacked fraction) */
+.calc-wrap { display: flex; height: 100%; padding: 12px; gap: 14px; }
+.calc-pad { width: 224px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.ckey {
+  border-radius: 9px; background: var(--surface); border: 1px solid var(--border-soft);
+  font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center;
+}
+.ckey:hover { background: var(--surface-hover); }
+.ckey:active { transform: scale(0.94); }
+.ckey.eq { background: var(--ink); color: var(--glass-strong); }
+.calc-disp {
+  flex: 1; background: var(--input-bg); border: 1px solid var(--border-soft);
+  border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between;
+}
+.frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 4px; font-size: 0.78em; }
+.frac .n { border-bottom: 2px solid currentColor; padding: 0 4px; line-height: 1.15; }
+.frac .d { padding: 0 4px; line-height: 1.15; }
+
+/* Files (2819D39C) */
+.fm-wrap { display: flex; height: 100%; }
+.fm-side { width: 138px; border-right: 1px solid var(--border-soft); padding: 10px 8px; display: flex; flex-direction: column; gap: 3px; background: var(--surface); }
+.fm-nav { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px; font-size: 12px; text-align: left; }
+.fm-nav.active, .fm-nav:hover { background: var(--surface-hover); }
+.fm-main { flex: 1; display: flex; flex-direction: column; }
+.fm-tabs { display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; border-bottom: 1px solid var(--border-soft); font-size: 11.5px; }
+.fm-tab { padding: 5px 12px; border-radius: 8px 8px 0 0; background: var(--panel-bg); border: 1px solid var(--border-soft); border-bottom: none; font-weight: 600; }
+.fm-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border-soft); }
+.fm-path { flex: 1; padding: 4px 10px; border-radius: 7px; background: var(--input-bg); font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+.fm-grid { flex: 1; padding: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 12px; align-content: start; }
+.fm-cell { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 4px; border-radius: 10px; cursor: pointer; text-align: center; }
+.fm-cell:hover { background: var(--surface-hover); }
+
+/* Settings 2nd-Gen Storage (2819D39C: standing 3D cylinders NVMe 0 & SATA 1) */
+.st-wrap { display: flex; height: 100%; }
+.st-side { width: 158px; border-right: 1px solid var(--border-soft); padding: 10px 8px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.st-main { flex: 1; padding: 16px 20px; overflow: auto; }
+.cyl-v {
+  width: 62px; height: 118px; border-radius: 31px / 13px; position: relative;
+  border: 1.4px solid var(--border); background: linear-gradient(90deg, rgba(15,23,42,0.06), rgba(255,255,255,0.45) 45%, rgba(15,23,42,0.08));
+  overflow: hidden; box-shadow: inset 0 8px 12px rgba(255,255,255,0.25), 0 8px 18px rgba(15,23,42,0.1);
+}
+.cyl-v-fill { position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(90deg, #0284c7, #38bdf8 50%, #0ea5e9); border-top: 1.5px solid rgba(255,255,255,0.65); }
+.cyl-v-cap { position: absolute; top: 0; left: 0; right: 0; height: 20px; border-radius: 50%; border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.2); }
+.cyl-h {
+  width: 100%; max-width: 310px; height: 54px; border-radius: 14px / 27px; position: relative;
+  border: 1.4px solid var(--border); background: linear-gradient(180deg, rgba(255,255,255,0.45), rgba(15,23,42,0.08));
+  overflow: hidden;
+}
+.cyl-h-fill { position: absolute; top: 0; bottom: 0; left: 0; background: linear-gradient(180deg, #38bdf8, #0284c7); border-right: 1.5px solid rgba(255,255,255,0.7); }
+
+/* Player 3rd-Gen Turntable (959E614F) */
+.pl-wrap { display: flex; height: 100%; }
+.pl-side { width: 164px; border-right: 1px solid var(--border-soft); padding: 10px 8px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; transition: width 0.2s, padding 0.2s; overflow: hidden; }
+.pl-side.collapsed { width: 0; padding: 10px 0; border-right: none; }
+.vinyl {
+  width: 186px; height: 186px; border-radius: 50%;
+  background: repeating-radial-gradient(#141820 0 3px, #232a36 3px 5px, #0d1016 5px 7px);
+  box-shadow: 0 10px 26px rgba(0,0,0,0.28); display: flex; align-items: center; justify-content: center;
+  animation: spin 4.5s linear infinite;
+}
+.vinyl.paused { animation-play-state: paused; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.tonearm { position: absolute; top: 6px; right: 2px; width: 64px; height: 126px; transform-origin: 48px 16px; transition: transform 0.5s ease; pointer-events: none; }
+
+/* Autonomous (B2A8B114: Left Task 1/2/3 + <, right top-to-bottom blueprint canvas) */
+.au-wrap { display: flex; height: 100%; }
+.au-side { width: 136px; border-right: 1px solid var(--border-soft); padding: 10px 8px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; transition: width 0.2s; overflow: hidden; }
+.au-side.collapsed { width: 0; padding: 10px 0; border-right: none; }
+.au-canvas { flex: 1; position: relative; overflow: hidden; background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 16px 16px; }
+.au-node {
+  position: absolute; min-width: 96px; padding: 6px 10px; border-radius: 9px;
+  background: var(--glass-strong); border: 1.3px solid var(--border); box-shadow: 0 4px 12px rgba(15,23,42,0.08);
+  font-size: 11.5px; font-weight: 600; text-align: center; cursor: move; z-index: 4;
+}
+.au-node.lit { border-color: var(--accent-blue); box-shadow: 0 0 0 3px rgba(2,132,199,0.2); }
+
+/* Saves (B2A8B114: On/Off + 3D Time-Machine stack + bottom-left ts + bottom-right Changes) */
+.sv-wrap { display: flex; flex-direction: column; height: 100%; padding: 12px 16px; gap: 8px; }
+.sv-stack { flex: 1; position: relative; perspective: 850px; display: flex; align-items: center; justify-content: center; }
+.sv-frame {
+  position: absolute; width: 320px; height: 196px; border-radius: 12px;
+  background: var(--glass-strong); border: 1.3px solid var(--border);
+  box-shadow: 0 14px 32px rgba(15,23,42,0.14); padding: 10px;
+  transition: all 0.3s cubic-bezier(0.22,1,0.36,1); cursor: pointer;
+}
+
+@keyframes pop { from { opacity: 0; transform: scale(0.95) translateY(-4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<canvas id="wp-canvas"></canvas>
+<div id="brightness-veil"></div>
+<div id="shot-flash"></div>
+<div id="toast"></div>
+
+<!-- Boot Splash (7B40EA2F: |V| breathing glow + initiating DE... directly above slim rounded bar) -->
+<div id="boot-splash" onclick="finishBoot()">
+  <div class="boot-logo" id="boot-logo-slot"></div>
+  <div class="boot-prog-wrap">
+    <div class="boot-label" id="boot-label">initiating DE...</div>
+    <div class="boot-track"><div class="boot-fill" id="boot-fill"></div></div>
+  </div>
+</div>
+
+<!-- Menubar (05376D93 & DEDAF230) -->
+<header id="menubar">
+  <div class="mb-l">
+    <button class="mb-btn" id="mb-logo" title="M4KK1 Menu" onclick="toggleMenu('sys', this)"></button>
+    <button class="mb-btn" onclick="toggleMenu('win', this)">Window</button>
+    <button class="mb-btn" onclick="toggleMenu('file', this)">File</button>
+    <button class="mb-btn" onclick="toggleMenu('desk', this)">Desktop</button>
+  </div>
+  <div class="mb-c">
+    <div class="mb-dots" title="Virtual Desktops (Ctrl+Wheel / Sys+Space)" onclick="cycleOverview()">
+      <span class="mb-dot active" onclick="event.stopPropagation();switchDesktop(0)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(1)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(2)"></span>
+      <span class="mb-dot" onclick="event.stopPropagation();switchDesktop(3)"></span>
+    </div>
+  </div>
+  <div class="mb-r">
+    <button class="mb-btn" id="mb-cc" title="Control Center" onclick="toggleCC()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/>
+        <line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/>
+      </svg>
+    </button>
+    <button class="mb-btn" id="mb-bat" title="Battery (Click to cycle White/Green/Yellow/Red)" onclick="cycleBattery()"></button>
+    <button class="mb-btn" id="mb-notif" title="Notifications (Sys+N)" onclick="toggleNotif()">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+      </svg>
+    </button>
+    <span class="mb-clock" id="mb-clock" onclick="toggleNotif()">11:45:14, Jul 27</span>
+  </div>
+</header>
+<div id="mb-dropdown"></div>
+
+<!-- Clean Desktop (05376D93: Left ONLY Turing + Files; Top-Right 2 Drives; NO Dock, NO right strip) -->
+<main id="desktop">
+  <div class="desk-left">
+    <div class="desk-item" onclick="openApp('turing')">
+      <div class="ico" data-ico="turing"></div>
+      <span>Turing</span>
+    </div>
+    <div class="desk-item" onclick="openApp('files')">
+      <div class="ico" data-ico="files"></div>
+      <span>Files</span>
+    </div>
+  </div>
+  <div class="desk-right">
+    <div class="desk-item" onclick="openApp('preference')" title="Storage — NVMe 0">
+      <div class="ico" data-ico="drive_nvme"></div>
+    </div>
+    <div class="desk-item" onclick="openApp('preference')" title="Storage — SATA 1">
+      <div class="ico" data-ico="drive_sata"></div>
+    </div>
+  </div>
+</main>
+
+<!-- Window Layer -->
+<div id="win-layer"></div>
+
+<!-- Control Center (DEDAF230 exact layout: 电池 → 亮度 → 声音 三横条) -->
+<aside id="control-center">
+  <div class="cc-bat-slider" id="cc-bat" onclick="cycleBattery()" title="点击切换电池状态">
+    <div class="cc-bat-fill" id="cc-bat-fill" style="width:84%;"></div>
+    <span>Battery <em class="cc-bat-st" id="cc-bat-st">Normal</em></span>
+    <span><b id="cc-bat-val">84%</b> 🔋</span>
+  </div>
+  <div class="cc-pill-slider">
+    <div class="cc-pill-fill" id="cc-br-fill" style="width:67%;"></div>
+    <span>Brightness</span>
+    <span><b id="cc-br-val">67%</b> ☀</span>
+    <input type="range" min="25" max="100" value="67" oninput="setBrightness(this.value)">
+  </div>
+  <div class="cc-pill-slider">
+    <div class="cc-pill-fill" id="cc-vol-fill" style="width:39%;"></div>
+    <span>Sound</span>
+    <span><b id="cc-vol-val">39%</b> 🔊</span>
+    <input type="range" id="cc-vol-in" min="0" max="100" value="39" oninput="setVolume(this.value)">
+  </div>
+  <div class="cc-row-2">
+    <button class="cc-pill-btn on" onclick="this.classList.toggle('on')"><span>Wi-Fi</span><span>›</span></button>
+    <button class="cc-pill-btn on" onclick="this.classList.toggle('on')"><span>Bluetooth</span><span>›</span></button>
+  </div>
+  <div class="cc-row-2">
+    <button class="cc-pill-btn" onclick="toast('Screen Mirroring: 未发现设备')"><span>Screen Mirroring</span><span>›</span></button>
+    <button class="cc-pill-btn" onclick="this.classList.toggle('on');toast('静音已切换')"><span>🔇 Mute</span><span>›</span></button>
+  </div>
+  <button class="cc-pill-btn" onclick="takeScreenshot()"><span>Screenshot</span><span>›</span></button>
+  <div class="cc-bottom-row">
+    <div class="cc-user-pill">
+      <span style="width:22px;height:22px;border-radius:50%;border:1.3px solid currentColor;display:inline-flex;align-items:center;justify-content:center;font-size:11px;">👤</span>
+      <span>User</span>
+    </div>
+    <div class="cc-pwr-group">
+      <button class="cc-pwr-btn" title="休眠 (Sleep)" onclick="toggleCC(false);openLock()">🌙</button>
+      <button class="cc-pwr-btn" title="锁屏 (Lock · Sys+L)" onclick="toggleCC(false);openLock()">🔒</button>
+      <button class="cc-pwr-btn" title="重启 (Reboot)" onclick="toggleCC(false);replayBoot()">↻</button>
+      <button class="cc-pwr-btn" title="关机 (Power Off)" onclick="toggleCC(false);replayBoot()">⏻</button>
+    </div>
+  </div>
+</aside>
+
+<!-- Notification Center (E0569C33 & DEDAF230: Floating stacked cards + Merged Now Playing) -->
+<aside id="notif-center">
+  <div class="nc-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;margin-bottom:6px;">
+      <span>Now Installing: Demos</span>
+      <span style="font-family:var(--mono);color:var(--ink-2);">67%</span>
+    </div>
+    <div style="height:6px;border-radius:99px;background:var(--input-bg);overflow:hidden;">
+      <div style="height:100%;width:67%;background:var(--ink);border-radius:99px;"></div>
+    </div>
+  </div>
+  <div class="nc-card" id="nc-upd-card" style="display:none;">
+    <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:5px;">
+      <span id="nc-upd-title">Now updating: pkgmgr -Syu</span>
+      <span id="nc-upd-pct" style="font-family:var(--mono);">0%</span>
+    </div>
+    <div id="nc-upd-sub" style="font-size:11px;color:var(--ink-2);margin-bottom:6px;">Linking Net Source file...</div>
+    <div style="height:6px;border-radius:99px;background:var(--input-bg);overflow:hidden;">
+      <div id="nc-upd-bar" style="height:100%;width:0%;background:var(--ink);border-radius:99px;transition:width .2s;"></div>
+    </div>
+  </div>
+  <div class="nc-card">
+    <div class="nc-wave" id="nc-wave"></div>
+    <div class="nc-np-row">
+      <span style="font-weight:600;" id="np-label">Now Playing - Money - Pink Floyd</span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--ink-2);" id="np-time">1:52/4:28</span>
+    </div>
+    <div class="nc-np-ctrl">
+      <button class="nc-icon-btn" title="Playlist" onclick="openApp('player')">≡</button>
+      <div style="display:flex;align-items:center;gap:2px;">
+        <button class="nc-icon-btn" onclick="playerPrev()">⏮</button>
+        <button class="nc-icon-btn" onclick="seekTrack(-10)">◁</button>
+        <button class="nc-icon-btn" id="np-play" onclick="playerToggle()" style="font-weight:700;">⏸</button>
+        <button class="nc-icon-btn" onclick="seekTrack(10)">▷</button>
+        <button class="nc-icon-btn" onclick="playerNext()">⏭</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:4px;width:82px;">
+        <span style="font-size:11px;">🔊</span>
+        <input type="range" id="np-vol" min="0" max="100" value="39" style="width:100%;" oninput="setVolume(this.value)">
+      </div>
+    </div>
+  </div>
+  <div class="nc-card" id="nc-clock-card">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;">
+      <div style="font-size:12px;font-weight:600;">Clock</div>
+      <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);" id="nc-clock-date">Thursday, Jul 27</div>
+    </div>
+    <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;" id="nc-clock-sub">1:45 AM · 闹钟已启用</div>
+  </div>
+  <div class="nc-card">
+    <div style="font-size:12px;font-weight:600;">Autonomous</div>
+    <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">Work active. Next scheduled at 11:50</div>
+  </div>
+</aside>
+
+<!-- About M4KK1 (DEDAF230 & E0569C33 exact vertical card) -->
+<section id="about-card">
+  <button class="win-close-min" style="position:absolute;top:10px;right:10px;" onclick="toggleAbout(false)">×</button>
+  <div id="about-logo" style="width:76px;height:60px;margin-bottom:8px;"></div>
+  <div style="font-size:20px;font-weight:800;letter-spacing:1px;">M4KK1</div>
+  <div style="font-size:13px;font-weight:600;margin-top:2px;">1.1.2</div>
+  <div style="font-size:11.5px;color:var(--ink-2);margin:10px 0 14px;line-height:1.65;font-family:var(--mono);">
+    <div>current ver: 1.1.2 build 1022</div>
+    <div>build: 1022</div>
+  </div>
+  <div id="about-more" style="display:none;width:100%;text-align:left;font-size:11px;color:var(--ink-2);background:var(--surface);padding:8px 10px;border-radius:8px;margin-bottom:10px;line-height:1.6;">
+    <b>System:</b> M4KK1 1.1.2 · 64-bit<br>
+    <b>Version:</b> M.m.p.build[t].date[YYYYMMDD].codename<br>
+    <b>Desktop:</b> 6.4.2 (Copland / Sprach · No Dock)<br>
+    <b>Kernel:</b> Ubuntu 22.04.1 LTS x64 host<br>
+    <b>Format:</b> .prog · .lf · .4sh · .tar.gz<br>
+    <b>Storage:</b> NVMe 0 / SATA 1 (YAFS)
+  </div>
+  <div style="display:flex;flex-direction:column;gap:7px;width:100%;">
+    <button class="ab-btn primary" onclick="triggerUpdate()">Update</button>
+    <button class="ab-btn" onclick="const m=document.getElementById('about-more');m.style.display=m.style.display==='none'?'block':'none';">More Info</button>
+  </div>
+  <div style="margin-top:14px;font-size:10.5px;color:var(--ink-3);">2027 All right © &nbsp; Terms</div>
+</section>
+
+<!-- Optional Collapsible Draft Guide (Hidden by default; opened ONLY from |V| menu) -->
+<section id="guide-modal" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:420px;max-width:92vw;z-index:6900;background:var(--glass-strong);backdrop-filter:blur(28px);border:1px solid var(--border);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow-win);display:none;flex-direction:column;gap:10px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <b>M4KK1 手稿交互导览 (快捷键与界面跳转)</b>
+    <button class="win-close-min" onclick="toggleGuide(false)">×</button>
+  </div>
+  <div style="font-size:11.5px;color:var(--ink-2);line-height:1.6;">
+    桌面保持 12.4 手稿定案的零 Dock 纯净布局。以下任意交互均可通过键盘快捷键、顶栏菜单或点击此处触发：
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+    <button class="ab-btn" onclick="toggleGuide(false);replayBoot()">Boot Splash (7B40EA2F)</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleShowDesktop()">Sys+D 显示桌面</button>
+    <button class="ab-btn" onclick="toggleGuide(false);togglePeekDesktop()">Sys+Shift+D 预览桌面</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleCoverflow(true)">Sys+Tab Coverflow</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleAltTab(true)">Alt+Tab 底部胶囊条</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openOverview(2)">Sys+Space 2×2 虚拟桌面</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openLock()">Sys+L 锁屏界面</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleNotif(true)">Sys+N 通知与正在播放</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleLaunchpad(true)">Sys+R 7×4 启动台</button>
+    <button class="ab-btn" onclick="toggleGuide(false);toggleBypass(true)">Sys+Z Bypass 快传</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openApp('stacks',{tab:'wizard'})">Stacks 8步系统安装向导</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openApp('stacks',{tab:'queue'})">Stacks 系统内安装器</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openApp('preference')">Settings · 存储/磁盘管理</button>
+    <button class="ab-btn" onclick="toggleGuide(false);openApp('pcc')">Pcc 自举编译器</button>
+  </div>
+</section>
+
+<!-- Lock Screen (5FDC0A31) -->
+<section id="lock-ov" onclick="lockTap()">
+  <div class="lk-clock">
+    <div style="font-size:16px;font-weight:500;color:var(--ink-2);" id="lk-date">Jul 27, 2026</div>
+    <div class="lk-time" id="lk-time">11:45:14</div>
+    <div class="lk-user-cards" id="lk-user-cards" title="滚轮 / 左右轻扫切换用户"
+         onwheel="event.preventDefault();event.stopPropagation();flipLockUser(event.deltaY>0?1:-1)"
+         onpointerdown="lkSwipeStart(event)" onpointermove="lkSwipeMove(event)" onpointerup="lkSwipeEnd(event)"></div>
+  </div>
+  <div class="lk-auto-pill">
+    <div style="width:28px;height:28px;" data-ico="autonomous"></div>
+    <div style="text-align:left;">
+      <div style="font-weight:600;font-size:12.5px;">Autonomous: Work active.</div>
+      <div style="font-size:11px;color:var(--ink-2);">Next scheduled at 11:50</div>
+    </div>
+  </div>
+  <div class="lk-pw-card" onclick="event.stopPropagation()">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button class="nc-icon-btn" title="Switch User (Card Flip)" onclick="flipLockUser(-1)">‹</button>
+      <span id="lk-user-name" style="font-weight:600;">User</span>
+      <button class="nc-icon-btn" title="Switch User (Card Flip)" onclick="flipLockUser(1)">›</button>
+    </div>
+    <input type="password" class="lk-pw-in" id="lk-pw" placeholder="Password (Enter)" onkeydown="if(event.key==='Enter')unlock()">
+    <button class="ab-btn primary" style="width:120px;" onclick="unlock()">Unlock</button>
+  </div>
+  <div class="lk-pwr-menu" id="lk-pwr-menu" onclick="event.stopPropagation()">
+    <button onclick="lockPower('sleep')">😴 Sleep</button>
+    <button onclick="lockPower('reboot')">↻ Reboot</button>
+    <button onclick="lockPower('off')">⏻ Power Off</button>
+  </div>
+  <div class="lk-corner" onclick="event.stopPropagation()">
+    <button class="lk-round" title="Network">🌐</button>
+    <button class="lk-round" title="Power" onclick="toggleLockPower()">⏻</button>
+  </div>
+</section>
+
+<!-- Sys+Tab 3D Perspective Coverflow Pill (05376D93 margin diagram) -->
+<section id="coverflow-ov" onclick="if(event.target===this)closeCoverflow()">
+  <div class="cf-pill-shell" id="cf-shell"></div>
+  <div id="cf-name" style="margin-top:14px;font-weight:600;font-size:13.5px;background:var(--glass-strong);padding:4px 14px;border-radius:99px;border:1px solid var(--border);"></div>
+</section>
+
+<!-- Alt+Tab Expanding Bottom Pill (05376D93 — ONLY on Alt+Tab) -->
+<div id="alttab-pill"></div>
+
+<!-- Sys+Space 2-Stage Overview (5FDC0A31) -->
+<section id="overview-ov" onclick="if(event.target===this)closeOverview()">
+  <div id="ov-stage-body" style="flex:1;display:flex;width:100%;"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding-top:12px;">
+    <div style="display:flex;gap:6px;align-items:center;" title="Desktop Pages">
+      <span style="width:7px;height:7px;border-radius:50%;background:var(--ink);"></span>
+      <span style="width:7px;height:7px;border-radius:50%;border:1.2px solid var(--ink-2);"></span>
+      <span style="width:7px;height:7px;border-radius:50%;border:1.2px solid var(--ink-2);"></span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="openOverview(1)">当前桌面平铺</button>
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="openOverview(2)">2×2 虚拟桌面</button>
+      <button class="ab-btn" style="width:auto;padding:4px 12px;" onclick="closeOverview()">关闭</button>
+    </div>
+  </div>
+</section>
+
+<!-- Sys+R 7x4 Launchpad (788234A1) -->
+<section id="lp-ov" onclick="if(event.target===this)closeLaunchpad()">
+  <input type="text" class="lp-search" id="lp-search" placeholder="Search" oninput="renderLP()">
+  <div class="lp-grid" id="lp-grid"></div>
+  <div style="display:flex;align-items:center;gap:12px;" onclick="event.stopPropagation()">
+    <button class="nc-icon-btn" onclick="swipeLP(-1)">‹</button>
+    <span id="lp-dots" style="display:flex;gap:7px;"></span>
+    <button class="nc-icon-btn" onclick="swipeLP(1)">›</button>
+  </div>
+</section>
+
+<!-- Sys+Z Bypass (788234A1: Top [Recent Pic | Paste Board | Files] + Bottom Transfer Bar) -->
+<section id="bypass-ov" onclick="if(event.target===this)toggleBypass(false)">
+  <div class="bp-top-pill" onclick="event.stopPropagation()">
+    <button class="bp-tab active" onclick="setBypassTab(this,'Recent Pic')">🖼 Recent Pic</button>
+    <button class="bp-tab" onclick="setBypassTab(this,'Paste Board')">📋 Paste Board</button>
+    <button class="bp-tab" onclick="setBypassTab(this,'Files')">📁 Files</button>
+  </div>
+  <div style="display:flex;flex-direction:column;align-items:center;gap:10px;" onclick="event.stopPropagation()">
+    <div id="bp-preview-card" style="padding:12px 18px;border-radius:14px;background:var(--glass-strong);border:1px solid var(--border);box-shadow:var(--shadow-pop);display:flex;align-items:center;gap:12px;">
+      <span>📄 <b id="bp-file-name">a.tar.gz</b></span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--ink-2);">14.2 MB (&lt; 20 GB Instant)</span>
+    </div>
+    <div style="font-size:18px;color:var(--ink-2);">↓</div>
+    <div style="display:flex;gap:8px;">
+      <div style="padding:7px 12px;border-radius:10px;background:var(--glass-strong);border:1px solid var(--border);font-size:11.5px;">Dota OS - 0.71 GB</div>
+      <div style="padding:7px 12px;border-radius:10px;background:var(--glass-strong);border:1px solid var(--border);font-size:11.5px;">Drive 0 - 71 GB</div>
+    </div>
+  </div>
+  <div class="bp-bottom-dock" onclick="event.stopPropagation()">
+    <button class="bp-target" title="Recent" onclick="doBypass('Recent')">🖼</button>
+    <button class="bp-target" title="Save" onclick="doBypass('Save')">💾</button>
+    <button class="bp-target" title="Bypass Instant" onclick="doBypass('Bypass Direct')">⚡</button>
+    <button class="bp-target" title="Terminal" onclick="doBypass('Terminal')">›_</button>
+    <button class="bp-target" title="Share" onclick="doBypass('Share')">↗</button>
+    <button class="bp-target" title="Files" onclick="doBypass('Files')">📁</button>
+    <button class="bp-target" title="Delete" onclick="doBypass('Trash')">🗑</button>
+  </div>
+</section>
+
+<!-- Files Right-Click Context Menu (2819D39C) -->
+<div id="ctx-menu"></div>
+
+<script>
+/* ==========================================================================
+   Exact M4KK1 |V| Logo (1 : 0.8 : 1, IV + I = M) & Faithful 7773B2C2 SVG Icons
+   ========================================================================== */
+function logoSVG(col = 'currentColor') {
+  /* 手稿：竖长方体 + 倒过来的等腰三角形 + 竖长方体（左:中:右 = 1:0.8:1） */
+  return `<svg viewBox="0 0 112 84" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+    <rect x="6" y="7" width="28" height="70" fill="${col}"/>
+    <path d="M43 7 H73 L58 77 Z" fill="${col}"/>
+    <rect x="78" y="7" width="28" height="70" fill="${col}"/>
+  </svg>`;
+}
+
+const ICONS = {
+  /* === 7773B2C2 手稿图标 16 枚：半拟物/半扁平 + 4P1 版本配色（--ic 主体 / --ic-dot 中心点） === */
+  /* 终端：圆角方框 + > + 短横线 */
+  terminal: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="7" y="8" width="50" height="48" rx="11" fill="var(--ic)"/><path d="M18 23 L30 32 L18 41" fill="none" stroke="var(--ic-line)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M35 41 H47" stroke="var(--ic-line)" stroke-width="4" stroke-linecap="round"/></svg>`,
+  /* 文件(应用)：圆角竖矩形 + 顶部标签凸起 + 横线（手稿非三角文件夹） */
+  files: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="12" width="44" height="42" rx="9" fill="var(--ic)"/><path d="M10 22 q0 -10 10 -10 h9 l3 5 h12 q10 0 10 10" fill="var(--ic-2)"/><rect x="27" y="12" width="12" height="5" rx="2.5" fill="var(--ic-dot)"/><path d="M15 30 H49" stroke="var(--ic-line)" stroke-width="2.4" stroke-linecap="round" opacity=".85"/></svg>`,
+  /* Turing：两个咬合阶梯方块，开口朝左 + 中心黄色圆点 */
+  turing: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M14 9 H51 V55 H14 V39 H33 V25 H14 Z" fill="var(--ic)"/><rect x="20" y="14" width="13" height="11" fill="var(--ic-2)"/><rect x="20" y="39" width="13" height="11" fill="var(--ic-2)"/><circle cx="39" cy="32" r="5.4" fill="var(--ic-dot)"/></svg>`,
+  /* 阅读(Papers)：圆角方框 + 打开的书 + 上方带字纸页 */
+  papers: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="7" y="7" width="50" height="50" rx="10" fill="var(--ic)"/><path d="M23 14 h19 v11 l-5 -2 -4 2 -5 -2 -5 2 Z" fill="var(--ic-line)" opacity=".92"/><path d="M26 18 h12 M26 21 h9" stroke="var(--ic)" stroke-width="1.4"/><path d="M12 41 q9 -6 20 -1 q11 -5 20 1 v9 q-9 -6 -20 -1 q-11 -5 -20 1 Z" fill="var(--ic-2)"/><path d="M32 40 v10" stroke="var(--ic)" stroke-width="2"/></svg>`,
+  /* Autonomous：立体交叉的 A（双三角笔画咬合） */
+  autonomous: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M32 7 L10 56 H22 L32 34 L42 56 H54 Z" fill="var(--ic)"/><path d="M27 46 H37 L42 56 H22 Z" fill="var(--ic-2)"/><path d="M32 34 L26 46 M32 34 L38 46" stroke="var(--ic-dot)" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+  /* Cylinder：圆柱 + 顶部实心胶囊开关 */
+  cylinder: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M15 18 v28 a17 7 0 0 0 34 0 V18 Z" fill="var(--ic)"/><ellipse cx="32" cy="18" rx="17" ry="7" fill="var(--ic-2)"/><rect x="24" y="14.5" width="16" height="7" rx="3.5" fill="var(--ic-dot)"/></svg>`,
+  /* 播放器(Player)：竖条 + 半圆 P 形 */
+  player: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M13 11 H25 V53 H13 Z" fill="var(--ic)"/><path d="M25 11 H37 a14 21 0 0 1 0 42 H25 Z" fill="var(--ic-2)"/><circle cx="34" cy="32" r="5" fill="var(--ic-dot)"/></svg>`,
+  /* Stacks：三条上小下大横条（红黄绿 → 版本色阶） */
+  stacks: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="25" y="12" width="14" height="9" rx="3" fill="var(--ic-dot)"/><rect x="18" y="27" width="28" height="10" rx="4" fill="var(--ic-2)"/><rect x="10" y="43" width="44" height="11" rx="5" fill="var(--ic)"/></svg>`,
+  /* 文档(Write)：竖长方形 + 左侧装订环 + W + 右侧书签 */
+  write: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="13" y="9" width="38" height="46" rx="4" fill="var(--ic)"/><circle cx="11" cy="16" r="2.2" fill="var(--ic-2)"/><circle cx="11" cy="24" r="2.2" fill="var(--ic-2)"/><circle cx="11" cy="32" r="2.2" fill="var(--ic-2)"/><circle cx="11" cy="40" r="2.2" fill="var(--ic-2)"/><path d="M21 22 l4 15 5 -11 5 11 4 -15" fill="none" stroke="var(--ic-line)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M51 30 h6 v12 h-6 Z" fill="var(--ic-dot)"/></svg>`,
+  /* 演示(Demos)：投影展台 + 梯形顶 + 支柱 + 底座 */
+  demos: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M18 17 H46 L52 34 H12 Z" fill="var(--ic)"/><path d="M24 23 h14 M24 27 h11" stroke="var(--ic-line)" stroke-width="2" opacity=".85"/><circle cx="42" cy="27" r="4.6" fill="var(--ic-dot)"/><path d="M29 34 v17 h6 V34" fill="var(--ic-2)"/><ellipse cx="32" cy="53" rx="12" ry="4" fill="var(--ic)"/><rect x="6" y="23" width="8" height="11" rx="2" fill="var(--ic-2)"/></svg>`,
+  /* 表格(Charts)：两个叠放圆柱（左高右矮 + 横线层） */
+  charts: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M37 14 v30 a10 4 0 0 0 20 0 V14 Z" fill="var(--ic-2)"/><ellipse cx="47" cy="14" rx="10" ry="4" fill="var(--ic)"/><path d="M37 22 h20 M37 30 h20 M37 38 h20" stroke="var(--ic-line)" stroke-width="1.6" opacity=".7"/><path d="M13 27 v19 a10 4 0 0 0 20 0 V27 Z" fill="var(--ic)"/><ellipse cx="23" cy="27" rx="10" ry="4" fill="var(--ic-2)"/><path d="M13 35 h20 M13 43 h20" stroke="var(--ic-line)" stroke-width="1.6" opacity=".7"/></svg>`,
+  /* 笔记(Notes)：方框 + N + 斜铅笔 + 波浪线 */
+  notes: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="11" y="8" width="42" height="48" rx="7" fill="var(--ic)"/><path d="M19 43 V23 L30 43 V23" fill="none" stroke="var(--ic-line)" stroke-width="4" stroke-linejoin="round"/><path d="M37 40 L50 21" stroke="var(--ic-dot)" stroke-width="5" stroke-linecap="round"/><path d="M37 40 l-3 -1 1 -3 Z" fill="var(--ic-line)"/><path d="M20 50 q6 -4 12 0 t12 0" fill="none" stroke="var(--ic-line)" stroke-width="2" opacity=".8"/></svg>`,
+  /* PkgMgr：开口纸箱 + 正面标签 */
+  pkgmgr: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M10 25 L24 14 L32 21 L40 14 L54 25 L32 33 Z" fill="var(--ic-2)"/><path d="M10 25 V48 L32 57 V33 Z" fill="var(--ic)"/><path d="M54 25 V48 L32 57 V33 Z" fill="var(--ic-2)"/><rect x="15" y="37" width="11" height="13" rx="1.5" fill="var(--ic-line)"/><path d="M17 41 h7 M17 44 h7" stroke="var(--ic)" stroke-width="1.4"/></svg>`,
+  /* 日历：挂环 + Jul + 27 */
+  calendar: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="9" y="14" width="46" height="42" rx="7" fill="var(--ic)"/><rect x="9" y="14" width="46" height="11" rx="7" fill="var(--ic-2)"/><rect x="18" y="9" width="4" height="9" rx="2" fill="var(--ic-dot)"/><rect x="42" y="9" width="4" height="9" rx="2" fill="var(--ic-dot)"/><text x="32" y="23" text-anchor="middle" fill="var(--ic-line)" font-size="9" font-weight="700" font-family="sans-serif">Jul</text><text x="32" y="48" text-anchor="middle" fill="var(--ic-line)" font-size="22" font-weight="700" font-family="sans-serif">27</text></svg>`,
+  /* 邮件(Mail)：邮票齿孔边 + 山景 + 太阳 */
+  mail: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="8" y="8" width="48" height="48" rx="3" fill="var(--ic)"/><rect x="14" y="14" width="36" height="36" fill="var(--ic-line)"/><circle cx="41" cy="23" r="4" fill="var(--ic-dot)"/><path d="M16 45 L27 30 L34 38 L42 31 L48 45 Z" fill="var(--ic-2)"/><g fill="var(--ic)"><circle cx="8" cy="8" r="2"/><circle cx="32" cy="8" r="2"/><circle cx="56" cy="8" r="2"/><circle cx="8" cy="32" r="2"/><circle cx="56" cy="32" r="2"/><circle cx="8" cy="56" r="2"/><circle cx="32" cy="56" r="2"/><circle cx="56" cy="56" r="2"/></g></svg>`,
+  /* 待办(Todo)：圆角方框 + 对勾 + 底部格子 */
+  todo: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="9" y="8" width="46" height="48" rx="10" fill="var(--ic)"/><path d="M17 33 L27 43 L46 23" fill="none" stroke="var(--ic-dot)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 45 H54 M20 45 v11 M32 45 v11 M44 45 v11" fill="none" stroke="var(--ic-2)" stroke-width="2.4"/></svg>`,
+
+  /* === 补充应用（同 4P1 版本配色风格） === */
+  preference: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="32" cy="32" r="24" fill="var(--ic)"/><circle cx="32" cy="32" r="10" fill="var(--ic-dot)"/><path d="M32 5 v10 M32 49 v10 M5 32 h10 M49 32 h10 M13 13 l7 7 M44 44 l7 7 M51 13 l-7 7 M20 44 l-7 7" stroke="var(--ic-2)" stroke-width="3" stroke-linecap="round"/></svg>`,
+  calculator: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="12" y="7" width="40" height="50" rx="8" fill="var(--ic)"/><rect x="18" y="12" width="28" height="11" rx="2" fill="var(--ic-line)"/><g fill="var(--ic-dot)"><circle cx="21" cy="33" r="3.4"/><circle cx="32" cy="33" r="3.4"/><circle cx="43" cy="33" r="3.4"/><circle cx="21" cy="45" r="3.4"/><circle cx="32" cy="45" r="3.4"/><circle cx="43" cy="45" r="3.4"/></g></svg>`,
+  saves: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="32" cy="32" r="23" fill="var(--ic)"/><path d="M18 32 a14 14 0 1 1 4 10" fill="none" stroke="var(--ic-line)" stroke-width="4" stroke-linecap="round"/><path d="M14 26 l4 8 7 -5" fill="none" stroke="var(--ic-line)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 22 v10 l7 4" stroke="var(--ic-dot)" stroke-width="4" stroke-linecap="round" fill="none"/></svg>`,
+  disk: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="8" width="44" height="48" rx="8" fill="var(--ic)"/><circle cx="32" cy="29" r="12" fill="var(--ic-2)"/><circle cx="32" cy="29" r="4" fill="var(--ic-dot)"/><path d="M18 46 h28" stroke="var(--ic-line)" stroke-width="2.6" stroke-linecap="round"/></svg>`,
+  resources: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="7" y="7" width="50" height="50" rx="11" fill="var(--ic)"/><path d="M11 39 h10 l5 -18 8 28 7 -14 5 4 h7" fill="none" stroke="var(--ic-dot)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  clock: `<svg viewBox="0 0 64 64" width="100%" height="100%"><circle cx="32" cy="32" r="23" fill="var(--ic)"/><path d="M32 15 v18 l12 7" fill="none" stroke="var(--ic-line)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="3" fill="var(--ic-dot)"/></svg>`,
+  recorder: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="10" width="44" height="44" rx="10" fill="var(--ic)"/><circle cx="32" cy="32" r="13" fill="var(--ic-2)"/><circle cx="32" cy="32" r="5" fill="var(--ic-dot)"/></svg>`,
+  albums: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="8" y="10" width="48" height="44" rx="9" fill="var(--ic)"/><circle cx="22" cy="24" r="6" fill="var(--ic-dot)"/><path d="M12 46 l15 -17 11 11 7 -7 9 13 Z" fill="var(--ic-2)"/></svg>`,
+  fonts: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="7" y="7" width="50" height="50" rx="11" fill="var(--ic)"/><text x="32" y="43" text-anchor="middle" fill="var(--ic-dot)" font-size="31" font-weight="700" font-family="serif">Aa</text></svg>`,
+  altr: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="7" y="7" width="50" height="50" rx="11" fill="var(--ic)"/><path d="M22 20 l-10 12 10 12 M42 20 l10 12 -10 12 M35 17 l-6 30" fill="none" stroke="var(--ic-dot)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  m2ovie: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="9" y="9" width="46" height="46" rx="10" fill="var(--ic)"/><path d="M25 18 L47 32 L25 46 Z" fill="var(--ic-dot)"/></svg>`,
+  pcc: `<svg viewBox="0 0 64 64" width="100%" height="100%"><rect x="10" y="10" width="44" height="44" rx="9" fill="var(--ic)"/><path d="M20 24 l8 8 -8 8 M33 40 h12" fill="none" stroke="var(--ic-dot)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  drive_nvme: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M12 25 l5 -10 h30 l5 10 v16 a4 4 0 0 1 -4 4 H16 a4 4 0 0 1 -4 -4 Z" fill="var(--ic)"/><path d="M12 31 h40" stroke="var(--ic-line)" stroke-width="2"/><circle cx="43" cy="39" r="3" fill="var(--ic-dot)"/></svg>`,
+  drive_sata: `<svg viewBox="0 0 64 64" width="100%" height="100%"><path d="M12 25 l5 -10 h30 l5 10 v16 a4 4 0 0 1 -4 4 H16 a4 4 0 0 1 -4 -4 Z" fill="var(--ic-2)"/><path d="M12 31 h40" stroke="var(--ic-line)" stroke-width="2"/><circle cx="43" cy="39" r="3" fill="var(--ic)"/>`
+};
+
+/* Exact 7x4 Launchpad ordering matching 788234A1.jpg + remaining Tier I-IV apps */
+const APPS = [
+  /* Row 1-2: Tier I core (exact 788234A1 first page) */
+  { id:'turing', name:'Turing', ico:'turing' },
+  { id:'pkgmgr', name:'PkgMgr', ico:'pkgmgr' },
+  { id:'saves', name:'Saves', ico:'saves' },
+  { id:'stacks', name:'Stacks', ico:'stacks' },
+  { id:'files', name:'Files', ico:'files' },
+  { id:'pcc', name:'Pcc', ico:'pcc' },
+  { id:'autonomous', name:'Autonomous', ico:'autonomous' },
+  { id:'player', name:'Player', ico:'player' },
+  { id:'calculator', name:'Calculator', ico:'calculator' },
+  { id:'write', name:'Write', ico:'write' },
+  { id:'demos', name:'Demos', ico:'demos' },
+  { id:'charts', name:'Charts', ico:'charts' },
+  { id:'notes', name:'Notes', ico:'notes' },
+  { id:'terminal', name:'Terminal', ico:'terminal' },
+  /* Tier II-IV */
+  { id:'preference', name:'Settings', ico:'preference' },
+  { id:'cylinder', name:'Cylinder', ico:'cylinder' },
+  { id:'calendar', name:'Calendar', ico:'calendar' },
+  { id:'papers', name:'Papers', ico:'papers' },
+  { id:'mail', name:'Mail', ico:'mail' },
+  { id:'todo', name:'Todo', ico:'todo' },
+  { id:'disk', name:'Disk Utility', ico:'disk' },
+  { id:'resources', name:'Resources', ico:'resources' },
+  { id:'clock', name:'Clock', ico:'clock' },
+  { id:'recorder', name:'Recorder', ico:'recorder' },
+  { id:'albums', name:'Albums', ico:'albums' },
+  { id:'fonts', name:'Fonts', ico:'fonts' },
+  { id:'altr', name:'Altr', ico:'altr' },
+  { id:'m2ovie', name:'M²Ovie', ico:'m2ovie' }
+];
+
+const OS = {
+  theme: 'light',
+  edition: 'main',
+  wallpaper: 'mist',
+  desktop: 0,
+  z: 120,
+  wins: [],
+  focused: null,
+  showDesk: false,
+  peekDesk: false,
+  ovStage: 0,
+  cfIdx: 0,
+  lpPage: 0,
+  batState: 0, // 0 normal, 1 charging, 2 low-power, 3 low<=20%, 4 hidden (desktop)
+  vol: 39,
+  bright: 67,
+  playing: true,
+  trackIdx: 0,
+  trackSec: 112,
+  lockUserIdx: 0,
+  lockUsers: ['User', 'Dev (4P1)', 'Guest'],
+  tracks: [
+    { title:'Money - Pink Floyd', album:'The Dark Side of the Moon', dur:268 },
+    { title:'Time - Pink Floyd', album:'The Dark Side of the Moon', dur:413 },
+    { title:'Breathe - Pink Floyd', album:'The Dark Side of the Moon', dur:163 },
+    { title:'Us and Them - Pink Floyd', album:'The Dark Side of the Moon', dur:469 }
+  ],
+  queue: {
+    cur: { name:'Demos', pct:67 },
+    scheduled: [{ name:'Papers', size:'64MB' }, { name:'Terminal', size:'67MB' }],
+    completed: [{ name:'Player', size:'123MB' }]
+  }
+};
+
+/* ==========================================================================
+   Dynamic Wallpaper Canvas (Bright Frosted Minimalist + .mp4 Motion Modes)
+   ========================================================================== */
+const wpC = document.getElementById('wp-canvas');
+const wpG = wpC.getContext('2d');
+let wW = 0, wH = 0, wT = 0;
+function fitWP() { wW = wpC.width = window.innerWidth; wH = wpC.height = window.innerHeight; }
+window.addEventListener('resize', fitWP); fitWP();
+
+function tickWP() {
+  wT += 0.008;
+  const dark = OS.theme === 'dark';
+  const g = wpG.createLinearGradient(0, 0, wW, wH);
+  if (OS.wallpaper === 'wave') {
+    g.addColorStop(0, dark ? '#0f172a' : '#e0f2fe');
+    g.addColorStop(1, dark ? '#132a3e' : '#f0fdfa');
+  } else if (OS.wallpaper === 'mp4') {
+    g.addColorStop(0, dark ? '#181826' : '#ede9fe');
+    g.addColorStop(1, dark ? '#1e293b' : '#e0f2fe');
+  } else {
+    g.addColorStop(0, dark ? '#111622' : '#eef3f9');
+    g.addColorStop(0.5, dark ? '#171f30' : '#f6f8fc');
+    g.addColorStop(1, dark ? '#1a1e2e' : '#e6eef7');
+  }
+  wpG.fillStyle = g;
+  wpG.fillRect(0, 0, wW, wH);
+
+  const cols = dark
+    ? ['rgba(56,189,248,0.14)', 'rgba(129,140,248,0.12)', 'rgba(45,212,191,0.10)']
+    : ['rgba(56,189,248,0.16)', 'rgba(99,102,241,0.10)', 'rgba(20,184,166,0.12)'];
+  for (let i = 0; i < 3; i++) {
+    const cx = wW * (0.25 + i * 0.27) + Math.sin(wT + i * 2) * wW * 0.1;
+    const cy = wH * (0.4 + (i % 2) * 0.2) + Math.cos(wT * 0.8 + i) * wH * 0.12;
+    const r = Math.max(wW, wH) * 0.36;
+    const rg = wpG.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, cols[i]);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    wpG.fillStyle = rg;
+    wpG.beginPath(); wpG.arc(cx, cy, r, 0, Math.PI * 2); wpG.fill();
+  }
+  // Subtle geometric horizon ribbons
+  wpG.strokeStyle = dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.045)';
+  wpG.lineWidth = 1.2;
+  for (let k = 0; k < 3; k++) {
+    wpG.beginPath();
+    for (let x = 0; x <= wW; x += 48) {
+      const y = wH * (0.48 + k * 0.1) + Math.sin(x * 0.0035 + wT * 1.2 + k) * 26;
+      if (x === 0) wpG.moveTo(x, y); else wpG.lineTo(x, y);
+    }
+    wpG.stroke();
+  }
+  requestAnimationFrame(tickWP);
+}
+requestAnimationFrame(tickWP);
+
+let toastTimer = null;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2000);
+}
+
+/* ==========================================================================
+   Boot Splash (7B40EA2F)
+   ========================================================================== */
+let bootT = null;
+function replayBoot() {
+  const sp = document.getElementById('boot-splash');
+  const fill = document.getElementById('boot-fill');
+  sp.classList.remove('done');
+  let p = 0; fill.style.width = '0%';
+  clearInterval(bootT);
+  bootT = setInterval(() => {
+    p += Math.random() * 18 + 10;
+    if (p >= 100) {
+      fill.style.width = '100%'; clearInterval(bootT);
+      setTimeout(finishBoot, 260);
+    } else fill.style.width = p + '%';
+  }, 95);
+}
+function finishBoot() { clearInterval(bootT); document.getElementById('boot-splash').classList.add('done'); }
+
+/* ==========================================================================
+   Clock, Battery (White/Green/Yellow/Red + Hideable for Desktop), Menubar
+   ========================================================================== */
+function updateClock() {
+  const d = new Date();
+  const h = String(d.getHours()).padStart(2, '0');
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const s = String(d.getSeconds()).padStart(2, '0');
+  const mo = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+  document.getElementById('mb-clock').textContent = `${h}:${m}:${s}, ${mo} ${d.getDate()}`;
+  document.getElementById('lk-time').textContent = `${h}:${m}:${s}`;
+  document.getElementById('lk-date').textContent = `${mo} ${d.getDate()}, ${d.getFullYear()}`;
+  const ncd = document.getElementById('nc-clock-date');
+  const ncs = document.getElementById('nc-clock-sub');
+  if (ncd) ncd.textContent = `${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]}, ${mo} ${d.getDate()}`;
+  if (ncs) { const hr = d.getHours(); ncs.textContent = `${hr % 12 || 12}:${m} ${hr < 12 ? 'AM' : 'PM'} · 闹钟已启用`; }
+}
+setInterval(updateClock, 1000);
+
+const BATS = [
+  { name:'正常 (Normal 84%)',       col:'#e5e7eb', ui:'#9ca3af', pct:84, st:'Normal' },
+  { name:'充电中 (Charging 92%)',   col:'#16a34a', ui:'#16a34a', pct:92, st:'Charging', bolt:true },
+  { name:'性能模式 (Performance 65%)', col:'#ca8a04', ui:'#ca8a04', pct:65, st:'Performance' },
+  { name:'节电模式 (Power Save 45%)', col:'#7c3aed', ui:'#7c3aed', pct:45, st:'Power Save' },
+  { name:'低电量 ≤20% (Low 16%)',   col:'#dc2626', ui:'#dc2626', pct:16, st:'Low' },
+  { name:'台式机模式 (隐藏电池图标)', hidden:true }
+];
+function renderBatBar() {
+  const b = BATS[OS.batState];
+  const f = document.getElementById('cc-bat-fill');
+  const s = document.getElementById('cc-bat-st');
+  const v = document.getElementById('cc-bat-val');
+  if (!f) return;
+  if (b.hidden) { f.style.width = '100%'; f.style.background = 'var(--surface-active)'; s.textContent = 'AC'; v.textContent = '—'; return; }
+  f.style.width = b.pct + '%';
+  f.style.background = b.ui;
+  s.textContent = b.st;
+  v.textContent = b.pct + '%';
+}
+function renderBattery() {
+  const el = document.getElementById('mb-bat');
+  const b = BATS[OS.batState];
+  if (b.hidden) { el.innerHTML = `<span style="font-size:10px;opacity:.5;">AC</span>`; return; }
+  const w = Math.max(2, Math.round((b.pct / 100) * 13));
+  el.innerHTML = `<svg width="22" height="12" viewBox="0 0 24 12" fill="none">
+    <rect x="1" y="1.5" width="18" height="9" rx="2" stroke="${b.col}" stroke-width="1.5"/>
+    <rect x="20.2" y="4" width="2" height="4" rx="0.8" fill="${b.col}"/>
+    <rect x="3" y="3.3" width="${w}" height="5.4" rx="0.8" fill="${b.col}"/>
+  </svg>`;
+}
+function cycleBattery() {
+  OS.batState = (OS.batState + 1) % BATS.length;
+  renderBattery();
+  renderBatBar();
+  toast(`电池状态：${BATS[OS.batState].name}`);
+}
+
+let openMenuName = null;
+function toggleMenu(name, btn) {
+  const dd = document.getElementById('mb-dropdown');
+  if (openMenuName === name && dd.classList.contains('open')) { dd.classList.remove('open'); openMenuName = null; return; }
+  openMenuName = name;
+  dd.style.left = Math.max(6, btn.getBoundingClientRect().left) + 'px';
+  const defs = {
+    sys: [
+      { t:'About M4KK1', k:'', fn:() => toggleAbout(true) },
+      { t:'Settings (Preference)', k:'', fn:() => openApp('preference') },
+      { sep:1 },
+      { t:'Launchpad (7×4)', k:'Sys+R', fn:() => toggleLaunchpad(true) },
+      { t:'Bypass 快传', k:'Sys+Z', fn:() => toggleBypass(true) },
+      { t:'Stacks 系统安装向导', k:'', fn:() => openApp('stacks', {tab:'wizard'}) },
+      { t:'Stacks 系统内安装器', k:'', fn:() => openApp('stacks', {tab:'queue'}) },
+      { sep:1 },
+      { t:'手稿交互导览 (Guide)', k:'?', fn:() => toggleGuide(true) },
+      { t:'锁屏 (Lock)', k:'Sys+L', fn:() => openLock() },
+      { t:'重播开机动画 (Boot Splash)', k:'', fn:() => replayBoot() }
+    ],
+    win: [
+      { t:'Coverflow 切换器', k:'Sys+Tab', fn:() => toggleCoverflow(true) },
+      { t:'底部动态胶囊条', k:'Alt+Tab', fn:() => toggleAltTab(true) },
+      { t:'虚拟桌面概览 (2-Stage)', k:'Sys+Space', fn:() => cycleOverview() },
+      { sep:1 },
+      { t:'关闭当前窗口', k:'Esc', fn:() => { if (OS.focused) closeWin(OS.focused); } }
+    ],
+    file: [
+      { t:'Files', k:'', fn:() => openApp('files') },
+      { t:'Calculator', k:'', fn:() => openApp('calculator') },
+      { t:'Player (唱片机 / Coverflow)', k:'', fn:() => openApp('player') },
+      { t:'Autonomous (蓝图)', k:'', fn:() => openApp('autonomous') },
+      { t:'Saves (时间机器回溯)', k:'', fn:() => openApp('saves') },
+      { t:'PkgMgr / Terminal', k:'', fn:() => openApp('pkgmgr') }
+    ],
+    desk: [
+      { t:'显示桌面', k:'Sys+D', fn:() => toggleShowDesktop() },
+      { t:'预览桌面', k:'Sys+Shift+D', fn:() => togglePeekDesktop() },
+      { sep:1 },
+      { t:'切换下一虚拟桌面', k:'Ctrl+Wheel', fn:() => switchDesktop((OS.desktop + 1) % 4) },
+      { t:'切换浅色 / 深色模式', k:'', fn:() => toggleTheme() }
+    ]
+  };
+  dd.innerHTML = '';
+  defs[name].forEach(it => {
+    if (it.sep) { const s = document.createElement('div'); s.className = 'dd-sep'; dd.appendChild(s); }
+    else {
+      const b = document.createElement('button');
+      b.className = 'dd-row';
+      b.innerHTML = `<span>${it.t}</span><span class="dd-kbd">${it.k}</span>`;
+      b.onclick = () => { dd.classList.remove('open'); openMenuName = null; it.fn(); };
+      dd.appendChild(b);
+    }
+  });
+  dd.classList.add('open');
+}
+
+function toggleCC(force) {
+  const el = document.getElementById('control-center');
+  const open = typeof force === 'boolean' ? force : !el.classList.contains('open');
+  if (open) toggleNotif(false);
+  el.classList.toggle('open', open);
+}
+function setBrightness(v) {
+  OS.bright = Number(v);
+  document.getElementById('cc-br-val').textContent = v + '%';
+  document.getElementById('cc-br-fill').style.width = v + '%';
+  document.getElementById('brightness-veil').style.opacity = ((100 - OS.bright) * 0.0068).toFixed(3);
+}
+function setVolume(v) {
+  OS.vol = Number(v);
+  document.getElementById('cc-vol-val').textContent = v + '%';
+  document.getElementById('cc-vol-fill').style.width = v + '%';
+  const ci = document.getElementById('cc-vol-in'); if (ci) ci.value = v;
+  const nv = document.getElementById('np-vol'); if (nv) nv.value = v;
+}
+function takeScreenshot() {
+  toggleCC(false);
+  const f = document.getElementById('shot-flash');
+  f.classList.add('flash');
+  setTimeout(() => f.classList.remove('flash'), 60);
+  toast('Screenshot 已保存至 Recent Pic');
+}
+function toggleTheme(force) {
+  OS.theme = force || (OS.theme === 'light' ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', OS.theme);
+}
+function setEdition(ed) {
+  OS.edition = ed;
+  document.documentElement.setAttribute('data-edition', ed);
+  toast(`图标配色：${ed}（Turing 中心点随版本变化）`);
+}
+function toggleGuide(force) {
+  const g = document.getElementById('guide-modal');
+  const open = typeof force === 'boolean' ? force : g.style.display !== 'flex';
+  g.style.display = open ? 'flex' : 'none';
+}
+
+/* ==========================================================================
+   Notification Center + Merged Now Playing Waveform + Silent Background Update
+   ========================================================================== */
+function toggleNotif(force) {
+  const el = document.getElementById('notif-center');
+  const open = typeof force === 'boolean' ? force : !el.classList.contains('open');
+  if (open) toggleCC(false);
+  el.classList.toggle('open', open);
+}
+function initWave() {
+  const w = document.getElementById('nc-wave');
+  w.innerHTML = '';
+  for (let i = 0; i < 32; i++) {
+    const b = document.createElement('div'); b.className = 'nc-wbar'; b.style.height = '8px'; w.appendChild(b);
+  }
+}
+setInterval(() => {
+  const bars = document.querySelectorAll('#nc-wave .nc-wbar');
+  const t = Date.now() * 0.007;
+  bars.forEach((b, i) => {
+    const h = OS.playing ? (6 + Math.abs(Math.sin(t + i * 0.45) * Math.cos(t * 0.4 + i * 0.2)) * 28) : 5;
+    b.style.height = h.toFixed(1) + 'px';
+  });
+  if (OS.playing) {
+    OS.trackSec = (OS.trackSec + 0.18) % OS.tracks[OS.trackIdx].dur;
+    syncPlayer();
+  }
+}, 180);
+
+function fmtT(s) { return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; }
+function syncPlayer() {
+  const tr = OS.tracks[OS.trackIdx];
+  const nl = document.getElementById('np-label'); if (nl) nl.textContent = `Now Playing - ${tr.title}`;
+  const nt = document.getElementById('np-time'); if (nt) nt.textContent = `${fmtT(OS.trackSec)}/${fmtT(tr.dur)}`;
+  const np = document.getElementById('np-play'); if (np) np.textContent = OS.playing ? '⏸' : '▶';
+
+  const v = document.getElementById('pl-vinyl'); if (v) v.classList.toggle('paused', !OS.playing);
+  const arm = document.getElementById('pl-arm');
+  if (arm) arm.style.transform = `rotate(${OS.playing ? (15 + (OS.trackSec / tr.dur) * 20) : -6}deg)`;
+  const pt = document.getElementById('pl-title'); if (pt) pt.textContent = tr.title;
+  const ptm = document.getElementById('pl-time'); if (ptm) ptm.textContent = fmtT(OS.trackSec);
+  const ppr = document.getElementById('pl-prog'); if (ppr) ppr.value = Math.round((OS.trackSec / tr.dur) * 100);
+  const ppb = document.getElementById('pl-play'); if (ppb) ppb.textContent = OS.playing ? '⏸' : '▶';
+}
+function playerToggle() { OS.playing = !OS.playing; syncPlayer(); }
+function playerNext() { OS.trackIdx = (OS.trackIdx + 1) % OS.tracks.length; OS.trackSec = 0; OS.playing = true; syncPlayer(); }
+function playerPrev() { OS.trackIdx = (OS.trackIdx - 1 + OS.tracks.length) % OS.tracks.length; OS.trackSec = 0; OS.playing = true; syncPlayer(); }
+function seekTrack(d) { const dur = OS.tracks[OS.trackIdx].dur; OS.trackSec = Math.max(0, Math.min(dur - 1, OS.trackSec + d)); syncPlayer(); }
+
+function toggleAbout(force) {
+  const el = document.getElementById('about-card');
+  el.classList.toggle('open', typeof force === 'boolean' ? force : !el.classList.contains('open'));
+}
+let updInt = null;
+function triggerUpdate() {
+  toggleAbout(false);
+  toggleNotif(true);
+  const card = document.getElementById('nc-upd-card');
+  const bar = document.getElementById('nc-upd-bar');
+  const pct = document.getElementById('nc-upd-pct');
+  const sub = document.getElementById('nc-upd-sub');
+  const title = document.getElementById('nc-upd-title');
+  card.style.display = 'block';
+  title.textContent = 'Now updating: pkgmgr -Syu';
+  sub.textContent = 'Linking Net Source file... (无终端窗口)';
+  let p = 0; clearInterval(updInt);
+  updInt = setInterval(() => {
+    p += 14;
+    if (p >= 100) {
+      bar.style.width = '100%'; pct.textContent = '100%';
+      title.textContent = '✓ Update successfully';
+      sub.textContent = "You don't have to turn off.";
+      clearInterval(updInt);
+    } else {
+      bar.style.width = p + '%'; pct.textContent = p + '%';
+    }
+  }, 220);
+}
+
+/* ==========================================================================
+   Lock Screen (5FDC0A31), Show/Peek Desktop, Overview (2-Stage), Coverflow, Alt+Tab, LP, Bypass
+   ========================================================================== */
+function openLock() {
+  closeOverlays();
+  const l = document.getElementById('lock-ov');
+  l.classList.remove('unlocking'); l.classList.add('open');
+  document.getElementById('lk-pwr-menu').classList.remove('open');
+  renderLockCards();
+}
+function toggleLockPower() {
+  document.getElementById('lk-pwr-menu').classList.toggle('open');
+}
+function lockPower(action) {
+  document.getElementById('lk-pwr-menu').classList.remove('open');
+  if (action === 'sleep' || action === 'reboot') {
+    document.getElementById('lock-ov').classList.remove('open', 'unlocking');
+    replayBoot();
+    toast(action === 'sleep' ? 'Sleep · 已唤醒' : 'Reboot · 重新启动');
+  } else {
+    document.getElementById('lock-ov').classList.remove('unlocking');
+    toast('Power Off · 演示模式：已取消关机');
+  }
+}
+function lockTap() {
+  const l = document.getElementById('lock-ov');
+  if (!l.classList.contains('unlocking')) {
+    l.classList.add('unlocking');
+    setTimeout(() => document.getElementById('lk-pw').focus(), 200);
+  }
+}
+document.getElementById('lock-ov').addEventListener('wheel', (e) => { if (e.deltaY < 0) lockTap(); });
+/* 头像卡牌堆：滚轮 / 左右轻扫切换用户（5FDC0A31「类似卡牌」动效） */
+const LK_USER_META = [
+  { av:'U', sub:'Administrator' },
+  { av:'D', sub:'4P1 Developer' },
+  { av:'G', sub:'Guest' }
+];
+function renderLockCards() {
+  const box = document.getElementById('lk-user-cards');
+  if (!box) return;
+  const n = OS.lockUsers.length;
+  box.innerHTML = '';
+  /* 从远到近渲染，当前选中在最前 */
+  for (let k = 2; k >= 0; k--) {
+    const idx = (OS.lockUserIdx + k) % n;
+    const name = OS.lockUsers[idx];
+    const meta = LK_USER_META[idx % LK_USER_META.length];
+    const c = document.createElement('div');
+    c.className = 'lk-user-card ' + (k === 0 ? 'sel' : k === 1 ? 'near1' : 'near2');
+    c.innerHTML = `<div class="lk-user-av">${meta.av}</div>
+      <div class="lk-user-meta"><b>${name}</b><small>${meta.sub}</small></div>`;
+    c.onclick = (e) => { e.stopPropagation(); if (k > 0) flipLockUser(k); else lockTap(); };
+    box.appendChild(c);
+  }
+  const label = document.getElementById('lk-user-name');
+  if (label) label.textContent = OS.lockUsers[OS.lockUserIdx];
+}
+function flipLockUser(dir = 1) {
+  const n = OS.lockUsers.length;
+  OS.lockUserIdx = (OS.lockUserIdx + dir + n) % n;
+  renderLockCards();
+  toast(`切换用户：${OS.lockUsers[OS.lockUserIdx]}`);
+}
+let lkSwipeX = null;
+function lkSwipeStart(e) { lkSwipeX = e.clientX; }
+function lkSwipeMove(e) { /* 轻扫反馈由 CSS transition 承担 */ }
+function lkSwipeEnd(e) {
+  if (lkSwipeX === null) return;
+  const dx = e.clientX - lkSwipeX;
+  lkSwipeX = null;
+  if (Math.abs(dx) > 24) { e.stopPropagation(); flipLockUser(dx < 0 ? 1 : -1); }
+}
+function unlock() {
+  document.getElementById('lock-ov').classList.remove('open', 'unlocking');
+  document.getElementById('lk-pw').value = '';
+}
+
+function toggleShowDesktop() {
+  OS.showDesk = !OS.showDesk; OS.peekDesk = false;
+  const wl = document.getElementById('win-layer');
+  wl.classList.toggle('show-desk', OS.showDesk); wl.classList.remove('peek-desk');
+}
+function togglePeekDesktop() {
+  OS.peekDesk = !OS.peekDesk; OS.showDesk = false;
+  const wl = document.getElementById('win-layer');
+  wl.classList.remove('show-desk'); wl.classList.toggle('peek-desk', OS.peekDesk);
+}
+
+function switchDesktop(idx) {
+  OS.desktop = ((idx % 4) + 4) % 4;
+  document.querySelectorAll('.mb-dot').forEach((d, i) => d.classList.toggle('active', i === OS.desktop));
+  OS.wins.forEach(w => w.el.classList.toggle('other-desk', w.desktop !== OS.desktop));
+  toast(`Desktop ${OS.desktop + 1}`);
+}
+window.addEventListener('wheel', (e) => {
+  if (e.ctrlKey) { e.preventDefault(); switchDesktop(OS.desktop + (e.deltaY > 0 ? 1 : -1)); }
+}, { passive: false });
+
+function cycleOverview() {
+  if (OS.ovStage === 0) openOverview(1);
+  else if (OS.ovStage === 1) openOverview(2);
+  else closeOverview();
+}
+function openOverview(stage) {
+  closeOverlays('ov');
+  OS.ovStage = stage;
+  const ov = document.getElementById('overview-ov');
+  const body = document.getElementById('ov-stage-body');
+  ov.classList.add('open');
+
+  if (stage === 1) {
+    const dw = OS.wins.filter(w => w.desktop === OS.desktop);
+    if (!dw.length) {
+      body.innerHTML = `<div style="margin:auto;color:var(--ink-2);">Desktop ${OS.desktop+1} 当前无打开窗口 · 再按一次 Sys+Space 查看 2×2 虚拟桌面</div>`;
+      return;
+    }
+    const g = document.createElement('div'); g.className = 'ov-tiles';
+    dw.forEach(w => {
+      const t = document.createElement('div'); t.className = 'ov-tile';
+      t.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-weight:600;"><span style="width:18px;height:18px;">${ICONS[w.ico]||''}</span><span>${w.title}</span></div>
+        <div style="flex:1;border-radius:8px;background:var(--surface);display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:12px;">${w.title}</div>`;
+      t.onclick = () => { closeOverview(); focusWin(w.id); };
+      g.appendChild(t);
+    });
+    body.innerHTML = ''; body.appendChild(g);
+  } else {
+    const g = document.createElement('div'); g.className = 'ov-2x2';
+    for (let d = 0; d < 4; d++) {
+      const box = document.createElement('div');
+      box.className = 'ov-desk-box' + (d === OS.desktop ? ' active' : '');
+      box.innerHTML = `<div class="ov-desk-tag">Desktop ${d + 1}</div>`;
+      OS.wins.filter(w => w.desktop === d).forEach((w, idx) => {
+        const mc = document.createElement('div'); mc.className = 'ov-mini-card';
+        mc.style.left = (12 + (idx * 24) % 48) + '%'; mc.style.top = (22 + (idx * 20) % 42) + '%';
+        mc.style.width = '40%'; mc.style.height = '38%';
+        mc.textContent = w.title;
+        box.appendChild(mc);
+      });
+      box.onclick = () => { switchDesktop(d); closeOverview(); };
+      g.appendChild(box);
+    }
+    body.innerHTML = ''; body.appendChild(g);
+  }
+}
+function closeOverview() { OS.ovStage = 0; document.getElementById('overview-ov').classList.remove('open'); }
+
+function toggleCoverflow(force) {
+  const ov = document.getElementById('coverflow-ov');
+  const open = typeof force === 'boolean' ? force : !ov.classList.contains('open');
+  if (!open) { closeCoverflow(); return; }
+  if (!OS.wins.length) { toast('无运行中的应用'); return; }
+  closeOverlays('cf');
+  ov.classList.add('open');
+  OS.cfIdx = Math.min(OS.cfIdx, OS.wins.length - 1);
+  renderCF();
+}
+function closeCoverflow() { document.getElementById('coverflow-ov').classList.remove('open'); }
+function renderCF() {
+  const sh = document.getElementById('cf-shell'); sh.innerHTML = '';
+  OS.wins.forEach((w, i) => {
+    const off = i - OS.cfIdx;
+    const c = document.createElement('div');
+    c.className = 'cf-icon-card' + (off === 0 ? ' active' : '');
+    const ry = Math.max(-42, Math.min(42, -off * 24));
+    const sc = Math.max(0.75, 1 - Math.abs(off) * 0.12);
+    c.style.transform = `rotateY(${ry}deg) scale(${sc})`;
+    c.innerHTML = ICONS[w.ico] || '';
+    c.onclick = () => {
+      if (i === OS.cfIdx) { switchDesktop(w.desktop); focusWin(w.id); closeCoverflow(); }
+      else { OS.cfIdx = i; renderCF(); }
+    };
+    sh.appendChild(c);
+  });
+  const cur = OS.wins[OS.cfIdx];
+  if (cur) document.getElementById('cf-name').textContent = `${cur.title} (Desktop ${cur.desktop + 1})`;
+}
+document.getElementById('coverflow-ov').addEventListener('wheel', (e) => {
+  if (!OS.wins.length) return;
+  OS.cfIdx = (OS.cfIdx + (e.deltaY > 0 ? 1 : -1) + OS.wins.length) % OS.wins.length;
+  renderCF();
+});
+
+function toggleAltTab(force) {
+  const p = document.getElementById('alttab-pill');
+  const open = typeof force === 'boolean' ? force : !p.classList.contains('open');
+  if (!open) { p.classList.remove('open'); return; }
+  if (!OS.wins.length) { toast('无运行应用时底部胶囊条自动隐藏'); return; }
+  p.innerHTML = '';
+  OS.wins.forEach(w => {
+    const b = document.createElement('button');
+    b.className = 'at-item' + (w.id === OS.focused ? ' active' : '');
+    b.title = w.title; b.innerHTML = ICONS[w.ico] || '';
+    b.onclick = () => { switchDesktop(w.desktop); focusWin(w.id); p.classList.remove('open'); };
+    p.appendChild(b);
+  });
+  p.classList.add('open');
+}
+
+function toggleLaunchpad(force) {
+  const ov = document.getElementById('lp-ov');
+  const open = typeof force === 'boolean' ? force : !ov.classList.contains('open');
+  if (!open) { closeLaunchpad(); return; }
+  closeOverlays('lp');
+  ov.classList.add('open');
+  document.getElementById('lp-search').value = '';
+  renderLP();
+  setTimeout(() => document.getElementById('lp-search').focus(), 80);
+}
+function closeLaunchpad() { document.getElementById('lp-ov').classList.remove('open'); }
+function swipeLP(dir) {
+  const g = document.getElementById('lp-grid');
+  g.style.transform = `translateX(${-dir * 34}px)`;
+  setTimeout(() => { OS.lpPage = (OS.lpPage + dir + 2) % 2; renderLP(); g.style.transform = 'translateX(0)'; }, 130);
+}
+function renderLP() {
+  const q = document.getElementById('lp-search').value.trim().toLowerCase();
+  const g = document.getElementById('lp-grid');
+  let list = APPS.filter(a => a.name.toLowerCase().includes(q) || a.id.includes(q));
+  if (!q) list = OS.lpPage === 0 ? APPS : [...APPS.slice(14), ...APPS.slice(0, 14)];
+  g.innerHTML = '';
+  list.forEach(a => {
+    const c = document.createElement('div'); c.className = 'lp-cell';
+    c.innerHTML = `<div class="ico">${ICONS[a.ico]||''}</div><span>${a.name}</span>`;
+    c.onclick = () => { closeLaunchpad(); openApp(a.id); };
+    g.appendChild(c);
+  });
+  document.getElementById('lp-dots').innerHTML = [0, 1].map(p =>
+    `<span style="width:7px;height:7px;border-radius:50%;background:${p===OS.lpPage?'var(--ink)':'transparent'};border:1.2px solid var(--ink-2);display:inline-block;"></span>`
+  ).join('');
+}
+
+function toggleBypass(force) {
+  const ov = document.getElementById('bypass-ov');
+  const open = typeof force === 'boolean' ? force : !ov.classList.contains('open');
+  if (open) closeOverlays('bp');
+  ov.classList.toggle('open', open);
+}
+function setBypassTab(btn, name) {
+  document.querySelectorAll('.bp-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  const map = { 'Recent Pic':'M4KK1_Screenshot.png', 'Paste Board':'0 + 0 + 650/2 = 325', 'Files':'a.tar.gz' };
+  document.getElementById('bp-file-name').textContent = map[name] || 'a.tar.gz';
+}
+function doBypass(target) {
+  const fn = document.getElementById('bp-file-name').textContent;
+  toggleBypass(false);
+  toast(`Bypass (<20GB) 一步直达 ${target}: ${fn}`);
+}
+
+function closeOverlays(except) {
+  if (except !== 'ov') closeOverview();
+  if (except !== 'cf') closeCoverflow();
+  if (except !== 'lp') closeLaunchpad();
+  if (except !== 'bp') document.getElementById('bypass-ov').classList.remove('open');
+  toggleCC(false); toggleNotif(false); toggleAltTab(false);
+  document.getElementById('mb-dropdown').classList.remove('open');
+  document.getElementById('ctx-menu').classList.remove('open');
+}
+
+/* ==========================================================================
+   Minimal Window Manager (ZERO macOS traffic lights!)
+   ========================================================================== */
+function openApp(appId, opts = {}) {
+  if (OS.showDesk) toggleShowDesktop();
+  if (OS.peekDesk) togglePeekDesktop();
+  const ex = OS.wins.find(w => w.appId === appId);
+  if (ex && !opts.forceNew) {
+    if (ex.desktop !== OS.desktop) switchDesktop(ex.desktop);
+    focusWin(ex.id); return ex;
+  }
+  const meta = APPS.find(a => a.id === appId) || { id:appId, name:appId, ico:'terminal' };
+  const sz = {
+    calculator:{ w:520, h:290, t:'Calculator' },
+    files:     { w:650, h:400, t:'Files - ~/Devel' },
+    preference:{ w:640, h:410, t:'Settings' },
+    player:    { w:620, h:375, t:'Player' },
+    autonomous:{ w:650, h:400, t:'Autonomous' },
+    saves:     { w:660, h:395, t:'Saves' },
+    stacks:    { w:660, h:430, t:'Stacks' },
+    turing:    { w:700, h:430, t:'Turing' },
+    pcc:       { w:640, h:400, t:'Pcc — Self-hosting Compiler' },
+    pkgmgr:    { w:650, h:410, t:'PkgMgr' },
+    terminal:  { w:600, h:360, t:'Terminal' }
+  }[appId] || { w:520, h:340, t:meta.name };
+
+  const id = 'w-' + Date.now() + '-' + Math.floor(Math.random() * 999);
+  const desk = typeof opts.desktop === 'number' ? opts.desktop : OS.desktop;
+  const off = (OS.wins.length % 5) * 26;
+  const el = document.createElement('div');
+  el.className = 'm4-win' + (desk !== OS.desktop ? ' other-desk' : '');
+  el.style.width = sz.w + 'px'; el.style.height = sz.h + 'px';
+  el.style.left = Math.max(20, opts.x ?? (110 + off)) + 'px';
+  el.style.top = Math.max(12, opts.y ?? (30 + off)) + 'px';
+  el.style.zIndex = ++OS.z;
+  el.innerHTML = `
+    <div class="win-drag-bar">
+      <span style="font-weight:600;">${sz.t}</span>
+      <button class="win-close-min" title="Close" onclick="event.stopPropagation();closeWin('${id}')">×</button>
+    </div>
+    <div class="win-body"></div>`;
+  el.addEventListener('mousedown', () => focusWin(id));
+  dragWin(el, el.querySelector('.win-drag-bar'));
+
+  const wObj = { id, appId, title:sz.t, ico:meta.ico, desktop:desk, el };
+  OS.wins.push(wObj);
+  document.getElementById('win-layer').appendChild(el);
+  focusWin(id);
+  mountApp(appId, el.querySelector('.win-body'), opts);
+  return wObj;
+}
+function focusWin(id) {
+  OS.focused = id;
+  OS.wins.forEach(w => {
+    const f = w.id === id;
+    w.el.classList.toggle('focused', f);
+    if (f) w.el.style.zIndex = ++OS.z;
+  });
+}
+function closeWin(id) {
+  const i = OS.wins.findIndex(w => w.id === id);
+  if (i >= 0) { OS.wins[i].el.remove(); OS.wins.splice(i, 1); }
+}
+function dragWin(el, handle) {
+  handle.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.win-close-min')) return;
+    const sx = e.clientX, sy = e.clientY, ox = el.offsetLeft, oy = el.offsetTop;
+    const mv = (ev) => { el.style.left = (ox + ev.clientX - sx) + 'px'; el.style.top = Math.max(0, oy + ev.clientY - sy) + 'px'; };
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+  });
+}
+
+function mountApp(id, body, opts) {
+  if (id === 'calculator') return appCalc(body);
+  if (id === 'files') return appFiles(body);
+  if (id === 'preference') return appSettings(body);
+  if (id === 'player') return appPlayer(body);
+  if (id === 'autonomous') return appAutonomous(body);
+  if (id === 'saves') return appSaves(body);
+  if (id === 'stacks') return appStacks(body, opts);
+  if (id === 'turing') return appTuring(body);
+  if (id === 'pcc') return appPcc(body);
+  if (id === 'pkgmgr') return appPkgMgr(body);
+  if (id === 'terminal') return appTerm(body);
+  const meta = APPS.find(a => a.id === id) || { name:id, ico:'terminal' };
+  body.innerHTML = `<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;">
+    <div style="width:60px;height:60px;">${ICONS[meta.ico]||''}</div>
+    <b>${meta.name}</b><div style="font-size:12px;color:var(--ink-2);">M4KK1 ${meta.name}.prog</div></div>`;
+}
+
+/* ==========================================================================
+   1. Calculator (B2A8B114: Landscape, left 4x5 keypad, right ≡ + 0+0+650/2 = 325)
+   ========================================================================== */
+function appCalc(body) {
+  let mode = 'fraction', expr = '0 + 0 + 650/2', ans = 325;
+  body.innerHTML = `
+    <div class="calc-wrap">
+      <div class="calc-pad" id="c-pad"></div>
+      <div class="calc-disp">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <select id="c-mode" style="padding:3px 7px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--border);font-size:11.5px;color:var(--ink);">
+            <option value="fraction">≡ 分数 (Fraction)</option>
+            <option value="std">≡ 普通 (Standard)</option>
+            <option value="sci">≡ 科学 (Scientific)</option>
+            <option value="fn">≡ 函数 (Function)</option>
+            <option value="prog">≡ 程序员 (2·8·10·16)</option>
+          </select>
+        </div>
+        <div id="c-out" style="font-size:26px;font-weight:700;text-align:right;margin:8px 0;"></div>
+        <div id="c-sub" style="font-size:11.5px;color:var(--ink-2);border-top:1px solid var(--border-soft);padding-top:6px;"></div>
+      </div>
+    </div>`;
+  const pad = body.querySelector('#c-pad'), out = body.querySelector('#c-out'), sub = body.querySelector('#c-sub');
+  const keys = ['7','8','9','DEL','AC','4','5','6','×','÷','1','2','3','+','-','0','.','10ˣ','Ans','='];
+  function evalExpr() {
+    try {
+      const c = expr.replace(/×/g,'*').replace(/÷/g,'/').replace(/[^0-9+\-*/().\s]/g,'');
+      const v = Function('"use strict";return (' + (c || '0') + ')')();
+      if (Number.isFinite(v)) ans = Number(v.toFixed(6));
+    } catch {}
+  }
+  function render() {
+    evalExpr();
+    if (mode === 'fraction') {
+      const f = expr.replace(/(\d+)\s*\/\s*(\d+)/g, `<span class="frac"><span class="n">$1</span><span class="d">$2</span></span>`);
+      out.innerHTML = `${f} = ${ans}`;
+      sub.textContent = '自然分数书写显示 · 支持键盘输入';
+    } else if (mode === 'prog') {
+      const iv = Math.max(0, Math.floor(Math.abs(ans)));
+      out.innerHTML = `<span style="font-family:var(--mono);">${iv}</span>`;
+      sub.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;font-family:var(--mono);">
+        <span>HEX(16): 0x${iv.toString(16).toUpperCase()}</span><span>DEC(10): ${iv}</span>
+        <span>OCT(8): 0o${iv.toString(8)}</span><span>BIN(2): 0b${iv.toString(2)}</span></div>`;
+    } else if (mode === 'fn') {
+      out.innerHTML = `<span style="font-size:16px;">f(x) = sin(x)</span>`;
+      sub.innerHTML = `<svg viewBox="0 0 210 54" width="100%" height="54"><line x1="0" y1="27" x2="210" y2="27" stroke="var(--border)"/><path d="${Array.from({length:43},(_,i)=>(i?'L':'M')+(i*5)+','+(27-Math.sin((i-21)*0.25)*20).toFixed(1)).join(' ')}" fill="none" stroke="var(--ink)" stroke-width="1.8"/></svg>`;
+    } else if (mode === 'sci') {
+      out.innerHTML = `${expr} = ${ans}`;
+      sub.textContent = `sin=${Math.sin(ans).toFixed(3)} · √=${Math.sqrt(Math.abs(ans)).toFixed(3)} · π=3.14159`;
+    } else {
+      out.innerHTML = `${expr} = ${ans}`;
+      sub.textContent = `Ans = ${ans}`;
+    }
+  }
+  keys.forEach(k => {
+    const b = document.createElement('button');
+    b.className = 'ckey' + (k === '=' ? ' eq' : '');
+    b.textContent = k;
+    b.onclick = () => {
+      if (k === 'AC') { expr = '0'; ans = 0; }
+      else if (k === 'DEL') { expr = expr.slice(0, -1) || '0'; }
+      else if (k === '=') { evalExpr(); expr = String(ans); }
+      else if (k === 'Ans') { expr = expr === '0' ? String(ans) : expr + ans; }
+      else if (k === '10ˣ') { expr += '*10'; }
+      else { const v = k === '÷' ? '/' : k; expr = (expr === '0' && !'+-×/.' .includes(v)) ? v : expr + v; }
+      render();
+    };
+    pad.appendChild(b);
+  });
+  body.querySelector('#c-mode').onchange = (e) => { mode = e.target.value; render(); };
+  render();
+}
+
+/* ==========================================================================
+   2. Files (2819D39C: Sidebar + Tabs + Icon Grid + Real Right-Click 5-Icon Menu)
+   ========================================================================== */
+function appFiles(body) {
+  let cwd = '~/Devel';
+  const dirs = {
+    '~/Home': [{ n:'Devel', t:'d' },{ n:'Desktop', t:'d' },{ n:'y.txt', t:'f' }],
+    '~/Devel': [{ n:'CProj', t:'d' },{ n:'M4KK1', t:'d' },{ n:'PyProj', t:'d' },{ n:'y.txt', t:'f' },{ n:'a.tar.gz', t:'a' }],
+    '~/Desktop': [{ n:'Turing', t:'p' },{ n:'Files', t:'p' }]
+  };
+  body.innerHTML = `
+    <div class="fm-wrap">
+      <div class="fm-side">
+        <button class="fm-nav" data-d="~/Home">🏠 Home</button>
+        <button class="fm-nav active" data-d="~/Devel">💻 Devel</button>
+        <button class="fm-nav" data-d="~/Desktop">🖥 Desktop</button>
+        <div class="dd-sep"></div>
+        <button class="fm-nav" onclick="toast('Tag: Red')"><span style="width:8px;height:8px;border-radius:50%;background:#dc2626;display:inline-block;"></span> Red</button>
+        <button class="fm-nav" onclick="toast('Tag: Yellow')"><span style="width:8px;height:8px;border-radius:50%;background:#ca8a04;display:inline-block;"></span> Yellow</button>
+      </div>
+      <div class="fm-main">
+        <div class="fm-tabs"><div class="fm-tab" id="fm-tab-lbl">~/Devel</div><span style="padding:0 6px;color:var(--ink-3);">+ &nbsp; ∨</span></div>
+        <div class="fm-bar">
+          <button class="nc-icon-btn" id="fm-back">‹</button>
+          <button class="nc-icon-btn">›</button>
+          <button class="nc-icon-btn" onclick="toast('Refreshed')">↻</button>
+          <button class="nc-icon-btn">★</button>
+          <div class="fm-path" id="fm-path">~/Devel</div>
+        </div>
+        <div class="fm-grid" id="fm-grid"></div>
+      </div>
+    </div>`;
+  const grid = body.querySelector('#fm-grid'), path = body.querySelector('#fm-path'), tabLbl = body.querySelector('#fm-tab-lbl');
+  function render() {
+    path.textContent = cwd; tabLbl.textContent = cwd;
+    body.querySelectorAll('.fm-nav[data-d]').forEach(b => b.classList.toggle('active', b.dataset.d === cwd));
+    grid.innerHTML = '';
+    (dirs[cwd] || dirs['~/Devel']).forEach(it => {
+      const c = document.createElement('div'); c.className = 'fm-cell';
+      const ico = it.t === 'd' ? ICONS.files : it.t === 'a' ? ICONS.pkgmgr : ICONS.write;
+      const badge = it.n === 'a.tar.gz'
+        ? `<div style="font-size:9.5px;color:var(--accent-blue);margin-top:2px;">解压中 47%</div>
+           <div style="width:52px;height:3px;border-radius:99px;background:var(--input-bg);overflow:hidden;"><div style="height:100%;width:47%;background:var(--accent-blue);"></div></div>`
+        : '';
+      c.innerHTML = `<div style="width:40px;height:40px;">${ico}</div><span style="font-size:11.5px;">${it.n}</span>${badge}`;
+      c.ondblclick = () => { if (it.t === 'd' && dirs['~/' + it.n]) { cwd = '~/' + it.n; render(); } else toast(`Opened ${it.n}`); };
+      c.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); showFileCtx(e.clientX, e.clientY, it); };
+      grid.appendChild(c);
+    });
+  }
+  body.querySelectorAll('.fm-nav[data-d]').forEach(b => b.onclick = () => { cwd = b.dataset.d; render(); });
+  body.querySelector('#fm-back').onclick = () => { cwd = '~/Home'; render(); };
+  render();
+}
+function showFileCtx(x, y, it) {
+  const m = document.getElementById('ctx-menu');
+  m.style.left = Math.min(window.innerWidth - 210, x) + 'px';
+  m.style.top = Math.min(window.innerHeight - 210, y) + 'px';
+  m.innerHTML = `
+    <div class="ctx-5bar">
+      <button class="ctx-5btn" onclick="fileCtxAct('剪切','${it.n}')"><span>✂</span><span>剪切</span></button>
+      <button class="ctx-5btn" onclick="fileCtxAct('复制','${it.n}')"><span>📋</span><span>复制</span></button>
+      <button class="ctx-5btn" onclick="fileCtxAct('Bypass','${it.n}')"><span>⚡</span><span>Bypass</span></button>
+      <button class="ctx-5btn" onclick="fileCtxAct('删除','${it.n}')"><span>🗑</span><span>删除</span></button>
+      <button class="ctx-5btn" onclick="fileCtxAct('重命名','${it.n}')"><span>✎</span><span>重命名</span></button>
+    </div>
+    <button class="dd-row" onclick="fileCtxAct('打开','${it.n}')"><span>打开</span><span>›</span></button>
+    <button class="dd-row" onclick="fileCtxInstall('${it.n}')"><span>Install</span><span></span></button>
+    <button class="dd-row" onclick="fileCtxAct('Extract','${it.n}')"><span>Extract</span><span>›</span></button>
+    <button class="dd-row" onclick="fileCtxAct('Open as...','${it.n}')"><span>Open as...</span><span>›</span></button>`;
+  m.classList.add('open');
+}
+function fileCtxAct(a, n) {
+  document.getElementById('ctx-menu').classList.remove('open');
+  if (a === 'Bypass') { document.getElementById('bp-file-name').textContent = n; toggleBypass(true); }
+  else toast(`${a}: ${n}`);
+}
+function fileCtxInstall(n) {
+  document.getElementById('ctx-menu').classList.remove('open');
+  OS.queue.scheduled.unshift({ name:n, size:'14MB' });
+  openApp('stacks', { tab:'queue' });
+}
+
+/* ==========================================================================
+   3. Settings 2nd-Gen Storage (2819D39C: Standing 3D Cylinders NVMe 0 & SATA 1)
+   ========================================================================== */
+function appSettings(body) {
+  let tab = 'storage';
+  body.innerHTML = `
+    <div class="st-wrap">
+      <div class="st-side">
+        <div style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:9px;background:var(--glass-strong);border:1px solid var(--border-soft);margin-bottom:6px;">
+          <span>👤</span><b>User</b>
+        </div>
+        <button class="fm-nav active" data-st="storage">💾 Storage</button>
+        <button class="fm-nav" data-st="disk">🗄 Disk Utility</button>
+        <button class="fm-nav" data-st="wp">🎞 Dynamic Wallpaper</button>
+        <button class="fm-nav" data-st="theme">◐ Appearance</button>
+      </div>
+      <div class="st-main" id="st-main"></div>
+    </div>`;
+  const main = body.querySelector('#st-main');
+  function render() {
+    body.querySelectorAll('[data-st]').forEach(b => b.classList.toggle('active', b.dataset.st === tab));
+    if (tab === 'storage') {
+      main.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;"><span style="font-size:18px;">💾</span><h3 style="margin:0;">Storage</h3></div>
+        <div style="display:flex;gap:26px;align-items:flex-end;margin-bottom:22px;">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+            <div class="cyl-v"><div class="cyl-v-fill" style="height:64%;"></div><div class="cyl-v-cap"></div></div>
+            <span style="font-weight:600;font-size:12px;">NVMe 0</span>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+            <div class="cyl-v"><div class="cyl-v-fill" style="height:38%;background:linear-gradient(90deg,#64748b,#94a3b8);"></div><div class="cyl-v-cap"></div></div>
+            <span style="font-weight:600;font-size:12px;">SATA 1</span>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+            <div class="cyl-v"><div class="cyl-v-fill" style="height:21%;background:linear-gradient(90deg,#0d9488,#2dd4bf);"></div><div class="cyl-v-cap"></div></div>
+            <span style="font-weight:600;font-size:12px;">USB 2</span>
+          </div>
+        </div>
+        ${[['Programs - 127 GB', 66],['Downloads - 114 GB', 58],['Files - 47 GB', 28]].map(([l, w]) => `
+          <div style="margin-bottom:10px;">
+            <div style="font-size:12px;margin-bottom:4px;">${l}</div>
+            <div style="height:8px;border-radius:99px;background:var(--input-bg);overflow:hidden;">
+              <div style="height:100%;width:${w}%;background:var(--ink);border-radius:99px;"></div>
+            </div>
+          </div>`).join('')}`;
+    } else if (tab === 'disk') {
+      main.innerHTML = `<h3 style="margin:0 0 12px;">Disk Utility · 分区</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${[['NVMe 0 · 1TB','YAFS  /  (root)', 62],['NVMe 0 · 1TB','YAFS  /home', 25],['SATA 1 · 512GB','YAFS  /Devel', 41],['USB 2 · 64GB','FAT32  /mnt/usb', 13]].map(([d,p,w]) => `
+            <div style="padding:9px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border-soft);">
+              <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;"><span>${d}</span><span>${p}</span></div>
+              <div style="height:7px;border-radius:99px;background:var(--input-bg);margin-top:7px;overflow:hidden;"><div style="height:100%;width:${w}%;background:var(--accent-teal);border-radius:99px;"></div></div>
+            </div>`).join('')}
+        </div>`;
+    } else if (tab === 'wp') {
+      main.innerHTML = `<h3 style="margin:0 0 10px;">Dynamic Wallpaper (.mp4 / 实时动态)</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          ${[['mist','Frosted Mist (Default)'],['wave','Cyan Motion Wave'],['mp4','Dynamic .mp4 Loop']].map(([k,n]) =>
+            `<button class="ab-btn ${OS.wallpaper===k?'primary':''}" onclick="OS.wallpaper='${k}';toast('Wallpaper: ${n}');this.parentElement.querySelectorAll('.ab-btn').forEach(x=>x.classList.remove('primary'));this.classList.add('primary');">${n}</button>`
+          ).join('')}
+        </div>`;
+    } else {
+      main.innerHTML = `<h3 style="margin:0 0 12px;">Appearance</h3>
+        <div style="display:flex;gap:10px;">
+          <button class="ab-btn ${OS.theme==='light'?'primary':''}" onclick="toggleTheme('light')">浅色毛玻璃 (Light)</button>
+          <button class="ab-btn ${OS.theme==='dark'?'primary':''}" onclick="toggleTheme('dark')">深色模式 (Dark)</button>
+        </div>
+        <h4 style="margin:18px 0 8px;font-size:12.5px;">图标配色 · 4P1 版本</h4>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${[['main','main · 深绿+黄点'],['ahead','ahead · 蓝+橙'],['private','private · 紫+黄'],['legacy','legacy · 灰+红']]
+            .map(([k,n]) => `<button class="ab-btn ${OS.edition===k?'primary':''}" onclick="setEdition('${k}')">${n}</button>`).join('')}
+        </div>
+        <div style="font-size:11px;color:var(--ink-2);margin-top:8px;">切换后 Turing 等图标主体与中心点颜色随版本变化。</div>`;
+    }
+  }
+  body.querySelectorAll('[data-st]').forEach(b => b.onclick = () => { tab = b.dataset.st; render(); });
+  render();
+}
+
+/* ==========================================================================
+   4. Player (959E614F: 3rd-Gen Spinning Vinyl Turntable + 2nd-Gen Coverflow Toggle)
+   ========================================================================== */
+function appPlayer(body) {
+  let gen = 3; // 3 = Turntable (LATEST), 2 = Coverflow
+  body.innerHTML = `
+    <div class="pl-wrap">
+      <div class="pl-side" id="pl-side">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0 4px 6px;">
+          <b style="font-size:12px;">Playlist</b>
+          <button class="nc-icon-btn" onclick="document.getElementById('pl-side').classList.add('collapsed')">‹</button>
+        </div>
+        <div id="pl-list"></div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:12px 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="nc-icon-btn" title="Show Playlist" onclick="document.getElementById('pl-side').classList.remove('collapsed')">≡</button>
+            <b id="pl-title">${OS.tracks[OS.trackIdx].title}</b>
+          </div>
+          <button class="ab-btn" id="pl-gen-btn" style="width:auto;padding:3px 10px;font-size:11px;">切换 2nd-Gen Coverflow</button>
+        </div>
+        <div id="pl-stage" style="flex:1;display:flex;align-items:center;justify-content:center;"></div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="range" id="pl-prog" min="0" max="100" value="42" style="flex:1;">
+            <span id="pl-time" style="font-family:var(--mono);font-size:11px;">1:52</span>
+          </div>
+          <div style="display:flex;justify-content:center;gap:8px;">
+            <button class="nc-icon-btn" onclick="playerPrev()">⏮</button>
+            <button class="nc-icon-btn" onclick="seekTrack(-10)">◁</button>
+            <button class="nc-icon-btn" id="pl-play" onclick="playerToggle()" style="font-weight:700;">⏸</button>
+            <button class="nc-icon-btn" onclick="seekTrack(10)">▷</button>
+            <button class="nc-icon-btn" onclick="playerNext()">⏭</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const list = body.querySelector('#pl-list'), stage = body.querySelector('#pl-stage'), gbtn = body.querySelector('#pl-gen-btn');
+  OS.tracks.forEach((t, i) => {
+    const b = document.createElement('button');
+    b.className = 'fm-nav' + (i === OS.trackIdx ? ' active' : '');
+    b.textContent = t.title.split(' - ')[0];
+    b.onclick = () => { OS.trackIdx = i; OS.trackSec = 0; OS.playing = true; syncPlayer(); renderStage(); };
+    list.appendChild(b);
+  });
+  body.querySelector('#pl-prog').oninput = (e) => { OS.trackSec = (e.target.value / 100) * OS.tracks[OS.trackIdx].dur; syncPlayer(); };
+  function renderStage() {
+    if (gen === 3) {
+      gbtn.textContent = '切换 2nd-Gen Coverflow';
+      stage.innerHTML = `
+        <div style="position:relative;width:205px;height:196px;display:flex;align-items:center;justify-content:center;">
+          <div class="vinyl ${OS.playing?'':'paused'}" id="pl-vinyl">
+            <div style="width:62px;height:62px;border-radius:50%;background:#111827;border:1.5px solid rgba(255,255,255,0.28);display:flex;align-items:center;justify-content:center;">
+              <svg viewBox="0 0 60 60" width="40" height="40">
+                <polygon points="30,10 10,46 50,46" fill="none" stroke="#fff" stroke-width="2.4"/>
+                <line x1="4" y1="32" x2="21" y2="28" stroke="#fff" stroke-width="1.8"/>
+                <line x1="39" y1="28" x2="56" y2="24" stroke="#f87171" stroke-width="1.6"/>
+                <line x1="39" y1="30" x2="56" y2="30" stroke="#facc15" stroke-width="1.6"/>
+                <line x1="39" y1="32" x2="56" y2="36" stroke="#38bdf8" stroke-width="1.6"/>
+              </svg>
+            </div>
+          </div>
+          <svg class="tonearm" id="pl-arm" viewBox="0 0 64 126">
+            <circle cx="48" cy="16" r="9" fill="#94a3b8" stroke="#334155" stroke-width="2"/>
+            <path d="M48 16 L40 90 L22 108" stroke="#64748b" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+            <rect x="14" y="102" width="13" height="8" rx="2" transform="rotate(-35 20 106)" fill="#111827"/>
+          </svg>
+        </div>`;
+      syncPlayer();
+    } else {
+      gbtn.textContent = '切换 3rd-Gen 唱片机';
+      stage.innerHTML = `<div style="display:flex;align-items:center;gap:10px;perspective:650px;" onwheel="event.preventDefault();if(event.deltaY>0)playerNext();else playerPrev();this.dispatchEvent(new Event('re',{bubbles:true}))">
+        ${OS.tracks.map((t, i) => {
+          const off = i - OS.trackIdx;
+          return `<div onclick="OS.trackIdx=${i};OS.trackSec=0;syncPlayer();this.dispatchEvent(new Event('re',{bubbles:true}))"
+            style="position:relative;width:104px;height:104px;border-radius:10px;background:#1e2430;color:#fff;border:1.5px solid var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;transform:rotateY(${-off*26}deg) scale(${off===0?1.12:0.84});transition:all .28s;">
+            ${off===0 && OS.playing ? `<div style="position:absolute;top:-16px;width:72px;height:36px;border-radius:72px 72px 0 0;background:#111;z-index:-1;"></div>` : ''}
+            <div style="font-size:20px;">△</div><div style="font-size:10.5px;margin-top:4px;">${t.title.split(' - ')[0]}</div>
+          </div>`;
+        }).join('')}</div>`;
+    }
+  }
+  stage.addEventListener('re', renderStage);
+  gbtn.onclick = () => { gen = gen === 3 ? 2 : 3; renderStage(); };
+  renderStage();
+}
+
+/* ==========================================================================
+   5. Autonomous (B2A8B114: Left Task 1/2/3 + <, Right Vertical Blueprint Canvas)
+   ========================================================================== */
+function appAutonomous(body) {
+  let ti = 0;
+  const tasks = [
+    { name:'Task 1', nodes:[{id:'s',t:'Start Trigger',x:190,y:24},{id:'a',t:'Stop',x:56,y:150},{id:'b',t:'Working',x:190,y:150},{id:'c',t:'Activate',x:324,y:150}], edges:[['s','a'],['s','b'],['s','c']] },
+    { name:'Task 2', nodes:[{id:'s',t:'Start Trigger',x:190,y:24},{id:'a',t:'Working',x:115,y:150},{id:'b',t:'Activate',x:265,y:150}], edges:[['s','a'],['s','b']] },
+    { name:'Task 3', nodes:[{id:'s',t:'Start Trigger',x:190,y:24},{id:'a',t:'Activate',x:190,y:150}], edges:[['s','a']] }
+  ];
+  body.innerHTML = `
+    <div class="au-wrap">
+      <div class="au-side" id="au-side">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0 4px 4px;">
+          <b style="font-size:11.5px;">Tasks</b>
+          <button class="nc-icon-btn" onclick="document.getElementById('au-side').classList.add('collapsed')">‹</button>
+        </div>
+        <div id="au-list"></div>
+        <button class="ab-btn primary" id="au-run" style="margin-top:auto;font-size:11.5px;">▶ Run</button>
+      </div>
+      <div class="au-canvas">
+        <button class="nc-icon-btn" style="position:absolute;top:8px;left:8px;z-index:6;" onclick="document.getElementById('au-side').classList.remove('collapsed')">≡</button>
+        <svg id="au-svg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></svg>
+        <div id="au-nodes"></div>
+      </div>
+    </div>`;
+  const list = body.querySelector('#au-list'), svg = body.querySelector('#au-svg'), box = body.querySelector('#au-nodes');
+  function draw() {
+    const t = tasks[ti];
+    let paths = t.edges.map(([u, v]) => {
+      const a = t.nodes.find(n => n.id === u), b = t.nodes.find(n => n.id === v);
+      const x1 = a.x + 48, y1 = a.y + 30, x2 = b.x + 48, y2 = b.y;
+      const my = (y1 + y2) / 2;
+      return `<path d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}" fill="none" stroke="var(--ink-2)" stroke-width="1.8"/>`;
+    });
+    // Output wires going down from bottom nodes (exact B2A8B114 sketch!)
+    t.nodes.filter(n => n.id !== 's').forEach(n => {
+      const x = n.x + 48, y = n.y + 30;
+      paths.push(`<path d="M${x},${y} C${x},${y+45} ${x-20},${y+55} ${x-20},${y+95}" fill="none" stroke="var(--ink-3)" stroke-width="1.4"/>`);
+      paths.push(`<path d="M${x},${y} C${x},${y+45} ${x+20},${y+55} ${x+20},${y+95}" fill="none" stroke="var(--ink-3)" stroke-width="1.4"/>`);
+    });
+    svg.innerHTML = paths.join('');
+  }
+  function render() {
+    list.innerHTML = '';
+    tasks.forEach((t, i) => {
+      const b = document.createElement('button');
+      b.className = 'fm-nav' + (i === ti ? ' active' : '');
+      b.textContent = t.name; b.onclick = () => { ti = i; render(); };
+      list.appendChild(b);
+    });
+    box.innerHTML = '';
+    tasks[ti].nodes.forEach(n => {
+      const el = document.createElement('div'); el.className = 'au-node';
+      el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; el.textContent = n.t;
+      el.onmousedown = (e) => {
+        e.stopPropagation();
+        const sx = e.clientX, sy = e.clientY, ox = n.x, oy = n.y;
+        const mv = (ev) => { n.x = ox + ev.clientX - sx; n.y = oy + ev.clientY - sy; el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; draw(); };
+        const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+      };
+      box.appendChild(el);
+    });
+    draw();
+  }
+  body.querySelector('#au-run').onclick = () => {
+    const els = Array.from(box.querySelectorAll('.au-node'));
+    els.forEach((el, i) => setTimeout(() => { els.forEach(x => x.classList.remove('lit')); el.classList.add('lit'); }, i * 280));
+  };
+  render();
+}
+
+/* ==========================================================================
+   6. Saves (B2A8B114: On/Off + 3D Time-Machine Stack + bottom-left ts + bottom-right Changes)
+   ========================================================================== */
+function appSaves(body) {
+  let on = true, idx = 0;
+  const snaps = [
+    { ts:'2027 7/27, 11:45:14', ch:['[+] Opened About','[-] Delete 6 bit','[-] Remove 1 Program'] },
+    { ts:'2027 7/27, 11:30:02', ch:['[+] Saved y.txt','[+] Compiled a.tar.gz','[~] Updated .lf'] },
+    { ts:'2027 7/27, 10:42:18', ch:['[+] Opened Player','[+] Autonomous Active','[~] Wallpaper Mist'] }
+  ];
+  body.innerHTML = `
+    <div class="sv-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <button class="ab-btn primary" id="sv-onoff" style="width:auto;padding:4px 14px;">On / Off</button>
+        <div style="display:flex;gap:6px;">
+          <button class="ab-btn" id="sv-prev" style="width:auto;padding:4px 10px;">Earlier</button>
+          <button class="ab-btn" id="sv-next" style="width:auto;padding:4px 10px;">Newer</button>
+        </div>
+      </div>
+      <div class="sv-stack" id="sv-stack"></div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;border-top:1px solid var(--border-soft);padding-top:8px;">
+        <div id="sv-ts" style="font-family:var(--mono);font-size:12px;font-weight:700;">2027 7/27, 11:45:14</div>
+        <div id="sv-ch" style="font-family:var(--mono);font-size:11px;text-align:left;line-height:1.5;"></div>
+      </div>
+    </div>`;
+  const st = body.querySelector('#sv-stack'), ts = body.querySelector('#sv-ts'), ch = body.querySelector('#sv-ch');
+  function render() {
+    st.innerHTML = '';
+    snaps.forEach((s, i) => {
+      const d = i - idx;
+      const f = document.createElement('div'); f.className = 'sv-frame';
+      if (d < 0) { f.style.opacity = '0'; f.style.pointerEvents = 'none'; f.style.transform = 'translateY(30px) scale(1.08)'; }
+      else { f.style.transform = `translateY(${-d*20}px) translateZ(${-d*60}px) scale(${1-d*0.07})`; f.style.zIndex = 10 - d; f.style.opacity = String(1 - d * 0.22); }
+      f.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:10px;color:var(--ink-3);border-bottom:1px solid var(--border-soft);padding-bottom:4px;"><span>|V| Window Files Desktop</span><span>${s.ts.split(', ')[1]}</span></div>
+        <div style="margin-top:24px;display:flex;flex-direction:column;align-items:center;gap:6px;"><div style="width:46px;height:36px;">${logoSVG('currentColor')}</div><b style="font-size:12px;">M4KK1</b></div>`;
+      f.onclick = () => { idx = i; render(); };
+      st.appendChild(f);
+    });
+    ts.textContent = snaps[idx].ts;
+    ch.innerHTML = `<b>Changes:</b><br>` + snaps[idx].ch.join('<br>');
+  }
+  body.querySelector('#sv-onoff').onclick = function() { on = !on; this.classList.toggle('primary', on); toast(`Saves: ${on?'On':'Off'}`); };
+  body.querySelector('#sv-prev').onclick = () => { idx = Math.min(snaps.length - 1, idx + 1); render(); };
+  body.querySelector('#sv-next').onclick = () => { idx = Math.max(0, idx - 1); render(); };
+  render();
+}
+
+/* ==========================================================================
+   7. Stacks Installer (788234A1 & 7B40EA2F: Both 8-Step OS Wizard + In-System Queue)
+   ========================================================================== */
+function appStacks(body, opts = {}) {
+  let tab = opts.tab || 'queue', step = 0;
+  const steps = ['Language','Location','Keyboard','Partition & Encrypt','Net & Mirrors','User','Install','Done'];
+  body.innerHTML = `
+    <div style="display:flex;flex-direction:column;height:100%;">
+      <div style="display:flex;gap:6px;padding:7px 10px;border-bottom:1px solid var(--border-soft);background:var(--surface);">
+        <button class="ab-btn" id="sk-q" style="width:auto;padding:4px 12px;">安装器 (系统内)</button>
+        <button class="ab-btn" id="sk-w" style="width:auto;padding:4px 12px;">系统安装向导 (8步)</button>
+      </div>
+      <div id="sk-body" style="flex:1;display:flex;overflow:auto;"></div>
+    </div>`;
+  const sb = body.querySelector('#sk-body');
+  function render() {
+    body.querySelector('#sk-q').classList.toggle('primary', tab === 'queue');
+    body.querySelector('#sk-w').classList.toggle('primary', tab === 'wizard');
+    if (tab === 'queue') {
+      sb.innerHTML = `<div style="flex:1;padding:18px 22px;display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <div style="width:36px;height:36px;">${ICONS.demos}</div>
+          <div style="flex:1;">
+            <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:5px;"><span>Now installing: ${OS.queue.cur.name}</span><span>${OS.queue.cur.pct}%</span></div>
+            <div style="height:7px;border-radius:99px;background:var(--input-bg);overflow:hidden;"><div style="height:100%;width:${OS.queue.cur.pct}%;background:var(--ink);"></div></div>
+          </div>
+        </div>
+        <div><b>Scheduled: (${OS.queue.scheduled.length})</b>
+          ${OS.queue.scheduled.map(s => `<div style="padding:7px 10px;margin-top:5px;border-radius:8px;background:var(--surface);display:flex;justify-content:space-between;"><span>${s.name}</span><span style="color:var(--ink-2);">${s.size}</span></div>`).join('')}
+        </div>
+        <div><b>Completed: (17)</b>
+          ${OS.queue.completed.map(c => `<div style="padding:7px 10px;margin-top:5px;border-radius:8px;background:var(--surface);display:flex;justify-content:space-between;"><span>${c.name}</span><span style="color:var(--ink-2);">${c.size}</span></div>`).join('')}
+        </div>
+      </div>`;
+    } else {
+      sb.innerHTML = `
+        <div style="width:162px;border-right:1px solid var(--border-soft);padding:10px 8px;background:var(--surface);display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="display:flex;flex-direction:column;gap:3px;">
+            ${steps.map((s, i) => `<button class="fm-nav ${i===step?'active':''}" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${i}}))">${i+1}. ${s}</button>`).join('')}
+          </div>
+          <div style="width:42px;height:34px;margin-top:8px;">${logoSVG('currentColor')}</div>
+        </div>
+        <div style="flex:1;padding:16px 20px;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <h3 style="margin:0 0 10px;">${steps[step]}</h3>
+            ${step === 0 ? `
+              <div style="padding:14px;border-radius:10px;background:var(--surface);line-height:1.7;">
+                <div style="font-size:12px;color:var(--ink-2);margin-bottom:10px;">Select your language / 选择安装语言</div>
+                ${['English','简体中文 (Chinese Simplified)','繁體中文 (Chinese Traditional)'].map((l,i) => `
+                  <button class="fm-nav ${i===0?'active':''}" onclick="this.parentNode.querySelectorAll('.fm-nav').forEach(x=>x.classList.remove('active'));this.classList.add('active');">${l}</button>`).join('')}
+              </div>
+            ` : step === 1 ? `
+              <div style="height:180px;border-radius:10px;border:1px solid var(--border);background:var(--surface);display:flex;align-items:center;justify-content:center;">
+                <svg viewBox="0 0 400 170" width="100%" height="100%">
+                  <path d="M35,55 Q95,28 145,60 T215,50 T315,44 T365,80 L345,126 Q290,116 260,136 T170,126 T75,134 Z" fill="rgba(15,23,42,0.09)" stroke="var(--ink-2)" stroke-width="1.2"/>
+                  <circle cx="305" cy="78" r="5" fill="#dc2626"/>
+                  <text x="242" y="68" fill="var(--ink)" font-size="11.5" font-weight="700">Asia, Shanghai</text>
+                </svg>
+              </div>
+              <div style="margin-top:8px;font-size:12px;">Asia, Shanghai</div>
+            ` : step === 3 ? `
+              <div style="margin:12px 0;">
+                <div class="cyl-h"><div class="cyl-h-fill" style="width:16.2%;"></div></div>
+                <div style="font-size:12px;margin-top:8px;font-family:var(--mono);">Total 1TB - Used 162GB</div>
+                <div style="display:flex;gap:14px;margin-top:12px;">
+                  <div style="padding:8px 12px;border-radius:9px;border:1px solid var(--border);background:var(--glass-strong);"><b>NVMe 0 - 1TB</b></div>
+                  <div style="padding:8px 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface);">SATA 0 - 512GB</div>
+                </div>
+              </div>
+            ` : `<div style="padding:14px;border-radius:10px;background:var(--surface);color:var(--ink-2);line-height:1.6;">Step ${step+1}/8: ${steps[step]}</div>`}
+          </div>
+          <div style="display:flex;justify-content:space-between;margin-top:12px;">
+            <button class="ab-btn" style="width:90px;" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${Math.max(0,step-1)}}))">Back</button>
+            <button class="ab-btn primary" style="width:90px;" onclick="this.dispatchEvent(new CustomEvent('ws',{bubbles:true,detail:${Math.min(7,step+1)}}))">${step===7?'Done':'Next'}</button>
+          </div>
+        </div>`;
+    }
+  }
+  sb.addEventListener('ws', (e) => { step = e.detail; render(); });
+  body.querySelector('#sk-q').onclick = () => { tab = 'queue'; render(); };
+  body.querySelector('#sk-w').onclick = () => { tab = 'wizard'; render(); };
+  render();
+}
+
+/* ==========================================================================
+   8. Turing, PkgMgr, Terminal
+   ========================================================================== */
+function appTuring(body) {
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;">
+    <div style="display:flex;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border-soft);background:var(--surface);">
+      <select style="padding:3px 7px;border-radius:6px;border:1px solid var(--border);background:var(--glass-strong);color:var(--ink);font-size:11.5px;">
+        <option>Turing</option><option>Turing Ahead</option><option>Turing Nightly</option><option>Turing LTS</option>
+      </select>
+      <input value="m4kk1://start" style="flex:1;padding:4px 10px;border-radius:7px;border:1px solid var(--border-soft);background:var(--glass-strong);color:var(--ink);font-family:var(--mono);font-size:12px;">
+    </div>
+    <div style="padding:24px;"><h3>Turing Browser</h3><p style="color:var(--ink-2);">4 Release Channels: Turing / Turing Ahead / Turing Nightly / Turing LTS (1-year cycle).</p></div>
+  </div>`;
+}
+function appPcc(body) {
+  body.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;font-family:var(--mono);">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border-soft);background:var(--surface);">
+      <b style="font-family:var(--font);">Pcc · Self-hosting Compiler</b>
+      <span style="font-size:11px;color:var(--ink-2);">stage 3 · bootstrap</span>
+    </div>
+    <div style="flex:1;padding:14px 18px;overflow:auto;line-height:1.8;" class="selectable">
+      <div style="color:var(--ink-2);font-size:11.5px;margin-bottom:8px;">$ pcc -v</div>
+      <div>pcc 1.1.2 (M4KK1 self-hosted) i386</div>
+      <div>target: m4kk1-elf · libc: musl-derived</div>
+      <div style="margin-top:10px;color:var(--ink-2);font-size:11.5px;">$ pcc -o hello hello.c &amp;&amp; ./hello</div>
+      <div style="color:var(--accent-green);">hello, m4kk1 ✓</div>
+      <div style="margin-top:14px;padding:10px 12px;border-radius:9px;background:var(--surface);font-size:11.5px;">
+        自举链：stage1(host gcc) → stage2 → stage3(self-hosted)。<br>
+        输出格式 <b>.prog</b>，源码 <b>.tar.gz / .tar.xz</b>。
+      </div>
+    </div>
+  </div>`;
+}
+function appPkgMgr(body) {
+  body.innerHTML = `<div style="padding:14px 18px;display:flex;flex-direction:column;gap:10px;overflow:auto;">
+    <b>PkgMgr · 第 I–IV 层生态</b>
+    <div style="font-size:11.5px;color:var(--ink-2);">应用格式: <code>.prog</code> · 源码: <code>.tar.gz/.tar.xz</code> · 脚本: <code>.4sh</code> · 动态库: <code>.lf</code></div>
+    <div style="padding:9px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border-soft);font-size:11.5px;line-height:1.8;">
+      <b>安装方式</b><br>
+      1. PkgMgr 命令行: <code>pkgmgr -i &lt;pkg&gt;</code><br>
+      2. 双击编译好的 <code>.prog</code> 文件直接安装<br>
+      3. 右键 <code>.tar.gz / .tar.xz</code> 用编译器安装（含 install.4sh），或 <code>pkgmgr -ic ./.configure</code>
+    </div>
+    ${[['第 I 层','Files, Preference, Terminal, Disk Utility, Resources, Player, Calendar, Clock, Calculator, Stacks, Mail'],
+       ['第 II 层','PkgMgr, Recorder, Albums, Papers, Fonts, Saves, Autonomous, Cylinder, Todo'],
+       ['第 III 层','Write, Demos, Charts, Notes, Altr, Turing, OpenJDK/JRE, Python, Node.js, Go, Rust, Zig, Swift, CCF'],
+       ['第 IV 层','M²Ovie']].map(([t,l]) => `<div style="padding:9px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border-soft);"><b>${t}</b><div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">${l}</div></div>`).join('')}
+  </div>`;
+}
+function appTerm(body) {
+  body.innerHTML = `<div style="flex:1;background:#11151d;color:#e5e7eb;font-family:var(--mono);font-size:12px;padding:12px;overflow:auto;" class="selectable">
+    <div>M4KK1 m4sh — 1.1.2 build 1022</div>
+    <div id="t-out"></div>
+    <div style="display:flex;gap:6px;margin-top:4px;"><span>user@m4kk1:~/Devel$</span><input id="t-in" style="flex:1;background:none;border:none;color:#fff;outline:none;font-family:inherit;font-size:inherit;"></div>
+  </div>`;
+  const o = body.querySelector('#t-out'), i = body.querySelector('#t-in');
+  i.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    const c = i.value.trim(); i.value = '';
+    const d = document.createElement('div');
+    d.textContent = `$ ${c} -> ${c==='ls'?'CProj  M4KK1  PyProj  y.txt  a.tar.gz':c==='uname'?'M4KK1 1.1.2 build 1022':'ok'}`;
+    o.appendChild(d);
+  };
+}
+
+/* ==========================================================================
+   Global Shortcuts & Clean Initialization (100% Pure 05376D93 Desktop 1)
+   ========================================================================== */
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeOverlays(); toggleAbout(false); toggleGuide(false); return; }
+  const sys = e.metaKey || (e.ctrlKey && e.altKey);
+  if (sys && e.key.toLowerCase() === 'd' && e.shiftKey) { e.preventDefault(); togglePeekDesktop(); }
+  else if (sys && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleShowDesktop(); }
+  else if (sys && e.code === 'Space') { e.preventDefault(); cycleOverview(); }
+  else if (sys && e.key.toLowerCase() === 'l') { e.preventDefault(); openLock(); }
+  else if (sys && e.key.toLowerCase() === 'n') { e.preventDefault(); toggleNotif(); }
+  else if (sys && e.key.toLowerCase() === 'r') { e.preventDefault(); toggleLaunchpad(); }
+  else if (sys && e.key.toLowerCase() === 'z') { e.preventDefault(); toggleBypass(); }
+  else if (sys && e.key === 'Tab') { e.preventDefault(); toggleCoverflow(); }
+  else if (e.altKey && e.key === 'Tab') { e.preventDefault(); toggleAltTab(); }
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('#mb-dropdown') && !e.target.closest('#menubar')) { document.getElementById('mb-dropdown').classList.remove('open'); openMenuName = null; }
+  if (!e.target.closest('#control-center') && !e.target.closest('#mb-cc')) toggleCC(false);
+  if (!e.target.closest('#notif-center') && !e.target.closest('#mb-notif') && !e.target.closest('#mb-clock')) toggleNotif(false);
+  if (!e.target.closest('#ctx-menu')) document.getElementById('ctx-menu').classList.remove('open');
+});
+
+function init() {
+  document.getElementById('boot-logo-slot').innerHTML = logoSVG('currentColor');
+  document.getElementById('mb-logo').innerHTML = `<div style="width:19px;height:14px;">${logoSVG('currentColor')}</div>`;
+  document.getElementById('about-logo').innerHTML = logoSVG('currentColor');
+  document.querySelectorAll('[data-ico]').forEach(el => { el.innerHTML = ICONS[el.dataset.ico] || ''; });
+  updateClock(); renderBattery(); renderBatBar(); initWave();
+
+  // Keep Desktop 1 100% pure & uncluttered (exact 05376D93 top sketch!);
+  // populate Desktops 2-4 so 2x2 Overview, Coverflow & Alt+Tab Pill work immediately.
+  openApp('files', { desktop: 1, x: 96, y: 34 });
+  openApp('calculator', { desktop: 2, x: 110, y: 42 });
+  openApp('autonomous', { desktop: 2, x: 420, y: 120 });
+  openApp('player', { desktop: 3, x: 140, y: 48 });
+  switchDesktop(0);
+  syncPlayer();
+  replayBoot();
+}
+init();
+</script>
+</body>
+</html>

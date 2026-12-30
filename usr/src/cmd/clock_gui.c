@@ -24,7 +24,7 @@ char cwd[256] = "/";
 #define CLK_W   268
 #define CLK_H   120
 
-#define CLK_MB_ADDR   0x00640000u
+#define CLK_MB_ADDR   0x04043000u
 #define CLK_MB_MAGIC  0x434C4B31u   /* "CLK1" */
 
 #define CLK_MAX_ALARMS 4
@@ -36,7 +36,6 @@ struct clk_alarm {
 	uint32_t ring_end; /* uptime ms deadline while ringing   */
 };
 
-static uint32_t clk_buf[CLK_W * CLK_H];
 
 static struct ga_app app = {
     .w = CLK_W, .h = CLK_H,
@@ -70,7 +69,7 @@ static void ser_alarm(const char *tag, int hh, int mm)
 void _start(void)
 {
     ser_puts("[CLOCK] starting\n");
-    app.buf = clk_buf;    /* required: ga_init publishes it as the
+    app.buf = ga_surface_pixels(CLK_W, CLK_H);    /* required: ga_init publishes it as the
                            * surface buffer_ptr (focus poll keys
                            * on a non-zero value) */
     if (ga_init(&app) != 0) {

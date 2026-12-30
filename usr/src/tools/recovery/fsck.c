@@ -89,7 +89,8 @@ void _start(void)
 {
     int errors = 0;
 
-    ser_puts("fsck: M4KK1 recovery filesystem check\n");
+    ser_puts("fsck: M4KK1 recovery boot-file & YAFS telemetry check\n");
+    ser_puts("fsck: scope=boot-files, /bin, /export/cfg, /proc/yafs_blocks\n");
     ser_puts("----------------------------------------\n");
 
     if (check_dir("/") < 0) errors++;
@@ -98,6 +99,7 @@ void _start(void)
 
     if (check_file("/export/cfg/passwd.db") < 0) errors++;
     if (check_file("/export/cfg/groups.db") < 0) errors++;
+    if (check_file("/proc/yafs_blocks") < 0) errors++;
     if (check_file("/export/cfg/timezone") < 0) errors++;
 
     {

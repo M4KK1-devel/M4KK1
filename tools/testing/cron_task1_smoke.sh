@@ -18,7 +18,7 @@ SMOKE_LOG="logs/qemu_smoke_${TS}.log"
 echo "ISO: $ISO"
 echo "smoke log: $SMOKE_LOG"
 
-timeout 120 qemu-system-i386 -cdrom "$ISO" -m 512 -vga std \
+timeout 120 qemu-system-i386 -cdrom "$ISO" -m 2048 -vga std \
 	-serial file:"$REPO/$SMOKE_LOG" -display none -no-reboot \
 	>/tmp/qemu_err.out 2>&1
 echo "qemu exit: $?"

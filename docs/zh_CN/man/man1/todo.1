@@ -1,0 +1,12 @@
+.TH TODO 1 "Build 23" "M4KK1 0.0.1" "4P1"
+.SH 名称
+todo \- 待办事项管理与全源码 TODO 聚合扫描
+.SH 概要
+.B todo
+[\fBlist\fR | \fBadd\fR \fI内容\fR | \fBscan\fR [\fI目录\fR] | \fBclear\fR]
+.SH 描述
+维护 \fI/etc/todo.db\fR 中的个人待办事项，并提供 \fBtodo scan\fR 遍历目录下所有源码文件（\fI.c/.h/.4sh/.asm/.md/.txt\fR），集中提取其中的 \fBTODO\fR 标记及行号。
+.SH 参见
+.BR m4sh (1),
+.BR pkgmgr (1),
+.BR grep (1)

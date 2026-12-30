@@ -44,5 +44,5 @@ echo
 # 注意：不能用 -nographic，它与 -serial stdio 都会抢占 stdio，QEMU 会报
 #   "-serial stdio: cannot use stdio by multiple character devices"
 # 并直接退出。这里显式关掉显示与监控，只把串口留在 stdio。
-exec "$QEMU" -cdrom "$ISO" -m 512 -no-reboot \
+exec "$QEMU" -cdrom "$ISO" -m 2048 -no-reboot \
      -display none -serial stdio -monitor none "$@"

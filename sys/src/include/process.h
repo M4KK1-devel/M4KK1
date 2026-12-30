@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <namespace.h>
 #include <signal.h>
+#include <passby.h>
 
 typedef int32_t pid_t;
 typedef uint32_t uid_t;
@@ -25,6 +26,7 @@ typedef uint32_t gid_t;
 /* ── State Tag Bitmask (replaces old M4K_PROC_RUNNING/READY/BLOCKED/TERMINATED) ── */
 
 /* Scheduling class (exactly one SHALL be set for a live process) */
+#ifndef M4K_SCHED_READY
 #define M4K_SCHED_READY     0x00000001ULL
 #define M4K_SCHED_RUNNING   0x00000002ULL
 #define M4K_SCHED_SLEEPING  0x00000004ULL
@@ -53,6 +55,7 @@ typedef uint32_t gid_t;
 #define M4K_STATE_CTRL_MASK    0x00070000ULL
 #define M4K_STATE_LIFE_MASK    0x03000000ULL
 #define M4K_STATE_RESERVED     (~0x0307FF07ULL)
+#endif
 
 /* ── Fork/Clone Flags ── */
 
@@ -158,6 +161,14 @@ typedef struct mkrn_process {
     uint32_t brk_cur;       /* current program break                    */
     uint32_t brk_end;       /* hard ceiling: next 1 MiB slot - 64 KiB   */
     uint32_t sched_skip;    /* LOW-priority pick skipping (see sched)   */
+
+    /* ── Address space (passby) ──
+     * Appended at the very end for the same reason as the fields
+     * above (idt.asm pins user_frame at offset 204).  NULL = kernel
+     * address space (idle, never-exec'ed PCB).  The rolling page
+     * tables are global; this object only records which PTEs and
+     * surface slots belong to the process. */
+    struct mkrn_as *as;
 } mkrn_process_t;
 
 typedef struct {
@@ -182,7 +193,8 @@ struct mkrn_procinfo {
 /* ── Public API ── */
 
 void mkrn_process_init(void);
-int mkrn_execve(uint8_t *elf_data, uint32_t size, const char *proc_name);
+int mkrn_execve(uint8_t *elf_data, uint32_t size, const char *proc_name,
+                const char *path);
 void mkrn_sched_start(void);
 void mkrn_process_yield(void);
 void mkrn_process_switch_first(void);
@@ -229,10 +241,19 @@ int mkrn_process_get_priority(pid_t pid);
 /* Program break for the current process.  addr == 0 queries.  Returns
  * the resulting break, or (uint32_t)-1 when outside the window. */
 uint32_t mkrn_process_brk(uint32_t addr);
-/* Load an ELF image into an existing PCB (shared by execve and spawn).
- * Keeps the caller's process scheduled; does not switch stacks. */
+/* Register an ELF image with an existing PCB (shared by execve and
+ * spawn).  Nothing is copied: segments become VMAs and pages are
+ * faulted in from `elf_data` (in-memory image, path == NULL) or from
+ * the open file `path` on first touch.  Keeps the caller's process
+ * scheduled; does not switch stacks. */
 int mkrn_elf_load_into(mkrn_process_t *proc, u8 *elf_data, u32 size,
-                       const char *proc_name);
+                       const char *proc_name, const char *path);
+/* Stage just the ELF headers of `path` (header, program headers,
+ * section headers, section name table) into a buddy buffer.  0 on
+ * success; the caller frees *out_buf with
+ * mkrn_memory_free_page(*out_buf, (*out_len + 4095) / 4096). */
+int mkrn_elf_read_headers(const char *path, uint8_t **out_buf,
+                          uint32_t *out_len);
 pid_t mkrn_waitpid(pid_t pid, int *status, int options);
 int mkrn_kill(pid_t pid, int sig);
 void mkrn_process_terminate(pid_t pid);

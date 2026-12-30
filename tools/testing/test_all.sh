@@ -41,13 +41,13 @@ check_skip() {
 
 # ── Environment ──────────────────────────────────────────────────────
 # Pull QEMU settings from build.config if present (menuconfig writes it).
-QEMU_MEMORY=1024
+QEMU_MEMORY=2048   # M4KK1 hard gate: minimum 2 GiB RAM
 QEMU_VGA=std
 if [ -f build.config ]; then
     # shellcheck disable=SC1091
     . ./build.config || true
 fi
-QEMU_MEMORY=${QEMU_MEMORY:-1024}
+QEMU_MEMORY=${QEMU_MEMORY:-2048}
 QEMU_VGA=${QEMU_VGA:-std}
 
 HAS_QEMU=0
@@ -68,7 +68,7 @@ fi
 # 后续测试只复用结果，不再重复构建（README 里的 make test 因此约 1.5 分钟）。
 echo "=== 测试0: 前置编译（--full）==="
 BUILD_OK=0
-if ./tools/build/build_krn.sh --full > /tmp/build.log 2>&1; then
+if bash tools/build/build_krn.sh --full > /tmp/build.log 2>&1; then
     BUILD_OK=1
     check_pass "编译成功（--full）"
 else
@@ -233,7 +233,12 @@ else
         check_fail "Init未尝试启动MDM"
     fi
 
-    if grep -q "Starting M4KK1 Display Manager" /tmp/qemu_test.log && grep -q "ELF loaded" /tmp/qemu_test.log; then
+    # The passby loader registers PT_LOAD VMAs instead of copying the
+    # image, so its beacon is "ELF registered", not the old
+    # "ELF loaded".  Require the stronger signal: MDM not only entered
+    # _start but actually painted and presented its login form.
+    if grep -q "Starting M4KK1 Display Manager" /tmp/qemu_test.log \
+       && grep -q "Login form drawn, entering event loop" /tmp/qemu_test.log; then
         check_pass "MDM ELF成功加载并执行"
     else
         check_fail "MDM加载失败"
@@ -352,6 +357,149 @@ if [ -f sys/src/copland/compositor.c ]; then
     fi
 else
     check_fail "sys/src/copland/compositor.c 不存在"
+fi
+
+# Sprach host tests exercise the production dispatcher and slot relocation.
+sp_test=$(mktemp "${TMPDIR:-/tmp}/sprach_host.XXXXXX")
+if [ -n "$sp_test" ] && gcc -O2 -idirafter sys/src/include -idirafter m4sh \
+    tools/testing/test_sprach_host.c -o "$sp_test" && "$sp_test"; then
+    check_pass "Sprach 输入分发、焦点与窗口槽位"
+else
+    check_fail "Sprach 输入分发、焦点与窗口槽位"
+fi
+[ -z "$sp_test" ] || rm -f -- "$sp_test"
+
+# 测试10b: 毛玻璃模糊核心白盒测试（内核与测试共用 gfx_blur_core.h）
+echo ""
+echo "=== 测试10b: 毛玻璃 blur 核心单元测试 ==="
+if [ -f sys/src/include/gfx_blur_core.h ] &&
+   [ -f tools/testing/ui3_blur_test.c ]; then
+    # -idirafter: project stdarg.h must not shadow the host's stdio.
+    if gcc -O2 -idirafter sys/src/include \
+        -o /tmp/ui3_blur_test tools/testing/ui3_blur_test.c \
+        2>/tmp/ui3_blur_err.log; then
+        if /tmp/ui3_blur_test > /tmp/ui3_blur_out.log 2>&1; then
+            check_pass "毛玻璃 blur 核心单元测试 (7 asserts)"
+        else
+            check_fail "毛玻璃 blur 核心单元测试有断言失败"
+            cat /tmp/ui3_blur_out.log
+        fi
+    else
+        check_fail "毛玻璃 blur 核心单元测试编译失败"
+        cat /tmp/ui3_blur_err.log
+    fi
+else
+    check_fail "gfx_blur_core.h / ui3_blur_test.c 不存在"
+fi
+
+# 测试10c: 网络 DNS/Socket 白盒测试（内核与测试共用 dns.c + socket.h）
+echo ""
+echo "=== 测试10c: 网络 DNS/Socket 单元测试 ==="
+if [ -f sys/src/net/dns.c ] && [ -f tools/testing/host/test_net_host.c ]; then
+    if gcc -O2 -Wall -Wextra -DM4K_HOST_TEST -idirafter sys/src/include \
+        -o /tmp/m4k_net_test \
+        tools/testing/host/test_net_host.c sys/src/net/dns.c \
+        2>/tmp/m4k_net_err.log; then
+        if /tmp/m4k_net_test > /tmp/m4k_net_out.log 2>&1; then
+            check_pass "网络 DNS/Socket 白盒单元测试 (23 asserts)"
+        else
+            check_fail "网络 DNS/Socket 白盒单元测试有断言失败"
+            cat /tmp/m4k_net_out.log
+        fi
+    else
+        check_fail "网络 DNS/Socket 白盒单元测试编译失败"
+        cat /tmp/m4k_net_err.log
+    fi
+else
+    check_fail "sys/src/net/dns.c / test_net_host.c 不存在"
+fi
+
+# 测试10d: SB16 立体声混音白盒测试（内核与测试共用 sb16_mix_core.h）
+echo ""
+echo "=== 测试10d: SB16 立体声混音单元测试 ==="
+if [ -f sys/src/include/sb16_mix_core.h ] && [ -f tools/testing/host/test_sb16_mix_host.c ]; then
+    if gcc -O2 -Wall -Wextra -idirafter sys/src/include \
+        -o /tmp/m4k_sb16_test \
+        tools/testing/host/test_sb16_mix_host.c \
+        2>/tmp/m4k_sb16_err.log; then
+        if /tmp/m4k_sb16_test > /tmp/m4k_sb16_out.log 2>&1; then
+            check_pass "SB16 立体声混音白盒单元测试 (14 asserts)"
+        else
+            check_fail "SB16 立体声混音白盒单元测试有断言失败"
+            cat /tmp/m4k_sb16_out.log
+        fi
+    else
+        check_fail "SB16 立体声混音白盒单元测试编译失败"
+        cat /tmp/m4k_sb16_err.log
+    fi
+else
+    check_fail "sb16_mix_core.h / test_sb16_mix_host.c 不存在"
+fi
+
+# 测试10e: 浅/深色主题令牌白盒测试（ui_apple.h）
+echo ""
+echo "=== 测试10e: 浅/深色主题令牌单元测试 ==="
+if [ -f usr/src/lib/ui_apple.h ] && [ -f tools/testing/host/test_theme_host.c ]; then
+    if gcc -O2 -Wall -Wextra -DM4K_HOST_TEST -Iusr/src/lib \
+        -o /tmp/m4k_theme_test \
+        tools/testing/host/test_theme_host.c \
+        2>/tmp/m4k_theme_err.log; then
+        if /tmp/m4k_theme_test > /tmp/m4k_theme_out.log 2>&1; then
+            check_pass "浅/深色主题令牌白盒单元测试 (15 asserts)"
+        else
+            check_fail "浅/深色主题令牌白盒单元测试有断言失败"
+            cat /tmp/m4k_theme_out.log
+        fi
+    else
+        check_fail "浅/深色主题令牌白盒单元测试编译失败"
+        cat /tmp/m4k_theme_err.log
+    fi
+else
+    check_fail "ui_apple.h / test_theme_host.c 不存在"
+fi
+
+# 测试10f: 动态链接重定位引擎白盒测试（elf_dyn_core.h）
+echo ""
+echo "=== 测试10f: 动态链接重定位引擎单元测试 ==="
+if [ -f sys/src/include/elf_dyn_core.h ] && [ -f tools/testing/host/test_dynlink_host.c ]; then
+    if gcc -O2 -Wall -Wextra -idirafter sys/src/include \
+        -o /tmp/m4k_dynlink_test \
+        tools/testing/host/test_dynlink_host.c \
+        2>/tmp/m4k_dynlink_err.log; then
+        if /tmp/m4k_dynlink_test > /tmp/m4k_dynlink_out.log 2>&1; then
+            check_pass "动态链接重定位引擎白盒单元测试 (10 asserts)"
+        else
+            check_fail "动态链接重定位引擎白盒单元测试有断言失败"
+            cat /tmp/m4k_dynlink_out.log
+        fi
+    else
+        check_fail "动态链接重定位引擎白盒单元测试编译失败"
+        cat /tmp/m4k_dynlink_err.log
+    fi
+else
+    check_fail "elf_dyn_core.h / test_dynlink_host.c 不存在"
+fi
+
+# 测试10g: System IPC Bus 白盒测试（内核与测试共用 sysbus.c/sysbus.h）
+echo ""
+echo "=== 测试10g: System IPC Bus 单元测试 ==="
+if [ -f sys/src/kernel/sysbus.c ] && [ -f tools/testing/host/test_sysbus_host.c ]; then
+    if gcc -O2 -Wall -Wextra -DM4K_HOST_TEST -idirafter sys/src/include \
+        -o /tmp/m4k_sysbus_test \
+        sys/src/kernel/sysbus.c tools/testing/host/test_sysbus_host.c \
+        2>/tmp/m4k_sysbus_err.log; then
+        if /tmp/m4k_sysbus_test > /tmp/m4k_sysbus_out.log 2>&1; then
+            check_pass "System IPC Bus 白盒单元测试"
+        else
+            check_fail "System IPC Bus 白盒单元测试有断言失败"
+            cat /tmp/m4k_sysbus_out.log
+        fi
+    else
+        check_fail "System IPC Bus 白盒单元测试编译失败"
+        cat /tmp/m4k_sysbus_err.log
+    fi
+else
+    check_fail "sysbus.c / test_sysbus_host.c 不存在"
 fi
 
 # 测试11: PCC 自托管编译器

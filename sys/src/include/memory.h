@@ -56,11 +56,25 @@ typedef struct mkrn_mem_block {
 void mkrn_memory_init(multiboot_info_t *mb_info);
 
 /**
- * mkrn_memory_get_total - Get total memory size
+ * mkrn_memory_get_total - Get total memory size (saturated to 32-bit)
  *
- * Return: Total memory in bytes
+ * Return: Total memory in bytes (capped at 0xFFFFF000u)
  */
 u32 mkrn_memory_get_total(void);
+
+/**
+ * mkrn_memory_get_total64 - Get total physical RAM size in bytes (64-bit)
+ *
+ * Return: Total available physical RAM in bytes
+ */
+uint64_t mkrn_memory_get_total64(void);
+
+/**
+ * mkrn_memory_get_managed - Get buddy-managed memory size in bytes
+ *
+ * Return: Total bytes managed by the buddy allocator
+ */
+u32 mkrn_memory_get_managed(void);
 
 /**
  * mkrn_memory_get_free - Get free memory size

@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_setrlimit.2
-.TH M4K_SETRLIMIT 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_SETRLIMIT 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_setrlimit \- 设置资源限制
 .SH 概要
 .nf
-#include <m4k/syscall.h>
-int m4k_setrlimit(int resource, const struct m4k_rlimit *lim);
+int m4k_setrlimit(int r, const struct m4k_rlimit *l);
 .fi
 .SH 描述
 设置资源上限。resource 取 M4K_RLIMIT_CPU/DATA/STACK/NPROC/NOFILE/MEMLOCK。需特权（上限不可超软限制的提升规则）。
@@ -17,3 +15,5 @@ int m4k_setrlimit(int resource, const struct m4k_rlimit *lim);
 无特权提升硬限制
 .SH 参见
 .BR m4k_getrlimit (2)
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_SETRLIMIT (0x4D000030)

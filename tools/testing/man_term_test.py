@@ -20,7 +20,7 @@ for f in (SER, MON):
     except OSError: pass
 
 proc = subprocess.Popen(
-    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
      "-display", "none", "-serial", "file:" + SER,
      "-monitor", "unix:%s,server=on,nowait" % MON],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -20,7 +20,7 @@ def main():
             "qemu-system-i386",
             "-boot", "d",
             "-cdrom", "output/m4kk1_0.0.1_build1-alpha1.iso",
-            "-m", "512",
+            "-m", "2048",
             "-display", "none",
             "-serial", "file:/tmp/sprach_serial.log",
             "-monitor", "unix:%s,server=on,nowait" % MON,

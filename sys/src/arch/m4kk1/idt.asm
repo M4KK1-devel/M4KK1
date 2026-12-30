@@ -235,6 +235,15 @@ idt_init:
     cmp edx, 32
     jl .loop_exceptions
 
+    ; Vector 14 (#PF) gets a real handler: the CPU pushes an error code
+    ; and the C routine may resolve the fault and resume.
+    push dword IDT_PRESENT | IDT_DPL_0 | IDT_GATE_386
+    push dword KERNEL_CODE_SEG
+    push dword isr_page_fault
+    push dword 14
+    call idt_set_gate
+    add esp, 16
+
     ; 设置IRQ处理函数
     mov edx, IRQ_BASE           ; 从IRQ_BASE开始
 .loop_irqs:
@@ -304,6 +313,50 @@ isr_default:
     cli
     hlt
     jmp $
+
+; 缺页处理函数 (vector 14, CPU 自动压入 error code)
+; 栈布局 (pusha 之后): [esp+32]=error code, [esp+36]=eip,
+;                       [esp+40]=cs, [esp+44]=eflags, [esp+48]=esp, [esp+52]=ss
+; mkrn_pf_handle(err, eip, cs) 返回:
+;   0  已处理 (需求分页完成), iret 回原指令重试
+;   1  内核态错误, 不可恢复: 停机
+;   2  系统调用里的野用户指针: 弹回系统调用入口返回 -EFAULT
+; 杀进程的情况由 C 侧直接切换进程, 不返回到这里。
+GLOBAL isr_page_fault
+isr_page_fault:
+    pusha
+    mov eax, [esp+48]        ; user esp (4th arg, pushed first)
+    push eax
+    mov eax, [esp+44]        ; cs
+    push eax
+    mov eax, [esp+44]        ; eip
+    push eax
+    mov eax, [esp+44]        ; error code
+    push eax
+    call mkrn_pf_handle
+    add esp, 16
+    test eax, eax
+    jz .pf_resume
+    cmp eax, 2
+    je .pf_efault
+    cli
+.pf_halt:
+    hlt
+    jmp .pf_halt
+.pf_efault:
+    jmp m4k_syscall_recover
+.pf_resume:
+    popa
+    add esp, 4               ; 丢弃 error code
+    iret
+
+; 系统调用恢复点: mkrn_pf_handle 判定为本系统调用里的野指针,
+; 内核栈直接弹回 int 指令入口处的参数块, 返回 -EFAULT。
+GLOBAL m4k_syscall_recover
+m4k_syscall_recover:
+    mov esp, [g_sys_rec_esp]
+    mov eax, 0xB2FFFFF9      ; (uint32_t)-M4K_EFAULT (M4K_EFAULT = 0x4D000007)
+    jmp dword [g_sys_rec_target]
 
 ; 默认IRQ处理函数
 ; 现在调用C语言处理程序 mkrn_idt_handle_irq()
@@ -424,7 +477,12 @@ isr_syscall:
     mov esi, [esp+8]
     mov edi, [esp+4]
 
+    ; 系统调用恢复点: 供 isr_page_fault 在野指针时弹回 (见上)。
+    mov dword [g_sys_rec_esp], esp
+    mov dword [g_sys_rec_target], .l80_after
     call mkrn_syscall_handler
+.l80_after:
+    mov dword [g_sys_rec_esp], 0
 
     ; Cooperative scheduling: give other ready processes (e.g. a forked
     ; child) a chance to run before returning to user mode.  EAX holds
@@ -483,7 +541,12 @@ isr_m4k_syscall:
     push eax                ; 2nd arg: saved_regs points to EBX
     push dword [esp+4]      ; 1st arg: syscall_num = EAX (top of saved regs)
 
+    ; 系统调用恢复点: 供 isr_page_fault 在野指针时弹回 (见上)。
+    mov dword [g_sys_rec_esp], esp
+    mov dword [g_sys_rec_target], .m4k_after
     call m4k_syscall_handler
+.m4k_after:
+    mov dword [g_sys_rec_esp], 0
     add esp, 8              ; pop two args
 
     ; Cooperative scheduling: give other ready processes (e.g. a forked
@@ -567,6 +630,10 @@ SECTION .data
 
 pic_master_mask db 0
 pic_slave_mask  db 0
+; 系统调用恢复点 (esp 与返回地址), 0 = 当前不在系统调用里
+GLOBAL g_sys_rec_esp
+g_sys_rec_esp   dd 0
+g_sys_rec_target dd 0
 
 SECTION .rodata
 
@@ -596,6 +663,7 @@ extern mkrn_idt_handle_irq
 extern g_current_process
 extern mkrn_process_yield
 extern mkrn_process_syscall_yield
+extern mkrn_pf_handle
 extern mkrn_console_write
 extern mkrn_console_write_hex
 

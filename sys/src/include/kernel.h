@@ -12,14 +12,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "multiboot.h"
+#include "m4k_version.h"
+#include <machdep.h>
 
 #define M4K_MAGIC 0x4D344B4B
 
 // Kernel version.  The authoritative source is the repo-root VERSION file
-// (MAJOR/MINOR/PATCH/BUILD/CLASSIFIER), which tools/build/build_krn.sh uses
-// to name the ISO.  Keep these in sync; they previously read 0.1.0-devel
-// while VERSION said 0.0.1 build22 alpha1, so the boot banner contradicted
-// the ISO filename.
+// (MAJOR/MINOR/PATCH/BUILD/DATE/CODENAME/CLASSIFIER).
+// Format (2026-12 manuscript): M.m.p, build:<build>, date:<YYYYMMDD>, codename:"<codename>"
 #ifndef M4K_VERSION_MAJOR
 #define M4K_VERSION_MAJOR 0
 #endif
@@ -28,6 +28,15 @@
 #endif
 #ifndef M4K_VERSION_PATCH
 #define M4K_VERSION_PATCH 1
+#endif
+#ifndef M4K_VERSION_BUILD
+#define M4K_VERSION_BUILD 23
+#endif
+#ifndef M4K_VERSION_DATE
+#define M4K_VERSION_DATE "20261205"
+#endif
+#ifndef M4K_VERSION_CODENAME
+#define M4K_VERSION_CODENAME "Irregular Fix"
 #endif
 #ifndef M4K_VERSION_TYPE
 #define M4K_VERSION_TYPE "alpha1"
@@ -66,6 +75,52 @@ void mkrn_main(multiboot_info_t *mb_info, u32 magic);
  * Return: void
  */
 void mkrn_panic(const char *message);
+
+/**
+ * mkrn_panic_ex - Trigger kernel panic with fault context (Week 2 10.jpg)
+ * @addr: Faulting virtual/instruction address
+ * @ring: Privilege ring (0, 3, etc.)
+ * @err_code: Short fault/exception label (e.g. "Page Fault")
+ * @message: Panic detail message
+ *
+ * Return: void
+ */
+void mkrn_panic_ex(u32 addr, u32 ring,
+                   const char *err_code, const char *message);
+
+/* ── Kernel runtime configuration (Week 2 13.jpg / 14.jpg) ── */
+enum {
+    M4K_KCFG_LOG_LEVEL = 1,
+    M4K_KCFG_SCHED_MODE = 2,
+    M4K_KCFG_PREEMPT_MODE = 3,
+    M4K_KCFG_YAFS_COMPRESS = 4,
+    M4K_KCFG_STRICT_WX = 5,
+    M4K_KCFG_SYSCALL_RATELIMIT = 6,
+    M4K_KCFG_CAP_AUDIT_LOG = 7,
+    M4K_KCFG_KASAN_DETECT = 8,
+    M4K_KCFG_DIRTY_RECT_MERGE = 9,
+    M4K_KCFG_UPDATE_BRANCH = 10,
+    M4K_KCFG_SNAP_CREATE = 11,
+    M4K_KCFG_SNAP_RESTORE = 12,
+    M4K_KCFG_SNAP_COUNT = 13
+};
+
+struct mkrn_kconfig {
+    u32 log_level;         /* 0=INFO,1=ERROR,2=WARN,3=DEBUG,4=VERBOSE */
+    u32 sched_mode;        /* 0=LNN,1=EEVDF,2=CFS,3=RT */
+    u32 preempt_mode;      /* 0=None,1=Voluntary,2=Preempt */
+    u32 yafs_compress;     /* 0=Lz4,1=Zstd,2=M-Compress */
+    u32 strict_wx;         /* 0=off,1=on */
+    u32 syscall_ratelimit; /* 0=off,1=on */
+    u32 cap_audit_log;     /* 0=off,1=on */
+    u32 kasan_detect;      /* 0=off,1=on */
+    u32 dirty_rect_merge;  /* 0=off,1=on */
+    u32 update_branch;     /* 0=main,1=ahead,2=lts */
+};
+
+const struct mkrn_kconfig *mkrn_kconfig_get(void);
+int mkrn_kconfig_set(u32 key, u32 val);
+int mkrn_kconfig_load(const char *path);
 
 /**
  * mkrn_assert_failed - Handle assertion failure
@@ -219,14 +274,6 @@ void *mkrn_memset(void *dest, int value, size_t n);
 #define M4K_EMFILEPROC  0x4D000017
 #define M4K_ERANGE      0x4D000018
 
-#define M4K_CLI() __asm__ volatile ("cli")
-#define M4K_STI() __asm__ volatile ("sti")
-#define M4K_HLT() __asm__ volatile ("hlt")
-#define M4K_PAUSE() __asm__ volatile ("pause")
-#define M4K_MEMORY_BARRIER() __asm__ volatile ("" ::: "memory")
-#define M4K_READ_BARRIER() __asm__ volatile ("" ::: "memory")
-#define M4K_WRITE_BARRIER() __asm__ volatile ("" ::: "memory")
-
 #define M4K_LOG_DEBUG(msg) \
     do { \
         mkrn_console_write("[DEBUG] "); \
@@ -259,7 +306,7 @@ void *mkrn_memset(void *dest, int value, size_t n);
     do { \
         mkrn_console_panic(msg); \
         while (1) { \
-            __asm__ volatile ("cli; hlt"); \
+            M4K_CLI_HLT(); \
         } \
     } while (0)
 
@@ -267,7 +314,7 @@ void *mkrn_memset(void *dest, int value, size_t n);
     do { \
         mkrn_console_memory_error(msg); \
         while (1) { \
-            __asm__ volatile ("cli; hlt"); \
+            M4K_CLI_HLT(); \
         } \
     } while (0)
 
@@ -275,6 +322,6 @@ void *mkrn_memset(void *dest, int value, size_t n);
     do { \
         mkrn_console_system_error(msg); \
         while (1) { \
-            __asm__ volatile ("cli; hlt"); \
+            M4K_CLI_HLT(); \
         } \
     } while (0)

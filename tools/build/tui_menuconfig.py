@@ -50,7 +50,7 @@ CFG_ORDER = ["BUILD_MODE", "OUTPUT_DIR", "QEMU_MEMORY", "QEMU_VGA",
 def load_cfg():
     cfg = {
         "BUILD_MODE": "full", "OUTPUT_DIR": "output",
-        "QEMU_MEMORY": "512", "QEMU_VGA": "std",
+        "QEMU_MEMORY": "2048", "QEMU_VGA": "std",
         "TEST_SMOKE": "yes", "TEST_GRAPHICS": "yes",
         "TEST_DRAG": "no", "TEST_RMENU": "no", "TEST_PCC": "yes",
         "MAKE_JOBS": str(os.cpu_count() or 4),

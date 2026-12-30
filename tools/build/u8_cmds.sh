@@ -133,7 +133,7 @@ echo "iso: $ISO"
   printf 'cd /\n';                    sleep 2
   printf 'rm -rf /tmp/u8\n';          sleep 3
   printf 'ls /tmp\n';                 sleep 3
-} | timeout 240 qemu-system-i386 -cdrom "$ISO" -m 512 \
+} | timeout 240 qemu-system-i386 -cdrom "$ISO" -m 2048 \
     -nographic -serial mon:stdio -no-reboot -display none > "$LOG" 2>&1
 
 echo "=== log size: $(wc -c < "$LOG") bytes ==="

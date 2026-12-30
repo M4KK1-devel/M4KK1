@@ -1,12 +1,14 @@
 /* M4KK1 4P1 - disk_gui.ld
- * disk loads at 0x3500000 in the new GUI-app window
- * (0x3000000..0x4000000, buddy zone starts above). */
+disk loads at 0x1500000 in the rolling window (8..32 MiB): address spaces are
+ * private page tables (passby), so the old GUI-app passthrough window
+ * is no longer needed and every image stays inside the rolling zone.
+ */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x3500000;
+    . = 0x1500000;
 
     .text : {
         *(.text*)

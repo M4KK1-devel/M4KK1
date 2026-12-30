@@ -1,11 +1,9 @@
-.\" M4KK1 4P1 - m4k_waitpid.2
-.TH M4K_WAITPID 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_WAITPID 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_waitpid \- 等待子进程结束
 .SH 概要
 .nf
-#include <m4k/syscall.h>
-int m4k_waitpid(int pid, int *status, int options);
+int m4k_waitpid(int p, int *s, int o);
 .fi
 .SH 描述
 阻塞等待指定子进程（pid=-1 表示任意子进程）退出，退出码写入 status。
@@ -13,3 +11,5 @@ int m4k_waitpid(int pid, int *status, int options);
 成功返回被回收子进程的 PID；无子进程返回负的 M4K_ECHILD。
 .SH 参见
 .BR m4k_spawn (2), .BR m4k_exit (2)
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_WAIT (0x4D000003)

@@ -52,12 +52,17 @@ void musr_cmd_ping(int argc, char **argv)
 {
     if (argc < 2) {
         out_puts("usage: ping <ip>\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
     uint32_t dst = parse_ip(argv[1]);
     if (!dst) {
-        out_puts("ping: invalid address\n");
-        return 1;
+        dst = musr_sc_dns_resolve(argv[1], 3000);
+        if (!dst) {
+            out_puts("ping: cannot resolve address\n");
+            musr_cmd_status = 1;
+            return;
+        }
     }
     char bufs[16];
     ip_str(dst, bufs);
@@ -70,11 +75,12 @@ void musr_cmd_ping(int argc, char **argv)
     uint32_t r = musr_sc2(S_PING, dst, 3000);
     if (r == 0xFFFFFFFFu) {
         out_puts("no reply (timeout)\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
     out_puts("reply from ");
     ip_str(r, bufs);
     out_puts(bufs);
     out_puts(": time=---ms\n");
-    return 0;
+    musr_cmd_status = 0;
 }

@@ -25,7 +25,7 @@ char cwd[256] = "/";
 #define LV_H    300
 #define LV_ROWS 24             /* text rows below the title bar */
 
-#define LV_MB_ADDR   0x00650000u
+#define LV_MB_ADDR   0x04044000u
 #define LV_MB_MAGIC  0x4C475631u   /* "LGV1" */
 
 #define LV_MAX_LINES 400
@@ -34,7 +34,6 @@ char cwd[256] = "/";
 
 /* one flat LOAD: text+data+bss ~540KB, linked at 0xE20000 (gap between
  * cptest tail 0xE191D8 and m4sht 0xF00000) — see logview.ld */
-static uint32_t lv_buf[LV_W * LV_H];
 
 static struct ga_app app = {
 	.w = LV_W, .h = LV_H,
@@ -250,7 +249,7 @@ void _start(void)
 {
 	ser_puts("[LOGVIEW] starting\n");
 	lv_load();
-	app.buf = lv_buf;    /* required: ga_init publishes it as the
+	app.buf = ga_surface_pixels(LV_W, LV_H);    /* required: ga_init publishes it as the
 	                      * surface buffer_ptr (focus poll keys
 	                      * on a non-zero value) */
 	if (ga_init(&app) != 0) {

@@ -1,12 +1,14 @@
 /* M4KK1 4P1 - uikit_demo.ld
- * uikit-demo loads at 0x3900000, the next free slot in the GUI-app
- * window (0x3000000..0x4000000; 0x3800000 is the last one in use). */
+uikit-demo loads at 0x1C40000 in the rolling window (8..32 MiB): address
+ * spaces are private page tables (passby), so the old GUI-app
+ * passthrough window is no longer needed.
+ */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x3900000;
+    . = 0x1C40000;
 
     .text : {
         *(.text*)

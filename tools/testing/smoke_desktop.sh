@@ -11,7 +11,7 @@ QMP_SOCK=/tmp/m4kk1_desk_qmp.sock
 SHOT=/tmp/m4kk1_desk_shot.ppm
 rm -f "$SMOKE_LOG" "$QMP_SOCK" "$SHOT"
 
-qemu-system-i386 -cdrom "$ISO" -m 512 -vga std \
+qemu-system-i386 -cdrom "$ISO" -m 2048 -vga std \
   -serial "file:$SMOKE_LOG" -qmp "unix:$QMP_SOCK,server=on,wait=off" \
   -display none &
 QPID=$!

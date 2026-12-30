@@ -49,7 +49,7 @@ def goto(s, x, y):
         step = min(100, y - cy); move(s, 0, step); cy += step; time.sleep(0.02)
 
 qemu = subprocess.Popen(
-    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
      "-vga", "std", "-display", "none", "-no-reboot",
      "-serial", f"file:{SER}",
      "-qmp", f"tcp:127.0.0.1:{PORT},server=on,wait=off"],

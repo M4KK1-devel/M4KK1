@@ -6,7 +6,7 @@ QMP = "/tmp/pm_qmp.sock"
 subprocess.run(["rm", "-f", QMP], check=False)
 proc = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:/tmp/pm_serial.log",
      "-qmp", "unix:%s,server=on,nowait" % QMP],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

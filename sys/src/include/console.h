@@ -58,3 +58,5 @@ void mkrn_console_set_screen_color(u8 background, u8 foreground);
 void mkrn_console_panic(const char *message);
 void mkrn_console_memory_error(const char *message);
 void mkrn_console_system_error(const char *message);
+int mkrn_console_serial_read_nonblock(void);
+uint8_t mkrn_console_serial_read_blocking(void);

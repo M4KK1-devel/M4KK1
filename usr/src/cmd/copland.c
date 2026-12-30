@@ -8,7 +8,7 @@
  * Copland is the graphics hardware abstraction layer.  It owns the
  * framebuffer and maintains the shared window-surface table (see
  * libcopland.h) that clients such as the Sprach desktop shell drive
- * through the fixed shared-memory region at 0x00700000.
+ * through the fixed shared-memory region at 0x04000000.
  *
  * Note (4P1): the kernel's m4k_spawn() has no argv support, so the
  * `copland --status` verification is emulated: when the daemon is
@@ -18,13 +18,35 @@
  */
 
 #include "../lib/libgui.h"
+#include "../lib/ui_cache.h"
+#define M4K_UI_HEADING
+#include "../lib/ui_adwaita.h"
+#include "../lib/ui_atlas.h"
 #include "../lib/libcopland.h"
-#include "../lib/mkrn_rect.h"
+#include "../lib/mkrn_damage.h"
 #include "../../../sys/src/copland/compositor.h"
 
 /* Global variables required by m4sh.h functions */
 int out_fd = 1;
 char cwd[256] = "/";
+
+/* Cached framebuffer dimensions (queried once at startup). */
+static int copland_fb_w = 800;
+static int copland_fb_h = 600;
+static int copland_fb_ready = 0;
+
+/* Pending incremental damage from new-protocol surfaces (avoids escalating
+ * menubar/chrome updates to a full-screen shm->dirty composite). */
+static int copland_proto_dmg_pending = 0;
+static struct mkrn_rect copland_proto_dmg_rect;
+
+#ifdef SPRACH_FPS_DIAG
+static uint32_t g_comp_full = 0;
+static uint32_t g_comp_incr = 0;
+static uint32_t g_comp_px = 0;
+static uint32_t g_comp_blits = 0;
+static uint32_t g_comp_last_ms = 0;
+#endif
 
 /* Border / chrome colors */
 #define COPLAND_COLOR_WHITE  0x00FFFFFF
@@ -56,13 +78,37 @@ static void copland_init_shm(struct copland_shm *shm)
     memset(shm, 0, sizeof(*shm));
     shm->magic = COPLAND_SHM_MAGIC;
     shm->version = COPLAND_VERSION;
+    /* Cache is writable shared RAM. Consumers only use it as bounded
+     * 4-bit coverage samples and keep all dimensions in their own ELF. */
+    struct musr_ui_cache *cache = MUSR_UI_CACHE;
+    typedef char han_fits[sizeof(ui_wide) <= sizeof(cache->wide) ? 1 : -1];
+    memcpy(cache->body, ui_body, sizeof(ui_body));
+    memcpy(cache->strong, ui_strong, sizeof(ui_strong));
+    memcpy(cache->heading, ui_heading, sizeof(ui_heading));
+    memcpy(cache->wide, ui_wide, sizeof(ui_wide));
     shm->ready = 1;
     ser_puts("[COPLAND] shared region at 0x");
     print_u32((uint32_t)shm);
     ser_puts(" ready\n");
 }
 
-/* Drop shadow: four nested rings of decreasing alpha, expanding by
+/* A fully opaque window hides the centre of its shadow. Clip four
+ * non-overlapping strips so a drag does not blend the entire window
+ * once per shadow level. Preserve the original path for translucency. */
+static void shadow_strip(int x, int y, int w, int h, int alpha,
+                         const struct mkrn_rect *clip) {
+	int right = x+w, bottom = y+h;
+	if (clip) {
+		if (x < clip->left) x = clip->left;
+		if (y < clip->top) y = clip->top;
+		if (right > clip->right) right = clip->right;
+		if (bottom > clip->bottom) bottom = clip->bottom;
+	}
+	if (right > x && bottom > y)
+		m4k_gfx_fill_alpha(x, y, right-x, bottom-y, 0, alpha, 0);
+}
+
+/* Translucent surfaces use nested rings of decreasing alpha, expanding by
  * `spread`.  Drawing outward-in means the alpha accumulates as the
  * ring approaches the window, which is the falloff a blur would give —
  * without a blur pass we cannot afford in a software compositor.
@@ -80,6 +126,28 @@ static void copland_surface_shadow(const struct copland_surface *s,
     if (spread <= 0)
         return;
 
+    if ((!s->opacity || s->opacity == 255) && s->w > spread && s->h > spread) {
+        int x = s->x, y = s->y, w = s->w, h = s->h;
+        /* Disjoint bands. Each damaged pixel is blended at most once.
+         * Shift the falloff downward without extending the damage bounds. */
+        int n = spread < 10 ? spread : 10;
+        for (level = 1; level <= n; level++) {
+            int d = level*spread/n, prev = (level-1)*spread/n;
+            int t = (d+1)/2, b = d+d/2, pt = (prev+1)/2, pb = prev+prev/2;
+            int strength = 2 + 54*(n+1-level)*(n+1-level)/(n*n);
+            int side = d-prev;
+            int rim = s->radius;
+            if (rim > w/4) rim = w/4;
+            if (rim > h/4) rim = h/4;
+            int pad = rim ? rim/2 + d/2 : -d;
+            shadow_strip(x+pad, y-t, w-2*pad, t-pt, strength*2/3, clip);
+            shadow_strip(x+pad, y+h+pb, w-2*pad, b-pb, strength, clip);
+            int cut = rim ? rim/2 + d/2 : 0;
+            shadow_strip(x-d, y+cut, side, h-2*cut, strength*4/5, clip);
+            shadow_strip(x+w+prev, y+cut, side, h-2*cut, strength*4/5, clip);
+        }
+        return;
+    }
     for (level = spread; level >= 1; level--) {
         int x = (int)s->x - level;
         int y = (int)s->y - level + level / 2;   /* light comes from above */
@@ -133,6 +201,12 @@ static void copland_render_surface(const struct copland_surface *s)
 
     copland_surface_shadow(s, 0);
 
+    /* Frosted glass: defocus the REAL backdrop just before blending.
+     * Only translucent surfaces with a blur radius pay for the kernel
+     * pass; opaque windows and legacy clients keep the old fast path. */
+    if (s->blur && op < 255u)
+        m4k_gfx_backdrop_blur(s->x, s->y, sw, sh, s->blur);
+
     if (s->buffer_ptr) {
         if (s->radius || op != 255u)
             m4k_gfx_blit_alpha(s->x, s->y, sw, sh,
@@ -165,7 +239,7 @@ static void copland_render_surface(const struct copland_surface *s)
  * copland_shm->wallpaper_theme so both composite paths and the WM's
  * Settings panel agree on one palette. */
 static const struct { uint32_t top, bottom; } copland_wallpapers[] = {
-    { 0x00152233u, 0x00395C7Au }, /* 0: Sequoia — deep calm blue        */
+    { 0x000A1D2Bu, 0x0010485Fu }, /* 0: Sequoia — matches UA_WALLPAPER_TABLE */
     { 0x00222C3Eu, 0x00596884u }, /* 1: Horizon — slate                 */
     { 0x00291F36u, 0x0058446Bu }, /* 2: Twilight — muted plum           */
     { 0x00202022u, 0x00434549u }, /* 3: Graphite — neutral              */
@@ -174,10 +248,42 @@ static const struct { uint32_t top, bottom; } copland_wallpapers[] = {
 };
 #define COPLAND_WALLPAPER_THEMES 6
 
+static int copland_has_visible_shm(const struct copland_shm *shm)
+{
+    if (!shm)
+        return 0;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        if (shm->surfaces[i].in_use &&
+            (shm->surfaces[i].flags & COPLAND_SURF_VISIBLE))
+            return 1;
+    }
+    return 0;
+}
+
+static int copland_has_full_desk(const struct copland_shm *shm)
+{
+    if (!shm)
+        return 0;
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        const struct copland_surface *s = &shm->surfaces[i];
+        if (s->in_use && (s->flags & COPLAND_SURF_VISIBLE) &&
+            s->w >= 800 && s->h >= 500)
+            return 1;
+    }
+    return 0;
+}
+
 static void copland_wallpaper_rect(int x, int y, int w, int h)
 {
-    struct m4k_framebuffer_info fb;
-    if (m4k_get_framebuffer_info(&fb) != 0 || fb.height <= 1)
+    if (!copland_fb_ready) {
+        struct m4k_framebuffer_info fb;
+        if (m4k_get_framebuffer_info(&fb) != 0 || fb.height <= 1)
+            return;
+        copland_fb_w = (int)fb.width;
+        copland_fb_h = (int)fb.height;
+        copland_fb_ready = 1;
+    }
+    if (copland_has_full_desk(copland_shm_get()))
         return;
     uint32_t theme = shm_wallpaper_theme();
     if (theme >= COPLAND_WALLPAPER_THEMES)
@@ -199,9 +305,28 @@ static void copland_composite_region(struct copland_shm *shm,
     int rx = r->left, ry = r->top;
     int rw = r->right - r->left, rh = r->bottom - r->top;
 
-    copland_wallpaper_rect(rx, ry, rw, rh);
+    /* Occlusion culling: if an opaque rectangular surface completely covers
+     * the damaged region `r`, skip wallpaper and every surface underneath it. */
+    int start_i = 0;
+    for (i = COPLAND_MAX_SURFACES - 1; i >= 0; i--) {
+        const struct copland_surface *s = &shm->surfaces[i];
+        if (!s->in_use || !(s->flags & COPLAND_SURF_VISIBLE))
+            continue;
+        if (s->w <= 0 || s->h <= 0)
+            continue;
+        uint32_t op = s->opacity ? s->opacity : 255u;
+        if (op == 255u && s->radius == 0 &&
+            s->x <= r->left && s->y <= r->top &&
+            s->x + s->w >= r->right && s->y + s->h >= r->bottom) {
+            start_i = i;
+            break;
+        }
+    }
 
-    for (i = 0; i < COPLAND_MAX_SURFACES; i++) {
+    if (start_i == 0)
+        copland_wallpaper_rect(rx, ry, rw, rh);
+
+    for (i = start_i; i < COPLAND_MAX_SURFACES; i++) {
         const struct copland_surface *s = &shm->surfaces[i];
         if (!s->in_use || !(s->flags & COPLAND_SURF_VISIBLE))
             continue;
@@ -209,74 +334,92 @@ static void copland_composite_region(struct copland_shm *shm,
             continue;
         /* intersect surface rect with the damage region
          * (mkrn_rect_intersect semantics) */
-        struct mkrn_rect isect = { s->x, s->y, s->x + s->w, s->y + s->h };
+        struct mkrn_rect isect;
+        isect.left = s->x;
+        isect.top = s->y;
+        isect.right = s->x + s->w;
+        isect.bottom = s->y + s->h;
         mkrn_rect_intersect(&isect, r);
-        if (mkrn_rect_is_empty(&isect))
+        if (isect.right <= isect.left || isect.bottom <= isect.top) {
+            /* A sparse repair may touch just the outer shadow. */
+            if (s->buffer_ptr && s->shadow)
+                copland_surface_shadow(s, r);
             continue;
+        }
+        int iw = isect.right - isect.left;
+        int ih = isect.bottom - isect.top;
         if (s->buffer_ptr) {
-            /* STRIDE CONTRACT (see m4kk1-graphics-stack skill): the
-             * kernel derives the source row stride from the PASSED w
-             * unless told otherwise.  Passing the clipped sub-rect
-             * width made it read the client buffer with the wrong
-             * pitch (skewed/torn rows for any partially off-screen
-             * surface).  Pass the FULL surface rect from its origin
-             * instead — the kernel clips to the screen itself,
-             * keeping the source stride equal to s->w.  Overdraw
-             * past the damage region is bounded by the surface size
-             * and composited in slot order, so occlusion stays
-             * correct.  Surfaces announcing buffer_stride (terminal:
-             * 800-px backing store under a 680-px window) go through
-             * the stride blit so the source is sampled with its true
-             * pitch — the legacy path sheared it by (stride-w) px
-             * per row (observed: 40-px-periodic 1-px ghost slivers
-             * of SGR background colours on colour-bearing rows).
-             *
-             * MATERIALS (opacity/radius): an alpha blit is NOT
-             * idempotent — compositing it twice at overlapping
-             * damage seams darkens the material.  So for those
-             * surfaces the blit covers exactly the intersection,
-             * carrying its offset inside the full rounded rect so
-             * the corner maths still matches the whole window. */
             uint32_t op = s->opacity ? s->opacity : 255u;
             uint32_t stride = s->buffer_stride ? s->buffer_stride
                                                : (uint32_t)s->w;
             const uint32_t *base =
                 (const uint32_t *)(uintptr_t)s->buffer_ptr;
-            copland_surface_shadow(s, r);
+            int dx = isect.left - (int)s->x;
+            int dy = isect.top - (int)s->y;
+            int fully_inside = (s->x <= r->left && s->y <= r->top &&
+                                s->x + s->w >= r->right &&
+                                s->y + s->h >= r->bottom);
+            /* Skip shadow alpha passes when damage is strictly inside an
+             * opaque rectangular surface (interior overwrites all shadow px). */
+            if (!(fully_inside && op == 255u && s->radius == 0))
+                copland_surface_shadow(s, r);
+            if (s->blur && op != 255u)
+                m4k_gfx_backdrop_blur(isect.left, isect.top, iw, ih, s->blur);
             if (s->radius || op != 255u) {
-                int iw = isect.right - isect.left;
-                int ih = isect.bottom - isect.top;
-                int dx = isect.left - (int)s->x;
-                int dy = isect.top - (int)s->y;
                 m4k_gfx_blit_alpha_sub(isect.left, isect.top, iw, ih,
                     base + (uint32_t)dy * stride + (uint32_t)dx, stride,
                     op, s->radius, (uint32_t)s->w, (uint32_t)s->h,
                     (uint32_t)dx, (uint32_t)dy);
-            } else if (stride != (uint32_t)s->w)
-                m4k_gfx_blit_stride(s->x, s->y, s->w, s->h,
-                    (const void *)(uintptr_t)s->buffer_ptr, stride);
-            else
+            } else if (dx == 0 && dy == 0 && iw == s->w && ih == s->h &&
+                       stride == (uint32_t)s->w) {
                 m4k_gfx_blit(s->x, s->y, s->w, s->h,
                              (const void *)(uintptr_t)s->buffer_ptr);
+            } else {
+                /* Dirty-rect clipped opaque blit: only transfer the damaged
+                 * sub-rectangle using the surface's true source pixel stride. */
+                m4k_gfx_blit_stride(isect.left, isect.top, iw, ih,
+                    base + (uint32_t)dy * stride + (uint32_t)dx, stride);
+            }
+#ifdef SPRACH_FPS_DIAG
+            g_comp_px += (uint32_t)(iw * ih);
+            g_comp_blits++;
+#endif
         } else {
-            gui_draw_rect(isect.left, isect.top,
-                          isect.right - isect.left,
-                          isect.bottom - isect.top, s->color);
+            gui_draw_rect(isect.left, isect.top, iw, ih, s->color);
+#ifdef SPRACH_FPS_DIAG
+            g_comp_px += (uint32_t)(iw * ih);
+            g_comp_blits++;
+#endif
         }
     }
 
-    /* New-protocol surfaces must ride on top of the legacy pass in
-     * the INCREMENTAL path too: this repaint redraws the wallpaper
-     * and every legacy surface in the damaged region, which erases
-     * any chrome (menubar/dock) the protocol compositor previously
-     * blitted there.  Without this call the legacy clock/demo
-     * animation wiped the chrome within one frame of it appearing
-     * (observed: chrome pixels present in sprach BSS, blits running,
-     * screen showing only wallpaper).  paint() blits full surfaces
-     * (bounded overdraw), occlusion stays correct. */
-    cp_compositor_paint(&cp_comp);
+    /* New-protocol surfaces ride on top of the legacy pass only when
+     * at least one mapped protocol surface overlaps the damaged rect. */
+    {
+        int proto_overlap = 0;
+        for (int zi = 0; zi < (int)cp_comp.zcount; zi++) {
+            const struct cp_surface_state *ps =
+                &cp_comp.surfaces[cp_comp.zlist[zi]];
+            if (ps->obj_id == 0 || !ps->mapped || !ps->visible)
+                continue;
+            if (ps->x + ps->w > r->left && ps->x < r->right &&
+                ps->y + ps->h > r->top  && ps->y < r->bottom) {
+                proto_overlap = 1;
+                break;
+            }
+        }
+        if (proto_overlap) {
+            extern void cp_compositor_paint_rect(struct cp_compositor *c,
+                                                 int rx, int ry,
+                                                 int rw, int rh);
+            cp_compositor_paint_rect(&cp_comp, rx, ry, rw, rh);
+        }
+    }
 
     m4k_flip_rect(rx, ry, rw, rh);
+#ifdef SPRACH_FPS_DIAG
+    g_comp_incr++;
+#endif
 }
 
 /* Diagnostics: dump the surface table once, a second after the
@@ -331,9 +474,8 @@ static void copland_composite(struct copland_shm *shm)
     }
 #endif
 
-    /* Desktop background: the unified system wallpaper (see
-     * gui_draw_wallpaper). */
-    gui_draw_wallpaper();
+    if (!copland_has_full_desk(shm))
+        gui_draw_wallpaper();
 
     /* All live surfaces, back to front */
     for (i = 0; i < COPLAND_MAX_SURFACES; i++) {
@@ -346,6 +488,11 @@ static void copland_composite(struct copland_shm *shm)
     cp_compositor_paint(&cp_comp);
 
     gui_flip();
+#ifdef SPRACH_FPS_DIAG
+    g_comp_full++;
+    g_comp_px += (uint32_t)(copland_fb_w * copland_fb_h);
+    g_comp_blits++;
+#endif
 }
 
 static void copland_handle_commands(struct copland_shm *shm)
@@ -455,18 +602,21 @@ static void cp_daemon_blit(int x, int y, int w, int h,
         }
     }
 #endif
-    /* The kernel blit uses w*4 stride; new-protocol buffers may
-     * carry a larger stride.  Row-by-row fallback keeps correctness
-     * (v1: only when stride != w*4). */
+    /* Use stride-aware single-syscall blit whenever stride is pixel-
+     * aligned (all xrgb8888 buffers); fall back to row-by-row only for
+     * unaligned byte strides. */
     if (stride == (uint32_t)(w * 4)) {
         m4k_gfx_blit(x, y, w, h, src);
+        return;
+    }
+    if ((stride & 3u) == 0 && stride >= (uint32_t)(w * 4)) {
+        m4k_gfx_blit_stride(x, y, w, h, src, stride >> 2);
         return;
     }
     {
         int row;
         for (row = 0; row < h; row++) {
             const uint8_t *r = src + (uint32_t)row * stride;
-            /* one-row blits: correctness over speed in v1 */
             m4k_gfx_blit(x, y + row, w, 1, r);
         }
     }
@@ -479,6 +629,8 @@ static void cp_daemon_fill(int x, int y, int w, int h, uint32_t argb)
 
 static void cp_daemon_wallpaper(int x, int y, int w, int h)
 {
+    if (copland_has_visible_shm(copland_shm_get()))
+        return;
     copland_wallpaper_rect(x, y, w, h);
 }
 
@@ -503,80 +655,133 @@ void cp_debug_blit(uint32_t surf, uint32_t client, uint32_t buf,
 }
 #endif
 
-/* One round of new-protocol service: adopt new connections,
- * dispatch one request per client, and run one frame cycle. */
-static void copland_protocol_tick(void)
+/* Tear down one protocol client completely: detach surfaces (accumulating
+ * damage so wallpaper repaints over them), free pools/buffers/callbacks/
+ * regions, clear the conn-table slot, and acknowledge disconnect. */
+static void copland_teardown_client(struct cp_client *cl)
 {
-    struct cp_conn *adopted[CP_CONN_SLOTS];
-    int n, i;
+    struct cp_conn_table *ct =
+        (struct cp_conn_table *)COPLAND_CONN_BASE;
+    struct cp_conn *conn = cl->conn;
 
-    n = cp_conn_table_poll(adopted, CP_CONN_SLOTS);
-    for (i = 0; i < n; i++) {
-        int ci = cp_compositor_attach_client(&cp_comp, adopted[i]);
-        ser_puts("[COPLAND] new protocol client #");
-        print_u32(adopted[i]->client_id);
-        ser_puts(ci >= 0 ? " attached\n" : " REJECTED\n");
-    }
-    for (i = 0; i < CP_MAX_CLIENTS; i++) {
-        if (cp_comp.clients[i].active)
-            cp_compositor_dispatch(&cp_comp, &cp_comp.clients[i]);
-    }
-    if (cp_comp.frame_dirty) {
-        int fx = cp_comp.frame_dmg_x, fy = cp_comp.frame_dmg_y;
-        int fw = cp_comp.frame_dmg_w, fh = cp_comp.frame_dmg_h;
-        cp_compositor_frame(&cp_comp);
-        /* present the damaged region (frame() blits into the
-         * back buffer; the legacy path flips full-screen) */
-        m4k_flip_rect(fx, fy, fw, fh);
-#ifdef COPLAND_FRAME_DEBUG
-        {
-            static int ndbg;
-            if (ndbg++ < 8) {
-                ser_puts("[COPLAND] frame dmg=");
-                print_u32((uint32_t)fx); ser_puts(",");
-                print_u32((uint32_t)fy); ser_puts(" ");
-                print_u32((uint32_t)fw); ser_puts("x");
-                print_u32((uint32_t)fh); ser_puts("\n");
+    for (int s = 0; s < CP_MAX_SURFACES; s++) {
+        struct cp_surface_state *ss = &cp_comp.surfaces[s];
+        if (ss->obj_id == 0 || ss->client_id != cl->client_id)
+            continue;
+        if (ss->w > 0 && ss->h > 0) {
+            if (!cp_comp.frame_dirty) {
+                cp_comp.frame_dmg_x = ss->x;
+                cp_comp.frame_dmg_y = ss->y;
+                cp_comp.frame_dmg_w = ss->w;
+                cp_comp.frame_dmg_h = ss->h;
+                cp_comp.frame_dirty = 1;
+            } else {
+                int x2 = cp_comp.frame_dmg_x + cp_comp.frame_dmg_w;
+                int y2 = cp_comp.frame_dmg_y + cp_comp.frame_dmg_h;
+                if (ss->x < cp_comp.frame_dmg_x)
+                    cp_comp.frame_dmg_x = ss->x;
+                if (ss->y < cp_comp.frame_dmg_y)
+                    cp_comp.frame_dmg_y = ss->y;
+                if (ss->x + ss->w > x2) x2 = ss->x + ss->w;
+                if (ss->y + ss->h > y2) y2 = ss->y + ss->h;
+                cp_comp.frame_dmg_w = x2 - cp_comp.frame_dmg_x;
+                cp_comp.frame_dmg_h = y2 - cp_comp.frame_dmg_y;
             }
         }
-#endif
+        /* remove from zlist (compact) */
+        for (int z = 0; z < (int)cp_comp.zcount; z++) {
+            if (cp_comp.zlist[z] == (uint8_t)s) {
+                for (int zz = z; zz < (int)cp_comp.zcount - 1; zz++)
+                    cp_comp.zlist[zz] = cp_comp.zlist[zz + 1];
+                cp_comp.zcount--;
+                break;
+            }
+        }
+        ss->mapped = 0;
+        ss->visible = 0;
+        ss->buffer_obj = 0;
+        ss->pending_buffer = 0;
+        ss->dmg_w = 0;
+        ss->dmg_h = 0;
+        ss->pdmg_w = 0;
+        ss->pdmg_h = 0;
+        ss->obj_id = 0;
     }
+    for (int p = 0; p < CP_MAX_POOLS; p++)
+        if (cp_comp.pools[p].obj_id != 0 &&
+            cp_comp.pools[p].client_id == cl->client_id)
+            cp_comp.pools[p].obj_id = 0;
+    for (int b = 0; b < CP_MAX_BUFFERS; b++)
+        if (cp_comp.buffers[b].obj_id != 0 &&
+            cp_comp.buffers[b].client_id == cl->client_id)
+            cp_comp.buffers[b].obj_id = 0;
+    for (int cb = 0; cb < CP_MAX_CALLBACKS; cb++)
+        if (cp_comp.callbacks[cb].obj_id != 0 &&
+            cp_comp.callbacks[cb].client_id == cl->client_id)
+            cp_comp.callbacks[cb].obj_id = 0;
+    for (int r = 0; r < CP_MAX_REGIONS; r++)
+        if (cp_comp.regions[r].obj_id != 0 &&
+            cp_comp.regions[r].client_id == cl->client_id)
+            cp_comp.regions[r].obj_id = 0;
+
+    if (cp_comp.wm_client_id == cl->client_id)
+        cp_comp.wm_client_id = 0;
+
+    if (ct->magic == COPLAND_CONN_MAGIC) {
+        uint32_t caddr = (uint32_t)(uintptr_t)conn;
+        for (int t = 0; t < (int)CP_CONN_SLOTS; t++) {
+            if (!ct->slots[t].in_use)
+                continue;
+            if ((caddr != 0 && ct->slots[t].conn_addr == caddr) ||
+                (cl->conn_pid != 0 &&
+                 ct->slots[t].client_pid == cl->conn_pid)) {
+                ct->slots[t].in_use = 0;
+                ct->slots[t].client_pid = 0;
+                ct->slots[t].conn_addr = 0;
+                break;
+            }
+        }
+    }
+
+    if (conn) {
+        conn->client_id = 0;
+        *(volatile uint32_t *)&conn->disconnect = 2;
+    }
+    cl->conn = 0;
+    cl->active = 0;
+    cl->client_id = 0;
+    cl->conn_pid = 0;
+    cl->protocol_errors = 0;
 }
 
 /* ── Dead-client reaping ──
- * The conn table (8 slots) used to be append-only: a client that
- * exited (terminal closed, app killed, cptest finished) left its
- * slot marked in_use forever, so ~8 client lifecycles exhausted the
- * table and every new attach was REJECTED — a slow resource leak
- * that took the whole desktop down.  Poll each attached client's
- * pid against the process table every ~2 s and tear down the ones
- * that are gone: release their compositor objects (surfaces to the
- * wallpaper via damage, pools/buffers/callbacks/regions slots),
- * clear the client record, and free the conn-table slot so a new
- * process can connect. */
-static void copland_reap_dead_clients(void)
+ * Poll attached clients against the process table (every ~30 ticks or
+ * immediately when forced) and tear down any exited/zombie process
+ * BEFORE the paint pass touches its unmapped surface arena slot. */
+static void copland_reap_dead_clients(int force)
 {
-    /* throttle: the server loop iterates every ~5 ms (m4k_sleep(5)
-     * on the idle path, faster under load) — ~200 iterations/s.
-     * Reap at ~1 Hz: 200 iterations. */
     static uint32_t reap_tick;
-    if (++reap_tick < 200)
+    if (!force && ++reap_tick < 30)
         return;
     reap_tick = 0;
 
-    /* snapshot the process table once (PROCBUF_MAX=64 from m4sh.h;
-     * registry holds idle+MDM+copland+sprach+apps, well under 64) */
+    int have_pid_client = 0;
+    for (int i = 0; i < (int)CP_MAX_CLIENTS; i++) {
+        if (cp_comp.clients[i].active &&
+            cp_comp.clients[i].conn_pid != 0) {
+            have_pid_client = 1;
+            break;
+        }
+    }
+    if (!have_pid_client)
+        return;
+
     static struct procinfo pi[64];
     int n = musr_sc_getprocs(pi, 64);
     if (n <= 0)
         return;
 
-    struct cp_conn_table *ct =
-        (struct cp_conn_table *)COPLAND_CONN_BASE;
-    if (ct->magic != COPLAND_CONN_MAGIC)
-        return;
-
-    for (int i = 0; i < CP_MAX_CLIENTS; i++) {
+    for (int i = 0; i < (int)CP_MAX_CLIENTS; i++) {
         struct cp_client *cl = &cp_comp.clients[i];
         if (!cl->active || cl->conn_pid == 0)
             continue;
@@ -584,14 +789,7 @@ static void copland_reap_dead_clients(void)
         int alive = 0;
         for (int k = 0; k < n; k++) {
             if (pi[k].pid == cl->conn_pid) {
-                /* state 3 = M4K_ZOMBIE (the mapping lives in
-                 * process.c: state_tags -> 0..3).  A zombie has
-                 * already exited; it only still sits in the table
-                 * because its parent never called waitpid().  Counting
-                 * it as alive meant dead clients were never reaped, so
-                 * their surfaces stayed composited forever — that is
-                 * where the 128x128 black square the protocol smoke
-                 * client leaves at the screen origin came from. */
+                /* state 3 = M4K_ZOMBIE: already exited */
                 if (pi[k].state != 3)
                     alive = 1;
                 break;
@@ -605,87 +803,89 @@ static void copland_reap_dead_clients(void)
         ser_puts(" (pid ");
         print_u32(cl->conn_pid);
         ser_puts(") gone, reaping\n");
+        copland_teardown_client(cl);
+    }
+}
 
-        /* release the client's objects: surfaces first so their
-         * area gets damaged and repainted below; others just free
-         * their slots. */
-        int damaged = 0;
-        for (int s = 0; s < CP_MAX_SURFACES; s++) {
-            struct cp_surface_state *ss = &cp_comp.surfaces[s];
-            if (ss->obj_id == 0 || ss->client_id != cl->client_id)
-                continue;
-            /* union into frame damage so the next composite paints
-             * wallpaper over the vanished surface */
-            if (!damaged) {
-                cp_comp.frame_dmg_x = ss->x;
-                cp_comp.frame_dmg_y = ss->y;
-                cp_comp.frame_dmg_w = ss->w;
-                cp_comp.frame_dmg_h = ss->h;
-                cp_comp.frame_dirty = 1;
-                damaged = 1;
-            } else {
-                int x2 = cp_comp.frame_dmg_x + cp_comp.frame_dmg_w;
-                int y2 = cp_comp.frame_dmg_y + cp_comp.frame_dmg_h;
-                if (ss->x < cp_comp.frame_dmg_x)
-                    cp_comp.frame_dmg_x = ss->x;
-                if (ss->y < cp_comp.frame_dmg_y)
-                    cp_comp.frame_dmg_y = ss->y;
-                if (ss->x + ss->w > x2) x2 = ss->x + ss->w;
-                if (ss->y + ss->h > y2) y2 = ss->y + ss->h;
-                cp_comp.frame_dmg_w = x2 - cp_comp.frame_dmg_x;
-                cp_comp.frame_dmg_h = y2 - cp_comp.frame_dmg_y;
-            }
-            /* remove from zlist (compact) */
-            for (int z = 0; z < cp_comp.zcount; z++) {
-                if (cp_comp.zlist[z] == s) {
-                    for (int zz = z; zz < cp_comp.zcount - 1; zz++)
-                        cp_comp.zlist[zz] = cp_comp.zlist[zz + 1];
-                    cp_comp.zcount--;
-                    break;
+/* One round of new-protocol service: adopt new connections, drain
+ * queued requests, tear down disconnecting/dead clients BEFORE
+ * painting, and run one frame cycle.  Returns 1 if a frame was painted. */
+static int copland_protocol_tick(int force_reap)
+{
+    struct cp_conn *adopted[CP_CONN_SLOTS];
+    int n, i;
+    int did_frame = 0;
+
+    n = cp_conn_table_poll(adopted, CP_CONN_SLOTS);
+    for (i = 0; i < n; i++) {
+        int ci = cp_compositor_attach_client(&cp_comp, adopted[i]);
+        ser_puts("[COPLAND] new protocol client #");
+        print_u32(adopted[i]->client_id);
+        ser_puts(ci >= 0 ? " attached\n" : " REJECTED\n");
+    }
+    for (i = 0; i < (int)CP_MAX_CLIENTS; i++) {
+        struct cp_client *cl = &cp_comp.clients[i];
+        if (!cl->active)
+            continue;
+        /* Drain queued messages (bounded to prevent livelock) so
+         * multi-message batches including DESTROY complete atomically. */
+        for (int msg = 0; msg < 32; msg++) {
+            if (cp_compositor_dispatch(&cp_comp, cl) <= 0)
+                break;
+        }
+        if (cl->conn &&
+            *(volatile uint32_t *)&cl->conn->disconnect == 1) {
+            ser_puts("[COPLAND] client #");
+            print_u32(cl->client_id);
+            ser_puts(" disconnected, tearing down\n");
+            copland_teardown_client(cl);
+        }
+    }
+    copland_reap_dead_clients(force_reap);
+
+    if (cp_comp.frame_dirty) {
+        int fx = cp_comp.frame_dmg_x, fy = cp_comp.frame_dmg_y;
+        int fw = cp_comp.frame_dmg_w, fh = cp_comp.frame_dmg_h;
+        struct copland_shm *shm = copland_shm_get();
+        if (copland_has_visible_shm(shm)) {
+            /* Convert protocol surface damage (e.g. 1 Hz menubar clock) into
+             * an incremental region composite instead of escalating to a full-
+             * screen shm->dirty redraw. */
+            cp_comp.frame_dirty = 0;
+            cp_compositor_frame(&cp_comp);
+            if (fw > 0 && fh > 0) {
+                struct mkrn_rect pr;
+                pr.left = fx; pr.top = fy;
+                pr.right = fx + fw; pr.bottom = fy + fh;
+                if (!copland_proto_dmg_pending) {
+                    copland_proto_dmg_rect = pr;
+                    copland_proto_dmg_pending = 1;
+                } else {
+                    mkrn_rect_union(&copland_proto_dmg_rect, &pr);
                 }
             }
-            ss->obj_id = 0;
+            did_frame = 1;
+        } else {
+            cp_compositor_frame(&cp_comp);
+            /* present the damaged region (frame() blits into the
+             * back buffer; the legacy path flips full-screen) */
+            m4k_flip_rect(fx, fy, fw, fh);
+            did_frame = 1;
         }
-        for (int p = 0; p < CP_MAX_POOLS; p++)
-            if (cp_comp.pools[p].obj_id != 0 &&
-                cp_comp.pools[p].client_id == cl->client_id)
-                cp_comp.pools[p].obj_id = 0;
-        for (int b = 0; b < CP_MAX_BUFFERS; b++)
-            if (cp_comp.buffers[b].obj_id != 0 &&
-                cp_comp.buffers[b].client_id == cl->client_id)
-                cp_comp.buffers[b].obj_id = 0;
-        for (int cb = 0; cb < CP_MAX_CALLBACKS; cb++)
-            if (cp_comp.callbacks[cb].obj_id != 0 &&
-                cp_comp.callbacks[cb].client_id == cl->client_id)
-                cp_comp.callbacks[cb].obj_id = 0;
-        for (int r = 0; r < CP_MAX_REGIONS; r++)
-            if (cp_comp.regions[r].obj_id != 0 &&
-                cp_comp.regions[r].client_id == cl->client_id)
-                cp_comp.regions[r].obj_id = 0;
-
-        /* WM identity lost with its owner */
-        if (cp_comp.wm_client_id == cl->client_id)
-            cp_comp.wm_client_id = 0;
-
-        /* free the conn-table slot so a new process may connect
-         * (BEFORE clearing conn_pid — the slot is matched by it) */
-        for (int t = 0; t < CP_CONN_SLOTS; t++) {
-            if (ct->slots[t].in_use &&
-                ct->slots[t].client_pid == cl->conn_pid) {
-                ct->slots[t].in_use = 0;
-                ct->slots[t].client_pid = 0;
-                ct->slots[t].conn_addr = 0;
-                break;
+#ifdef COPLAND_FRAME_DEBUG
+        {
+            static int ndbg;
+            if (ndbg++ < 8) {
+                ser_puts("[COPLAND] frame dmg=");
+                print_u32((uint32_t)fx); ser_puts(",");
+                print_u32((uint32_t)fy); ser_puts(" ");
+                print_u32((uint32_t)fw); ser_puts("x");
+                print_u32((uint32_t)fh); ser_puts("\n");
             }
         }
-
-        /* clear the client record */
-        cl->conn = 0;
-        cl->active = 0;
-        cl->client_id = 0;
-        cl->conn_pid = 0;
-        cl->protocol_errors = 0;
+#endif
     }
+    return did_frame;
 }
 
 /* ── Sprach watchdog (phase 3) ── */
@@ -764,7 +964,15 @@ static int copland_spawn_wm(struct copland_shm *shm)
 
 void _start(void)
 {
+    /* Every client pixel pool lives in the surface arena now; the
+     * compositor needs to see all of them across address spaces. */
+    m4k_surface_attach_all();
     ser_puts("[COPLAND] ================================\n");
+#ifdef SPRACH_FPS_DIAG
+    ser_puts("[COPLAND] start ms=");
+    print_u32(musr_sc_uptime());
+    ser_puts("\n");
+#endif
     ser_puts("[COPLAND] Display server starting...\n");
     ser_puts("[COPLAND] ================================\n");
 
@@ -777,7 +985,7 @@ void _start(void)
     cp_conn_table_init();
     cp_compositor_init(&cp_comp);
     cp_compositor_set_backend(&cp_comp, &cp_daemon_backend);
-    ser_puts("[COPLAND] protocol compositor up (conn table 0x720000)\n");
+    ser_puts("[COPLAND] protocol compositor up (conn table 0x4020000)\n");
 
     if (copland_status_mode()) {
         /* Verification mode: report readiness and stay up */
@@ -787,12 +995,18 @@ void _start(void)
             for (volatile int i = 0; i < 150000; i++);
         }
     }
+#ifdef SPRACH_FPS_DIAG
+    ser_puts("[COPLAND] ready ms=");
+    print_u32(musr_sc_uptime());
+    ser_puts("\n");
+#endif
     ser_puts("[COPLAND] Copland ready\n");
 
     /* Bring up the Sprach window manager */
     uint32_t last_beat = 0;
-    /* see the warm-up comment in the server loop below */
     uint32_t warm_t0 = musr_sc_uptime();
+    uint32_t warm_last = 0;
+    int warm_settled = 0;
     int wm_pid = copland_spawn_wm(shm);
     /* Pin the layout privilege to the WM process BEFORE any client
      * (including our own smoke client below) can claim it by racing
@@ -801,16 +1015,9 @@ void _start(void)
 
     /* Phase 2 verification: also start the protocol smoke client.
      * It connects through the new connection table, runs the full
-     * handshake, and parks with its surface on screen.
-     *
-     * Verification builds only.  The client parks a 128x128 surface at
-     * the screen origin ON PURPOSE (it is the top-most id, which is
-     * what the handshake asserts), so on a production boot it would
-     * just sit an opaque black square over the menu bar.  It also
-     * exits without destroying the surface when the handshake fails,
-     * which is only tolerable while reaping is being tested. */
+     * handshake, and parks with its surface on screen. */
 #ifdef M4K_SELFTEST
-    copland_spawn_cptest();
+    int cptest_pid = copland_spawn_cptest();
 #endif
 
     /* Server loop: consume IPC commands and recompose the screen
@@ -843,29 +1050,35 @@ void _start(void)
             m4k_exit(0);
         }
 
+        int force_reap = 0;
+#ifdef M4K_SELFTEST
+        if (cptest_pid > 0) {
+            int wst = 0;
+            if (m4k_waitpid(cptest_pid, &wst, 1 /* WNOHANG */) > 0) {
+                cptest_pid = -1;
+                force_reap = 1;
+            }
+        }
+#endif
+
         int had_commands = 0;
         {
             uint32_t saved_r = shm->cmd_read_idx;
             copland_handle_commands(shm);
             had_commands = (shm->cmd_read_idx != saved_r);
         }
-        copland_protocol_tick();
-        copland_reap_dead_clients();
+        int did_proto = copland_protocol_tick(force_reap);
 
-        /* Proto-frame telemetry: one line per ~60 s of frames (the
-         * wall-clock gate via uptime misfired — serial shows a line
-         * every ~0.5 s, so throttle on the frame counter instead).
-         * If the proto frame path stalls (frame callbacks never fire,
-         * chrome never repaints), this pinpoints WHEN it died. */
+        /* Proto-frame telemetry: one line per ~60 s of frames. */
         {
             static uint32_t tel_frames;
             if (++tel_frames >= 1800) {
                 tel_frames = 0;
                 int ncl = 0, nmap = 0;
-                for (int i = 0; i < CP_MAX_CLIENTS; i++)
+                for (int i = 0; i < (int)CP_MAX_CLIENTS; i++)
                     if (cp_comp.clients[i].active)
                         ncl++;
-                for (int i = 0; i < CP_MAX_SURFACES; i++)
+                for (int i = 0; i < (int)CP_MAX_SURFACES; i++)
                     if (cp_comp.surfaces[i].mapped)
                         nmap++;
                 ser_puts("[COPLAND] tel serial=");
@@ -880,87 +1093,95 @@ void _start(void)
             }
         }
 
-        /* Cold-start consistency: composite unconditionally for the
-         * first five seconds of SERVER loop time.  Sprach comes up
-         * asynchronously and paints the menu bar, dock and desktop
-         * layer into their buffers after creating the surfaces; if the
-         * server consumes `dirty` in between, the first frame shows
-         * bare wallpaper (or the kernel's boot-time framebuffer demo)
-         * and nothing ever re-damages those surfaces, so the desktop
-         * stays half-drawn until the user clicks something.
-         *
-         * The window is measured from here, not from boot: by the time
-         * this loop starts the kernel, MDM and Copland have already
-         * burned several seconds, so a `musr_sc_uptime() < N` test
-         * never fires.  A frame counter is no good either — the loop
-         * runs as fast as it can while commands are pending, so 600
-         * iterations can pass in a few tens of milliseconds. */
-        if (musr_sc_uptime() - warm_t0 < 12000) {
-            shm->dirty = 1;
+        uint32_t now_ms = musr_sc_uptime();
+
+        /* Cold-start consistency: while Sprach is still initializing
+         * (heartbeat < 4, bounded to 4 s), trigger a paced warmup
+         * composite every 100 ms plus one final settle composite when
+         * Sprach enters its main loop.  Once settled, stop forcing
+         * full-screen redraws so idle desktop runs at >= 60 FPS. */
+        if (!warm_settled) {
+            if (shm->heartbeat >= 4 || now_ms - warm_t0 >= 4000) {
+                shm->dirty = 1;
+                warm_settled = 1;
+            } else if (now_ms - warm_last >= 100) {
+                shm->dirty = 1;
+                warm_last = now_ms;
+            }
         }
 
+        int did_full = 0;
+        int did_incr = 0;
         if (shm->dirty || had_commands) {
-            copland_composite(shm);
             shm->dirty = 0;
+            copland_proto_dmg_pending = 0;
             /* full-frame composite consumed all pending damage */
             for (int i = 0; i < COPLAND_MAX_SURFACES; i++)
                 shm->surfaces[i].dmg_w = 0;
+            copland_composite(shm);
+            did_full = 1;
         } else {
-            /* Incremental path: union every pending per-surface damage
-             * rect (union-bounds semantics) and
-             * re-composite only that region, then flip it. */
-            struct mkrn_rect total;
-            int incr = 0;
-            total.left = 1; total.top = 1;
-            total.right = 0; total.bottom = 0;   /* empty */
+            /* Snapshot all slots before the first syscall. Updates made
+             * during painting belong to the next frame. */
+            struct mkrn_damage damage;
+            damage.count = 0;
+            if (copland_proto_dmg_pending) {
+                mkrn_damage_add(&damage, copland_proto_dmg_rect, copland_fb_w, copland_fb_h);
+                copland_proto_dmg_pending = 0;
+            }
             for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
                 struct copland_surface *s = &shm->surfaces[i];
                 if (s->dmg_w > 0 && s->dmg_h > 0) {
-                    struct mkrn_rect r;
-                    r.left = s->dmg_x; r.top = s->dmg_y;
-                    r.right = s->dmg_x + s->dmg_w;
-                    r.bottom = s->dmg_y + s->dmg_h;
-                    mkrn_rect_union(&total, &r);
-                    incr = 1;
+                    struct mkrn_rect r = {s->dmg_x, s->dmg_y,
+                        s->dmg_x + s->dmg_w, s->dmg_y + s->dmg_h};
+                    s->dmg_w = 0;
+                    mkrn_damage_add(&damage, r, copland_fb_w, copland_fb_h);
                 }
-                s->dmg_w = 0;
             }
-            if (incr) {
-                struct mkrn_rect clip;
-                clip.left = 0; clip.top = 0;
-                clip.right = 800; clip.bottom = 600;
-                mkrn_rect_intersect(&total, &clip);
-                if (!mkrn_rect_is_empty(&total))
-                    copland_composite_region(shm, &total);
-            } else {
-                /* The clean path performs no syscalls; without an
-                 * explicit yield, Sprach never gets CPU to re-set the
-                 * dirty flag, the heartbeat freezes, and the watchdog
-                 * kills a healthy WM.  Sleep (hlt) rather than bare
-                 * yield: an interactive storm keeps the command path
-                 * hot, and the watchdog below is time-based, so the
-                 * server loop itself must never out-run the WM's
-                 * 20 ms frame cadence. */
-                m4k_sleep(5);
+            for (unsigned i = 0; i < damage.count; i++) {
+                copland_composite_region(shm, &damage.rects[i]);
+                did_incr = 1;
             }
         }
+#ifdef SPRACH_FPS_DIAG
+        if (did_full || did_incr) {
+            uint32_t done = musr_sc_uptime();
+            ser_puts("[PRESENT] ");
+            print_u32(done);
+            ser_puts(" compose_ms=");
+            print_u32(done - now_ms);
+            ser_puts(" full=");
+            print_u32(did_full);
+            ser_puts("\n");
+        }
+        if (now_ms - g_comp_last_ms >= 1000u) {
+            ser_puts("[COMP] full=");
+            print_u32(g_comp_full);
+            ser_puts(" incr=");
+            print_u32(g_comp_incr);
+            ser_puts(" px=");
+            print_u32(g_comp_px);
+            ser_puts(" blits=");
+            print_u32(g_comp_blits);
+            ser_puts("\n");
+            g_comp_full = 0;
+            g_comp_incr = 0;
+            g_comp_px = 0;
+            g_comp_blits = 0;
+            g_comp_last_ms = now_ms;
+        }
+#endif
 
-        /* WM watchdog (time-based): the WM beats once per frame
-         * (~50 FPS).  Under an interactive storm the server loop
-         * iterates orders of magnitude faster than the WM, and an
-         * iteration-count watchdog kills a perfectly healthy WM
-         * (hb still climbing at the kill - observed hb=223).
-         * Judge on wall-clock time instead: no beat change for
-         * 3 s = a genuinely hung WM. */
+        /* WM watchdog (time-based): no beat change for 3 s = hung WM. */
         {
             static uint32_t last_beat_time;
             static int have_beat_time;
             if (shm->heartbeat != last_beat) {
                 last_beat = shm->heartbeat;
-                last_beat_time = musr_sc_uptime();
+                last_beat_time = now_ms;
                 have_beat_time = 1;
             } else if (have_beat_time &&
-                       musr_sc_uptime() - last_beat_time > 3000) {
+                       now_ms - last_beat_time > 3000) {
                 ser_puts("[COPLAND] WM heartbeat stalled (hb=");
                 print_u32(shm->heartbeat);
                 ser_puts("), restarting Sprach...\n");
@@ -972,16 +1193,22 @@ void _start(void)
                 }
                 shm->surface_count = 0;
                 shm->dirty = 1;
+                warm_settled = 0;
+                warm_t0 = now_ms;
+                warm_last = 0;
                 wm_pid = copland_spawn_wm(shm);
+                cp_compositor_set_wm_pid(&cp_comp, (uint32_t)wm_pid);
                 last_beat = shm->heartbeat;
-                last_beat_time = musr_sc_uptime();
+                last_beat_time = now_ms;
             }
         }
 
-        /* Coarse frame pacing: hlt-sleep 1 ms instead of the old
-         * volatile spin loop (which burned a full quantum slice per
-         * iteration and delayed every other process's syscall-yield
-         * by up to a full 5 ms gate window). */
-        m4k_sleep(1);
+        /* Single cooperative pace per iteration: yield immediately after
+         * active compositing; sleep 5 ms when idle so Sprach & client apps
+         * are never starved in QEMU TCG (sustains >= 250 FPS). */
+        if (did_full || did_incr || did_proto || had_commands)
+            m4k_yield();
+        else
+            m4k_sleep(5);
     }
 }

@@ -26,8 +26,12 @@
 #define VBE_DISPI_NOCLEARMEM         0x80
 
 /* ── Default resolution ── */
-#define VBE_DEFAULT_WIDTH  800
-#define VBE_DEFAULT_HEIGHT 600
+#ifndef M4K_FB_WIDTH
+#define M4K_FB_WIDTH 800
+#define M4K_FB_HEIGHT 600
+#endif
+#define VBE_DEFAULT_WIDTH M4K_FB_WIDTH
+#define VBE_DEFAULT_HEIGHT M4K_FB_HEIGHT
 #define VBE_DEFAULT_BPP    32
 
 /* ── Framebuffer info struct (returned to userspace) ── */
@@ -86,6 +90,9 @@ uint32_t m4k_syscall_get_framebuffer_info_impl(
 uint32_t m4k_syscall_draw_test_pattern_impl(
     uint32_t buf_ptr, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5);
+uint32_t m4k_syscall_display_route_impl(uint32_t op, uint32_t pixels,
+		uint32_t arg3, uint32_t arg4, uint32_t arg5);
+void mkrn_display_owner_exit(uint32_t pid);
 uint32_t m4k_syscall_flip_impl(
     uint32_t arg1, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5);
@@ -131,6 +138,14 @@ uint32_t m4k_syscall_fill_alpha_impl(
 uint32_t m4k_syscall_fill_gradient_impl(
     uint32_t arg1, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5);
+/* Backdrop blur: separable box blur applied IN PLACE to the back
+ * buffer inside (x,y,w,h).  arg1..arg4 = rect, arg5 = radius (1..8);
+ * 0 is a no-op.  No side buffer: row accumulation uses a small stack
+ * ring sized by the radius, column accumulation is done with a
+ * per-column running sum so memory stays O(w) not O(w*h). */
+uint32_t m4k_syscall_gfx_backdrop_blur_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5);
 uint32_t m4k_syscall_flip_rect_impl(
     uint32_t arg1, uint32_t arg2, uint32_t arg3,
     uint32_t arg4, uint32_t arg5);
@@ -144,12 +159,27 @@ void mkrn_vesa_flip_rect(int x, int y, int w, int h);
 void mkrn_vesa_update_cursor(void);
 void mkrn_vesa_clear(uint32_t color);
 
+/* Display brightness (10..100%) + compositor capture/thumbnail syscalls */
+uint32_t mkrn_vesa_get_brightness(void);
+int      mkrn_vesa_set_brightness(uint32_t pct);
+uint32_t m4k_syscall_brightness_impl(
+    uint32_t op, uint32_t val, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5);
+uint32_t m4k_syscall_fb_read_impl(
+    uint32_t x, uint32_t y, uint32_t w,
+    uint32_t h, uint32_t dst_ptr);
+uint32_t m4k_syscall_gfx_blit_scaled_impl(
+    uint32_t dx, uint32_t dy, uint32_t dw,
+    uint32_t dh, uint32_t params_ptr);
+
 /* Phase 2: Drawing primitives */
+int  mkrn_vesa_is_initialized(void);
 void mkrn_vesa_put_pixel(int x, int y, uint32_t color);
 void mkrn_vesa_draw_line(int x1, int y1, int x2, int y2, uint32_t color);
 void mkrn_vesa_draw_rect(int x, int y, int w, int h, uint32_t color, int fill);
 void mkrn_vesa_put_char(int x, int y, char c, uint32_t fg, uint32_t bg);
 void mkrn_vesa_put_string(int x, int y, const char *s, uint32_t fg, uint32_t bg);
+void mkrn_vesa_put_string_2x(int x, int y, const char *s, uint32_t fg, uint32_t bg);
 
 /* ── Software cursor ── */
 void mkrn_vesa_set_cursor_pos(int32_t x, int32_t y);

@@ -20,7 +20,7 @@ char cwd[256] = "/";
 struct al_state S;
 
 /* ── pixel buffer ── */
-uint32_t al_buf[AL2_W * AL2_H];
+uint32_t *al_buf;
 
 /* ══════════════ tiny 5x7 font (same subset as altr v1) ══════════════ */
 static const uint8_t al_font5x7[96][5] = {
@@ -145,95 +145,146 @@ void draw_frame(void)
      * app, which is where a Mac user reads it. */
     al_rect(0, 0, AL2_W, AL2_TITLE_H, C_TITLE_BG);
     ua_hline(al_buf, AL2_W, AL2_H, 0, AL2_TITLE_H - 1, AL2_W, UA_SEP);
+    /* Week 2 monochrome three-dot controls (zero macOS traffic lights) */
     ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0, UA_TRAFFIC_Y,
-            UA_TRAFFIC_R, UA_TL_CLOSE, UA_TL_CLOSE_RIM);
+            UA_TRAFFIC_R, C_TITLE_BG, 0x00A0A0A6u);
     ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0 + UA_TRAFFIC_GAP,
-            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MIN, UA_TL_MIN_RIM);
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, C_TITLE_BG, 0x00A0A0A6u);
     ua_disc(al_buf, AL2_W, AL2_H, UA_TRAFFIC_X0 + 2 * UA_TRAFFIC_GAP,
-            UA_TRAFFIC_Y, UA_TRAFFIC_R, UA_TL_MAX, UA_TL_MAX_RIM);
+            UA_TRAFFIC_Y, UA_TRAFFIC_R, C_TITLE_BG, 0x00A0A0A6u);
     {
-        char t[64];
+        char t[72];
         int o = 0;
+        const char *pfx = "Vioxide (v11de) - ";
+        while (*pfx && o < 24) t[o++] = *pfx++;
         const char *p = (d && d->path[0]) ? d->path : "Untitled";
-        for (int i = 0; p[i] && o < 63; i++) t[o++] = p[i];
+        for (int i = 0; p[i] && o < 71; i++) t[o++] = p[i];
         t[o] = 0;
         al_str((AL2_W - o * 6) / 2, (AL2_TITLE_H - 7) / 2, t, C_FG);
     }
 
-    /* ── activity bar (left icon strip) ── */
+    /* ── activity bar (left icon strip: Explorer, Git, Renderer, QEMU, Hex, AI) ── */
     al_rect(0, AL2_TITLE_H, AL2_ACTBAR_W,
             AL2_H - AL2_TITLE_H - AL2_STATUS_H, C_ACTBAR_BG);
-    /* explorer icon: a stylized "document" glyph */
-    al_str(8, AL2_TITLE_H + 10, "E", S.sidebar_open ? 0x00FFFFFF : 0x00909090);
-    al_rect(0, AL2_TITLE_H + 24, AL2_ACTBAR_W, 2,
-            S.sidebar_open ? C_ACCENT : C_ACTBAR_BG);
-    /* search icon (decorative; find via Ctrl+F) */
-    al_str(8, AL2_TITLE_H + 34, "S", 0x00909090);
+    {
+        static const char act_ch[6] = { 'E', 'G', 'R', 'Q', 'H', 'A' };
+        int act_on[6];
+        act_on[0] = S.sidebar_open;
+        act_on[1] = (S.v11de_panel == V11_PANE_GIT);
+        act_on[2] = (S.v11de_panel == V11_PANE_RENDERER);
+        act_on[3] = (S.v11de_panel == V11_PANE_QEMU);
+        act_on[4] = (S.v11de_panel == V11_PANE_HEX);
+        act_on[5] = (S.v11de_panel == V11_PANE_AI);
+        for (int i = 0; i < 6; i++) {
+            int ay = AL2_TITLE_H + 10 + i * 24;
+            al_char(9, ay, act_ch[i], act_on[i] ? 0x00FFFFFF : 0x00787878);
+            al_rect(0, ay - 3, 2, 13, act_on[i] ? C_ACCENT : C_ACTBAR_BG);
+        }
+    }
 
-    /* ── sidebar (explorer) ── */
+    /* ── sidebar: OPEN EDITORS + folder tree (VSCodium layout) ── */
     int sb_w = S.sidebar_open ? AL2_SIDEBAR_W : 0;
     if (S.sidebar_open) {
-        al_rect(AL2_ACTBAR_W, AL2_TITLE_H, AL2_SIDEBAR_W,
+        int sx = AL2_ACTBAR_W;
+        int nopen = 0, shown = 0, di;
+        for (int i = 0; i < AL_MAX_DOCS; i++) nopen += S.docs[i].in_use;
+
+        al_rect(sx, AL2_TITLE_H, AL2_SIDEBAR_W,
                 AL2_H - AL2_TITLE_H - AL2_STATUS_H, C_SIDEBAR_BG);
-        al_str(AL2_ACTBAR_W + 8, AL2_TITLE_H + 6,
-               "EXPLORER", 0x00BBBBBB);
-        al_hline(AL2_TITLE_H + 16, AL2_ACTBAR_W,
-                 AL2_ACTBAR_W + AL2_SIDEBAR_W - 1, C_BORDER);
-        /* tree rows (from files.c) */
-        int trows = (AL2_H - AL2_TITLE_H - 26 - AL2_STATUS_H) / 10;
+        al_str(sx + 8, AL2_TITLE_H + 6, "EXPLORER", 0x00BBBBBB);
+        al_hline(AL2_TITLE_H + 16, sx, sx + AL2_SIDEBAR_W - 1, C_BORDER);
+
+        al_str(sx + 8, AL2_TITLE_H + 19, "OPEN EDITORS", 0x00808080);
+        int oy = AL2_TITLE_H + 30;
+        for (int r = 0; r < nopen && r < AL_MAX_DOCS; r++) {
+            di = -1;
+            for (int i = 0, n = 0; i < AL_MAX_DOCS; i++) {
+                if (!S.docs[i].in_use) continue;
+                if (n == r) { di = i; break; }
+                n++;
+            }
+            if (di < 0) break;
+            int y = oy + r * 10;
+            int focused = (S.focus == FOC_OPEN && r == S.open_sel);
+            if (focused)
+                al_rect(sx + 2, y - 1, AL2_SIDEBAR_W - 4, 10, C_SELBG);
+            else if (di == S.cur_doc)
+                al_rect(sx + 2, y - 1, AL2_SIDEBAR_W - 4, 10, C_SELBG_DIM);
+            const char *nm = S.docs[di].path[0]
+                             ? path_tail(S.docs[di].path) : "Untitled";
+            char row[DIRENT_NAME_MAX + 6];
+            int o = 0;
+            row[o++] = (di == S.cur_doc) ? '>' : ' ';
+            for (int k = 0; nm[k] && o < (int)sizeof(row) - 3; k++)
+                row[o++] = nm[k];
+            if (S.docs[di].dirty) row[o++] = '*';
+            row[o] = 0;
+            al_str_clip(sx + 6, y, row, (AL2_SIDEBAR_W - 12) / 6,
+                        focused ? 0x00FFFFFF : C_TREE_FILE);
+            shown++;
+        }
+        int fy = oy + shown * 10;
+        al_hline(fy, sx, sx + AL2_SIDEBAR_W - 1, C_BORDER);
+        al_str(sx + 8, fy + 3, "FOLDER", 0x00808080);
+        int tree_y = fy + 14;
+
+        int trows = (AL2_H - AL2_STATUS_H - 12 - tree_y) / 10;
+        if (trows < 0) trows = 0;
         for (int i = 0; i < tree_count && i < trows; i++) {
-            int y = AL2_TITLE_H + 26 + i * 10;
+            int y = tree_y + i * 10;
             int sel = (i == tree_sel) && (S.focus == FOC_TREE);
             if (sel)
-                al_rect(AL2_ACTBAR_W + 2, y - 1, AL2_SIDEBAR_W - 4, 10,
-                        C_SELBG);
+                al_rect(sx + 2, y - 1, AL2_SIDEBAR_W - 4, 10, C_SELBG);
             else if (i == tree_sel)
-                al_rect(AL2_ACTBAR_W + 2, y - 1, AL2_SIDEBAR_W - 4, 10,
-                        0x00373737);
+                al_rect(sx + 2, y - 1, AL2_SIDEBAR_W - 4, 10, C_SELBG_DIM);
             char nm[DIRENT_NAME_MAX + 4];
             int o = 0;
             nm[o++] = tree_ents[i].is_dir ? '>' : ' ';
             for (int k = 0; tree_ents[i].name[k] && o < (int)sizeof(nm) - 1; k++)
                 nm[o++] = tree_ents[i].name[k];
             nm[o] = 0;
-            al_str_clip(AL2_ACTBAR_W + 6, y, nm,
-                        (AL2_SIDEBAR_W - 12) / 6,
+            al_str_clip(sx + 6, y, nm, (AL2_SIDEBAR_W - 12) / 6,
                         tree_ents[i].is_dir ? C_TREE_DIR : C_TREE_FILE);
         }
-        /* empty folder: say so instead of leaving the panel blank */
         if (tree_count == 0) {
-            al_str(AL2_ACTBAR_W + 8, AL2_TITLE_H + 28,
-                   "Empty folder", 0x00808080);
-            al_str_clip(AL2_ACTBAR_W + 8, AL2_TITLE_H + 42,
-                        "No files here", (AL2_SIDEBAR_W - 16) / 6,
-                        0x00686868);
+            al_str(sx + 8, tree_y + 2, "Empty folder", 0x00808080);
+            al_str_clip(sx + 8, tree_y + 16, "No files here",
+                        (AL2_SIDEBAR_W - 16) / 6, 0x00686868);
         }
-        /* cwd footer */
-        al_str_clip(AL2_ACTBAR_W + 4, AL2_H - AL2_STATUS_H - 12,
-                    tree_cwd, (AL2_SIDEBAR_W - 8) / 6, 0x00707070);
+        al_str_clip(sx + 4, AL2_H - AL2_STATUS_H - 12, tree_cwd,
+                    (AL2_SIDEBAR_W - 8) / 6, 0x00707070);
     }
     al_vline(AL2_ACTBAR_W + sb_w, AL2_TITLE_H,
              AL2_H - AL2_STATUS_H, C_BORDER);
 
-    /* ── tab strip ── */
+    /* ── tab strip: adaptive widths inside code column ── */
     int tabs_x0 = AL2_ACTBAR_W + sb_w;
-    al_rect(tabs_x0, AL2_TITLE_H, AL2_W - tabs_x0, AL2_TABS_H, C_TABS_BG);
+    int code_r = AL2_W - (S.v11de_panel ? AL2_PANEL_W : 0);
+    al_rect(tabs_x0, AL2_TITLE_H, code_r - tabs_x0, AL2_TABS_H, C_TABS_BG);
     {
-        int tx = tabs_x0 + 2;
-        int tw_max = (AL2_W - tabs_x0 - 8) / AL_MAX_DOCS;
+        int used = 0, tx = tabs_x0 + 2;
+        for (int i = 0; i < AL_MAX_DOCS; i++) used += S.docs[i].in_use;
+        int room = code_r - tabs_x0 - 8;
+        int tw_max = used ? room / used : room;
+        if (tw_max < 44) tw_max = 44;
+        if (tw_max > 96) tw_max = 96;
         for (int i = 0; i < AL_MAX_DOCS; i++) {
             if (!S.docs[i].in_use) continue;
+            if (tx + 30 > code_r) break;
             int act = (i == S.cur_doc);
             al_rect(tx, AL2_TITLE_H, tw_max, AL2_TABS_H,
                     act ? C_TAB_ACTIVE : C_TAB_INACTIVE);
-            if (act)
+            if (act) {
                 al_rect(tx, AL2_TITLE_H, tw_max, 1, C_ACCENT);
+                al_rect(tx + tw_max - 10, AL2_TITLE_H + 8, 7, 7, C_BORDER);
+                al_str(tx + tw_max - 9, AL2_TITLE_H + 8, "x", 0x00707070);
+            }
             const char *nm = (S.docs[i].path[0])
                              ? path_tail(S.docs[i].path) : "Untitled";
-            al_str_clip(tx + 4, AL2_TITLE_H + 7, nm, (tw_max - 20) / 6,
+            al_str_clip(tx + 4, AL2_TITLE_H + 7, nm, (tw_max - 18) / 6,
                         act ? 0x00FFFFFF : 0x00909090);
             if (S.docs[i].dirty)
-                al_str(tx + tw_max - 10, AL2_TITLE_H + 7, "*", 0x00E0C060);
+                al_str(tx + tw_max - 17, AL2_TITLE_H + 7, "*", 0x00E0C060);
             al_vline(tx + tw_max, AL2_TITLE_H,
                      AL2_TITLE_H + AL2_TABS_H - 1, C_BORDER);
             tx += tw_max;
@@ -243,69 +294,80 @@ void draw_frame(void)
     /* ── gutter + text area background ── */
     /* (text painted in draw_text_area) */
 
-    /* ── find widget ── */
+    /* ── find / replace widget ── */
     if (S.find_on) {
         int fy = AL2_H - AL2_STATUS_H - AL2_FIND_H - 2;
-        al_rect(AL2_TEXT_X - 8, fy, AL2_TEXT_W + 24, AL2_FIND_H, C_FIND_BG);
-        al_rect(AL2_TEXT_X - 8, fy, AL2_TEXT_W + 24, 1, C_BORDER);
-        al_str(AL2_TEXT_X - 2, fy + 5, "Find", 0x00BBBBBB);
-        al_rect(AL2_TEXT_X + 24, fy + 3, 150, 12, 0x003C3C3C);
-        al_str_clip(AL2_TEXT_X + 26, fy + 5, S.find_pat, 24, C_FG);
-        if (S.find_rep_on) {
-            al_str(AL2_TEXT_X + 180, fy + 5, "Rep", 0x00BBBBBB);
-            al_rect(AL2_TEXT_X + 202, fy + 3, 120, 12, 0x003C3C3C);
-            al_str_clip(AL2_TEXT_X + 204, fy + 5, S.find_rep, 19, C_FG);
-        }
-        char cnt[24];
+        int fx = AL2_TEXT_X - 8;
+        int fw = AL2_TEXT_W + 24;
+        char pos[20], num[12];
         int o = 0;
-        for (const char *s = "  matches: "; *s; s++) cnt[o++] = *s;
-        char num[8];
+
+        al_rect(fx, fy, fw, AL2_FIND_H, C_FIND_BG);
+        al_rect(fx, fy, fw, 1, C_BORDER);
+        al_str(fx + 4, fy + 4, "Find", 0x00BBBBBB);
+        al_rect(fx + 32, fy + 2, 164, 13, 0x003C3C3C);
+        if (!S.find_field) al_rect(fx + 32, fy + 2, 164, 1, C_ACCENT);
+        al_str_clip(fx + 35, fy + 5, S.find_pat, 26, C_FG);
+
+        al_itoa(al_match_ordinal(), num);
+        for (int k = 0; num[k] && o < 8; k++) pos[o++] = num[k];
+        pos[o++] = '/';
         al_itoa(S.nmatches, num);
-        for (int k = 0; num[k] && o < 22; k++) cnt[o++] = num[k];
-        cnt[o] = 0;
-        al_str(AL2_TEXT_X + (S.find_rep_on ? 330 : 200), fy + 5,
-               cnt, 0x00909090);
+        for (int k = 0; num[k] && o < 16; k++) pos[o++] = num[k];
+        pos[o] = 0;
+        al_str(fx + 202, fy + 5, pos,
+               S.nmatches ? 0x00B0D0B0 : 0x00808080);
+        al_str(fx + 230, fy + 5, "Aa",
+               S.find_case ? C_MSG_OK : 0x00686868);
+
+        al_str(fx + 4, fy + 22, "Rep", 0x00BBBBBB);
+        al_rect(fx + 32, fy + 20, 164, 13, 0x003C3C3C);
+        if (S.find_field && S.find_rep_on)
+            al_rect(fx + 32, fy + 20, 164, 1, C_ACCENT);
+        al_str_clip(fx + 35, fy + 23, S.find_rep, 26, C_FG);
+        al_str(fx + 202, fy + 23, "Tab field  Enter next", 0x00707070);
     }
 
-    /* ── command palette (overlay dropdown) ── */
+    /* ── command palette (VSCodium quick pick) ── */
     if (S.palette_on) {
         int px = AL2_TEXT_X - 8;
         int py = AL2_TITLE_H + AL2_TABS_H + 2;
         int pw = AL2_TEXT_W + 24;
-        al_rect(px, py, pw, 118, 0x00252626);
+        al_rect(px, py, pw, 132, 0x00252626);
         al_rect(px, py, pw, 1, C_ACCENT);
         al_rect(px + 8, py + 8, pw - 16, 16, 0x003C3C3C);
         al_str(px + 12, py + 12, ">", 0x00BBBBBB);
         al_str_clip(px + 24, py + 12, S.palette_buf, (pw - 40) / 6, C_FG);
-        static const char *const cmds[] = {
-            "Save file            Ctrl+S",
-            "Open file...         Ctrl+O",
-            "Find...              Ctrl+F",
-            "Toggle sidebar       Ctrl+B",
-            "Toggle minimap       Ctrl+M",
-            "Next tab             Ctrl+Tab",
-            "Close tab            Ctrl+W",
-            "Quit                 Ctrl+Q",
-        };
-        int ncmd = (int)(sizeof(cmds) / sizeof(cmds[0]));
-        for (int i = 0; i < ncmd; i++) {
-            int hit = S.palette_buf[0] == 0;
-            if (!hit) {
-                /* simple prefix-insensitive substring filter */
-                const char *q = S.palette_buf;
-                const char *t = cmds[i];
-                int oksub = 1;
-                for (int k = 0; q[k]; k++) {
-                    int found = 0;
-                    for (; *t; t++)
-                        if (*t == q[k]) { found = 1; break; }
-                    if (!found) { oksub = 0; break; }
-                }
-                hit = oksub;
+
+        if (al_palette_arg_mode()) {
+            al_str(px + 12, py + 36,
+                   "Tab completes path - Enter runs - Esc cancels",
+                   0x00A0A0A0);
+        } else {
+            int rows = al_cmd_visible_rows();
+            for (int r = 0; r < rows && r < 8; r++) {
+                int i = al_cmd_visible(r);
+                int y = py + 30 + r * 10;
+                char key[4];
+                if (r == S.palette_sel)
+                    al_rect(px + 6, y - 1, pw - 12, 10, C_SELBG);
+                key[0] = (char)('1' + r);
+                key[1] = ' ';
+                key[2] = 0;
+                al_str(px + 10, y, key,
+                       r == S.palette_sel ? C_ACCENT : 0x00686868);
+                al_str_clip(px + 24, y, al_cmds[i].label,
+                            (pw - 100) / 6,
+                            r == S.palette_sel ? 0x00FFFFFF : 0x00A0A0A0);
+                if (al_cmds[i].hint[0])
+                    al_str_clip(right_x(al_cmds[i].hint, px + pw - 10), y,
+                                al_cmds[i].hint, 10, 0x00787878);
             }
-            if (!hit) continue;
-            al_str(px + 12, py + 30 + i * 10, cmds[i],
-                   (i == S.palette_sel) ? 0x00FFFFFF : 0x00A0A0A0);
+            if (rows == 0)
+                al_str(px + 12, py + 34, "no matching command", C_MSG_ERR);
+            al_str(px + 12, py + 120,
+                   "1-9 run  Tab/Ctrl+N/P move  Enter run  Esc close",
+                   0x00707070);
         }
     }
 
@@ -313,54 +375,68 @@ void draw_frame(void)
     {
         int sy = AL2_H - AL2_STATUS_H;
         al_rect(0, sy, AL2_W, AL2_STATUS_H, C_STATUS_BG);
-        const char *mode = (S.mode == MODE_INSERT) ? " INSERT "
-                           : (S.focus == FOC_TREE) ? " FILES "
-                           : " NORMAL ";
+        /* Focus is part of the status line now: the palette and find
+         * widget are real modal contexts, so showing "NORMAL" while a
+         * command is being typed was a lie. */
+        const char *mode =
+            S.confirm_kind ? " MODAL " :
+            (S.palette_on || S.focus == FOC_PALETTE) ? " COMMAND " :
+            (S.find_on && S.focus == FOC_FIND) ? " FIND " :
+            (S.focus == FOC_OPEN) ? " EDITORS " :
+            (S.focus == FOC_TREE) ? " FILES " :
+            (S.mode == MODE_INSERT) ? " INSERT " : " NORMAL ";
         al_str(6, sy + 5, mode, 0x00FFFFFF);
-        /* Real document facts where a decorative "ahead*" (a git branch
-         * that this system does not have) used to sit: line count and
-         * whether the buffer differs from disk. */
+
+        /* Document facts (was overlapping the status message at x=150). */
         {
-            char info[28];
+            char info[32];
             char num[12];
             int o = 0;
             if (d) {
                 al_itoa(d->nlines, num);
                 for (int k = 0; num[k] && o < 8; k++) info[o++] = num[k];
-                for (const char *s = " lines"; *s && o < 20; s++)
-                    info[o++] = *s;
-                /* "1 lines" was the first thing the new status segment
-                 * said; singular/plural is cheap here. */
-                if (d->nlines == 1) {
-                    o -= 1;
-                    info[o++] = 'e';
-                }
+                for (const char *s = (d->nlines == 1) ? " line" : " lines";
+                     *s && o < 20; s++) info[o++] = *s;
                 if (d->dirty) {
                     info[o++] = ' ';
-                    info[o++] = ' ';
-                    for (const char *s = "modified"; *s && o < 26; s++)
+                    for (const char *s = "modified"; *s && o < 28; s++)
                         info[o++] = *s;
                 }
             } else {
-                for (const char *s = "no buffer"; *s; s++) info[o++] = *s;
+                for (const char *s = "no buffer"; *s && o < 28; s++)
+                    info[o++] = *s;
             }
             info[o] = 0;
-            al_str(70, sy + 5, info, d && d->dirty ? 0x00E0C060 : 0x00B0D0B0);
+            al_str_clip(64, sy + 5, info, 20,
+                        d && d->dirty ? 0x00E0C060 : 0x00B0D0B0);
         }
-        char pos[40];
-        int o = 0;
-        for (const char *s = "Ln "; *s; s++) pos[o++] = *s;
-        char num[12];
-        al_itoa(d ? d->cur_line + 1 : 1, num);
-        for (int k = 0; num[k] && o < 36; k++) pos[o++] = num[k];
-        for (const char *s = ", Col "; *s && o < 36; s++) pos[o++] = *s;
-        al_itoa(d ? d->cur_col + 1 : 1, num);
-        for (int k = 0; num[k] && o < 36; k++) pos[o++] = num[k];
-        pos[o] = 0;
-        al_str(right_x(pos, AL2_W - 8), sy + 5, pos, 0x00FFFFFF);
         if (S.status[0])
-            al_str_clip(150, sy + 5, S.status, 30,
+            al_str_clip(190, sy + 5, S.status, 28,
                         S.status_col ? S.status_col : C_FG);
+
+        /* VSCodium right-hand language / indentation / encoding cluster. */
+        {
+            enum al_syn syn = al_syn_of(d ? d->path : "");
+            const char *lang = syn == SYN_C ? "C" : syn == SYN_ASM ? "ASM"
+                             : syn == SYN_SH ? "SH" : syn == SYN_MD ? "MD"
+                                             : "TEXT";
+            al_str(430, sy + 5, lang, 0x00B0D0B0);
+            al_str(462, sy + 5, "4sp", 0x00B0D0B0);
+            al_str(492, sy + 5, "UTF-8 LF", 0x00B0D0B0);
+        }
+        {
+            char pos[40];
+            int o = 0;
+            for (const char *s = "Ln "; *s; s++) pos[o++] = *s;
+            char num[12];
+            al_itoa(d ? d->cur_line + 1 : 1, num);
+            for (int k = 0; num[k] && o < 36; k++) pos[o++] = num[k];
+            for (const char *s = ", Col "; *s && o < 36; s++) pos[o++] = *s;
+            al_itoa(d ? d->cur_col + 1 : 1, num);
+            for (int k = 0; num[k] && o < 36; k++) pos[o++] = num[k];
+            pos[o] = 0;
+            al_str(right_x(pos, AL2_W - 8), sy + 5, pos, 0x00FFFFFF);
+        }
     }
 }
 
@@ -410,7 +486,8 @@ void draw_text_area(void)
 
     /* ── minimap ── */
     if (S.minimap_on && d) {
-        int mx = AL2_W - AL2_MINIMAP_W - 4;
+        int code_r = AL2_W - (S.v11de_panel ? AL2_PANEL_W : 0);
+        int mx = code_r - AL2_MINIMAP_W - 2;
         al_vline(mx - 4, AL2_TEXT_Y, AL2_H - AL2_STATUS_H, C_BORDER);
         int mrows = AL2_H - AL2_TEXT_Y - AL2_STATUS_H - 4;
         int step = d->nlines > mrows ? d->nlines / mrows + 1 : 1;
@@ -421,9 +498,6 @@ void draw_text_area(void)
             int w = ll * (AL2_MINIMAP_W - 8) / AL_MAX_LINELEN;
             al_rect(mx, y, w > 0 ? w : 1, 1, C_MINIMAP_FG);
         }
-        /* Viewport indicator — only meaningful once there are more
-         * lines than rows; on an empty or one-line document it drew a
-         * stray bar across the top of the strip. */
         if (d->nlines > mrows) {
             int vy = AL2_TEXT_Y +
                      d->top_line * mrows / (d->nlines > 0 ? d->nlines : 1);
@@ -436,6 +510,7 @@ void draw_all(void)
 {
     draw_frame();
     draw_text_area();
+    v11de_draw_panel();
     if (S.confirm_kind)
         draw_confirm();
 }

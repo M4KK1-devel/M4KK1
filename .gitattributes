@@ -38,3 +38,6 @@ Makefile  text eol=lf
 *.krn -diff
 *.bin -diff
 *.img -diff
+
+# roff manuals
+*.[1234578] text eol=lf

@@ -8,7 +8,7 @@ DUMP = "/tmp/fb_screen.dump"
 subprocess.run(["rm", "-f", QMP, LOG, DUMP], check=False)
 proc = subprocess.Popen(
     ["qemu-system-i386", "-boot", "d", "-cdrom", ISO,
-     "-m", "512", "-vga", "std", "-display", "none",
+     "-m", "2048", "-vga", "std", "-display", "none",
      "-serial", "file:" + LOG,
      "-qmp", "unix:" + QMP + ",server=on,wait=off"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

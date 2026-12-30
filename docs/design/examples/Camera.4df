@@ -1,0 +1,8 @@
+# M4KK1 Makki (.4df) example — Camera capability interface (Week 3, 3.jpg) #
+@<logic.4sh>
+
+capability (handle:handle:device) Camera {
+	capture(format: Format, quality: 1..100) -> Image;
+	stream(format: Format) -> Stream<Frame>;
+	grant(to [Process], ops [capture]) -> Cap<Camera>;
+}

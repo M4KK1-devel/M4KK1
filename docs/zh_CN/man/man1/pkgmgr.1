@@ -1,0 +1,20 @@
+.TH PKGMGR 1 "Build 23" "M4KK1 0.0.1" "4P1"
+.SH 名称
+pkgmgr \- M4KK1 包管理器与源码编译安装工具
+.SH 概要
+.B pkgmgr
+\fB\-i\fR \fI包名|文件.prog|库.lf\fR
+.br
+.B pkgmgr
+\fB\-ic\fR [\fIinstall.4sh|源码包\fR]
+.br
+.B pkgmgr
+\fBlist\fR [\fII|II|III|IV\fR] | \fBinstalled\fR | \fBinfo\fR \fI包名\fR | \fBupdate\fR
+.SH 描述
+Senseless 应用可用 pkgmgr --senseless 安装。只使用来源可信的 .prog 文件。
+.PP
+M4KK1 4P1 包管理器，支持四层生态目录查询、预编译 \fB.prog\fR 应用包安装至 \fI/bin\fR、\fB.lf\fR 动态库安装至 \fI/lib\fR，以及基于 \fBinstall.4sh\fR 的源码本地编译安装。
+.SH 参见
+.BR m4sh (1),
+.BR pcc (1),
+.BR todo (1)

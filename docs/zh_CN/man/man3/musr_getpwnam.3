@@ -1,5 +1,4 @@
-.\" M4KK1 4P1 - musr_getpwnam.3
-.TH MUSR_GETPWNAM 3 "2026-07-22" "M4KK1 1.0" "M4KK1 库函数"
+.TH MUSR_GETPWNAM 3 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 musr_getpwnam \- 按用户名查找用户数据库条目
 .SH 概要
@@ -8,6 +7,8 @@ musr_getpwnam \- 按用户名查找用户数据库条目
 int musr_getpwnam(const char *name, passwd_entry_t *out);
 .fi
 .SH 描述
+调用方应先检查查找结果，再读取结构成员。
+.PP
 在 /export/cfg/passwd.db 中查找匹配用户名的条目，结果写入 out。
 .SH 返回值
 成功返回 0，未找到返回负的 M4K_ENOENT。

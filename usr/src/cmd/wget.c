@@ -38,21 +38,23 @@ void musr_cmd_wget(int argc, char **argv)
 {
     if (argc < 2) {
         out_puts("usage: wget http://<ip>[:port]/<path> [outfile]\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
     const char *url = argv[1];
     if (url[0]!='h'||url[1]!='t'||url[2]!='t'||url[3]!='p'
         ||url[4]!=':'||url[5]!='/'||url[6]!='/') {
         out_puts("wget: only http:// supported\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
     const char *host = url + 7;
     uint32_t ip = 0;
     uint16_t port = 80;
     /* host part: up to ':' or '/' */
-    char hostbuf[24];
+    char hostbuf[128];
     int hn = 0;
-    while (*host && *host != ':' && *host != '/' && hn < 23)
+    while (*host && *host != ':' && *host != '/' && hn < 127)
         hostbuf[hn++] = *host++;
     hostbuf[hn] = 0;
     if (*host == ':') {
@@ -70,8 +72,15 @@ void musr_cmd_wget(int argc, char **argv)
         path = host;
     ip = parse_ip(hostbuf);
     if (!ip) {
-        out_puts("wget: host must be a literal IP\n");
-        return 1;
+        out_puts("wget: resolving ");
+        out_puts(hostbuf);
+        out_puts("...\n");
+        ip = musr_sc_dns_resolve(hostbuf, 3000);
+        if (!ip) {
+            out_puts("wget: DNS lookup failed\n");
+            musr_cmd_status = 1;
+            return;
+        }
     }
 
     out_puts("wget: connecting ");
@@ -81,7 +90,8 @@ void musr_cmd_wget(int argc, char **argv)
     uint32_t cid = musr_sc2(S_TCPCONN, ip, port);
     if (cid == 0xFFFFFFFFu) {
         out_puts("wget: connect failed\n");
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
 
     static char req[512];
@@ -103,7 +113,8 @@ void musr_cmd_wget(int argc, char **argv)
     if (sn == 0xFFFFFFFFu) {
         out_puts("wget: send failed\n");
         musr_sc1(S_TCPCLOSE, cid);
-        return 1;
+        musr_cmd_status = 1;
+        return;
     }
 
     int total = 0, header_done = 0, body_bytes = 0;
@@ -167,5 +178,5 @@ void musr_cmd_wget(int argc, char **argv)
     out_puts(" bytes to ");
     out_puts((char *)outfile);
     out_puts("\n");
-    return body_bytes > 0 ? 0 : 1;
+    musr_cmd_status = body_bytes > 0 ? 0 : 1;
 }

@@ -12,7 +12,8 @@
 # arch/*/Makefile) is retained only for reference; it is NOT a working
 # build path (see tools/build/Makefile header).
 #
-# Two real targets exist today:
+# Targets (see arch/README.md for test coverage):
+#   aarch64 and riscv64 — experimental QEMU virt ports
 #   i386   — 32-bit protected mode, full userland, the shipping product
 #   amd64  — 64-bit long mode kernel (S4).  Kernel-only: it does NOT link
 #            the 32-bit userland (no int 0x4D ABI, no fixed-address ELFs).
@@ -23,7 +24,7 @@
 # Default / advertised architectures.  See `make list-arch` for the
 # implemented-vs-deferred breakdown.
 DEFAULT_ARCH := i386
-SUPPORTED_ARCHES := i386 amd64
+SUPPORTED_ARCHES := i386 amd64 aarch64 riscv64
 
 # Extra args forwarded to build_krn.sh, e.g.
 #   make iso ISO_MODE_ARGS=--cmd-only
@@ -53,11 +54,15 @@ help:
 	@echo "  make iso ISO_MODE_ARGS=--minimal    - Boot smoke-test ISO"
 	@echo "  make iso ISO_MODE_ARGS=--recovery   - Recovery ISO (fsck/reset-passwd)"
 	@echo "  make kernel                     - Build kernel + userspace (no ISO)"
-	@echo "  make kernel-amd64               - Build the S4 amd64 long-mode kernel + ISO"
+	@echo "  make kernel-amd64               - Build the S4/E3 amd64 long-mode kernel + 64-bit userland ISO"
+	@echo "  make kernel-aarch64             - Build the E3 AArch64 QEMU virt kernel + EL0 userland"
+	@echo "  make kernel-riscv64             - Build the E4 RISC-V 64 QEMU virt kernel + U-mode userland"
 	@echo "  make test                       - Run regression suite"
 	@echo "  make test-selftest              - S5/S6 in-kernel white-box assertions"
 	@echo "  make test-persist               - S6 reboot persistence (2 boots, 1 disk)"
-	@echo "  make test-amd64                 - S4 boot assertion for the amd64 kernel"
+	@echo "  make test-amd64                 - S4/E3 boot + 64-bit userland assertion for amd64"
+	@echo "  make test-aarch64               - E3 QEMU virt boot + EL0 userland assertion for AArch64"
+	@echo "  make test-riscv64               - E4 QEMU virt boot + U-mode userland assertion for RISC-V 64"
 	@echo "  make check-arch                 - Arch-purity gate (no new raw x86 in common code)"
 	@echo "  make clean                      - Clean build artifacts"
 	@echo ""
@@ -70,8 +75,8 @@ help:
 	@echo "  make list-arch                  - Show implemented vs deferred arches"
 	@echo ""
 	@echo "NOTE: i386 is the shipping product; amd64 is the S4 long-mode kernel"
-	@echo "      (kernel-only, no 32-bit userland).  ARM/ARM64/RISC-V are not"
-	@echo "      implemented yet."
+	@echo "      (kernel-only, no 32-bit userland).  AArch64 and RISC-V 64 use"
+	@echo "      experimental QEMU virt targets."
 	@echo "========================================"
 
 # List architectures, clearly separating implemented from deferred.
@@ -82,8 +87,8 @@ list-arch:
 	@echo "  amd64       - REAL (tools/build/build_amd64.sh, long mode, S4)"
 	@echo "                kernel-only: no int 0x4D ABI, no 32-bit userland"
 	@echo ""
-	@echo "Deferred (no backend yet, see arch/README.md):"
-	@echo "  arm arm64 riscv"
+	@echo "  aarch64     - experimental QEMU virt (kernel-aarch64)"
+	@echo "  riscv64     - experimental QEMU virt (kernel-riscv64)"
 	@echo ""
 	@echo "Removed in S0: the non-buildable placeholder trees arch/{x86,x86_64}"
 	@echo "and arch/{arm,arm64,powerpc,riscv}."
@@ -91,31 +96,41 @@ list-arch:
 
 # Architecture targets are retained for compatibility and map to a real
 # build; backends that do not exist yet fail loudly instead of silently.
-.PHONY: i386 amd64 arm arm64 riscv x86 x86_64 powerpc
+.PHONY: i386 amd64 kernel-amd64 aarch64 kernel-aarch64 riscv64 kernel-riscv64 arm arm64 riscv x86 x86_64 powerpc
 i386:
 	@$(MAKE) iso
 
-amd64:
+amd64 kernel-amd64:
 	@bash tools/build/build_amd64.sh
 
-arm arm64 riscv x86 x86_64 powerpc:
+aarch64 arm64 kernel-aarch64:
+	@bash tools/build/build_aarch64.sh
+
+riscv64 riscv kernel-riscv64:
+	@bash tools/build/build_riscv64.sh
+
+arm x86 x86_64 powerpc:
 	@echo "$@: no backend yet — arch/README.md lists what a port requires." >&2
 	@exit 1
 
 .PHONY: multarch
 multarch:
 	@echo "Implemented: i386 (shipping), amd64 (S4 long-mode kernel)."
-	@echo "Deferred: arm, arm64, riscv.  See arch/README.md."
+	@echo "Experimental: aarch64, riscv64. Use individual targets. See arch/README.md."
 	@exit 1
 
 # White-box test entry points.
-.PHONY: test-selftest test-persist test-amd64 check-arch
+.PHONY: test-selftest test-persist test-amd64 test-aarch64 test-riscv64 check-arch
 test-selftest:
 	@bash tools/testing/test_selftest.sh
 test-persist:
 	@bash tools/testing/test_persist.sh
 test-amd64:
 	@bash tools/testing/test_amd64.sh
+test-aarch64:
+	@bash tools/testing/test_aarch64.sh
+test-riscv64:
+	@bash tools/testing/test_riscv64.sh
 check-arch:
 	@bash tools/testing/host/check_arch_purity.sh
 
@@ -208,5 +223,5 @@ install:
 	@echo "Build a bootable ISO instead:"
 	@echo "  make iso"
 	@echo "Then run it:"
-	@echo "  qemu-system-i386 -cdrom output/m4kk1_*.iso -m 512 -serial stdio"
+	@echo "  qemu-system-i386 -cdrom output/m4kk1_*.iso -m 2048 -serial stdio"
 	@exit 1

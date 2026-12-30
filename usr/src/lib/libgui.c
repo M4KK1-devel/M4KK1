@@ -85,29 +85,30 @@ int gui_fill_round(int x, int y, int w, int h, int r, uint32_t color) {
     return 0;
 }
 
-/* Input field: a recessed well with a hairline rim, blue when focused.
- * The old version was a 1995 sunken box -- a grey frame two pixels
- * thick around a white fill, which on a soft card read as a hole. */
+/* Input field: Mavericks recessed rounded well with Aqua focus ring. */
 int gui_draw_input_box(int x, int y, int w, int h, const char *text, int focused) {
-    gui_fill_round(x, y, w, h, UA_R_CONTROL, focused ? UA_BLUE : UA_FILL2);
+    gui_fill_round(x, y, w, h, UA_R_CONTROL, focused ? UA_AQUA_MID : 0x009E9EA4u);
     gui_fill_round(x + 1, y + 1, w - 2, h - 2, UA_R_CONTROL - 1, UA_WELL);
+    gui_draw_rect(x + 4, y + 1, w - 8, 1, 0x00D8DCE2u);
     if (text && text[0])
         gui_draw_text(x + 8, y + (h - 16) / 2, text, UA_LABEL, UA_WELL);
     return 0;
 }
 
-/* Primary button: solid accent fill, white label, rounded.  There is
- * exactly one such button on the login screen, and on macOS the
- * default action is the blue one -- not a grey bevel with a light
- * source nobody else in the system obeys. */
+/* Primary button: Mavericks glossy Aqua blue button. */
 int gui_draw_button(int x, int y, int w, int h, const char *label, int pressed) {
-    uint32_t face = pressed ? UA_BLUE_PRESSED : UA_BLUE;
+    uint32_t top = pressed ? UA_AQUA_BOT : UA_AQUA_HI;
+    uint32_t mid = pressed ? UA_AQUA_BOT : UA_AQUA_MID;
+    uint32_t rim = 0x00245A9Cu;
 
-    gui_fill_round(x, y, w, h, UA_R_CONTROL, face);
+    gui_fill_round(x, y, w, h, UA_R_CONTROL, rim);
+    gui_fill_round(x + 1, y + 1, w - 2, h - 2, UA_R_CONTROL - 1, mid);
+    if (!pressed && h > 10)
+        gui_fill_round(x + 3, y + 2, w - 6, 5, 2, top);
     if (label) {
         int text_x = x + (w - (int)musr_strlen(label) * 9) / 2;
         int text_y = y + (h - 16) / 2;
-        gui_draw_text(text_x, text_y, label, UA_LABEL_ON_BLUE, face);
+        gui_draw_text(text_x, text_y, label, UA_LABEL_ON_BLUE, mid);
     }
     return 0;
 }
@@ -197,7 +198,7 @@ int gui_point_in_rect(int px, int py, int x, int y, int w, int h) {
     return (px >= x && px < x + w && py >= y && py < y + h);
 }
 
-/* Copy a 32x32 ARGB icon into a caller-owned buffer (alpha 0 skips) */
+/* Copy a 32x32 ARGB icon into a caller-owned buffer with true 8-bit alpha. */
 int gui_draw_icon(uint32_t *dst, int bw, int x, int y,
                   const uint32_t *icon) {
     if (!dst || !icon)
@@ -205,9 +206,11 @@ int gui_draw_icon(uint32_t *dst, int bw, int x, int y,
     for (int row = 0; row < 32; row++)
         for (int col = 0; col < 32; col++) {
             uint32_t c = icon[row * 32 + col];
-            if (c == 0x00000000)
-                continue;   /* transparent */
-            dst[(y + row) * bw + (x + col)] = c;
+            int a = (int)(c >> 24);
+            if (a == 0)
+                continue;
+            uint32_t *p = &dst[(y + row) * bw + (x + col)];
+            *p = (a >= 255) ? (c & 0x00FFFFFFu) : ua_blend(*p, c & 0x00FFFFFFu, a);
         }
     return 0;
 }

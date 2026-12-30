@@ -95,6 +95,17 @@ musr_cmd_t musr_cmd_table[] = {
     {"ping",   musr_cmd_ping,    "Send ICMP echo (ping <ip>)"},
     {"wget",   musr_cmd_wget,    "HTTP GET (wget http://ip/path)"},
     {"ifconfig", musr_cmd_ifconfig, "Show network config"},
+    {"clip",     musr_cmd_clip,     "Clipboard tool (clip set/get/info/clear)"},
+    {"senseless", musr_cmd_senseless, "Phone and desktop session, apps and shared resources"},
+    {"tweak-chain", musr_cmd_tweak_chain, "Inspect or control an authorized Senseless session"},
+    {"pkgmgr",   musr_cmd_pkgmgr,   "Package manager (pkgmgr -i / -ic / list / info)"},
+    {"todo",     musr_cmd_todo,     "Todo list & source TODO scanner"},
+    {"ccf",      musr_cmd_ccf,      "Compiler Collection Forked (-prog / -lf / pcc)"},
+    {"tar",      musr_cmd_tar,      "Archive utility (tar -cf/-tf/-xf, .tar/.tar.gz)"},
+    {"python",   musr_cmd_python,   "Python-subset interpreter (python [-c code | file.py])"},
+    {"node",     musr_cmd_node,     "JS-subset interpreter (node [-e code | file.js])"},
+    {"lang",     musr_cmd_lang,     "Language toolchain & runtime manager"},
+    {"mdb",      musr_cmd_mdb,      "M4KK1 Debugger (ELF/PID/disasm/hex inspector)"},
     {NULL, NULL, NULL}
 };
 
@@ -322,24 +333,140 @@ static int m4sh_launch_elf(const char *path)
     return 1;
 }
 
+static int m4sh_ends_with(const char *s, const char *suf)
+{
+    int sl = musr_strlen(s);
+    int fl = musr_strlen(suf);
+    if (fl > sl)
+        return 0;
+    return musr_strcmp(s + sl - fl, suf) == 0;
+}
+
+static void execute_command_list(char *line);
+
+/* Execute a .4sh M4SH script file line by line. */
+static int m4sh_run_4sh(const char *path)
+{
+    int fd = musr_sc_open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+
+    static char sbuf[4096];
+    int n = musr_sc_read(fd, sbuf, (int)sizeof(sbuf) - 1);
+    musr_sc_close(fd);
+    if (n < 0)
+        return 0;
+    sbuf[n] = '\0';
+
+    int i = 0;
+    while (i < n) {
+        char line[512];
+        int li = 0;
+        while (i < n && sbuf[i] != '\n' && sbuf[i] != '\r') {
+            if (li < (int)sizeof(line) - 1)
+                line[li++] = sbuf[i];
+            i++;
+        }
+        line[li] = '\0';
+        while (i < n && (sbuf[i] == '\n' || sbuf[i] == '\r'))
+            i++;
+
+        /* Skip leading whitespace and '#' comments */
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0' || *p == '#')
+            continue;
+        execute_command_list(p);
+    }
+    return 1;
+}
+
+/* Execute a .prog application bundle (either raw ELF or M4PG container
+ * header followed by an embedded ELF payload). */
+static int m4sh_run_prog(const char *path)
+{
+    int fd = musr_sc_open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    unsigned char hdr[16];
+    int n = musr_sc_read(fd, hdr, sizeof(hdr));
+    musr_sc_close(fd);
+    if (n < 4)
+        return 0;
+    if (hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F')
+        return m4sh_launch_elf(path);
+    if (n >= 12 && hdr[0] == 'M' && hdr[1] == '4' &&
+        hdr[2] == 'P' && hdr[3] == 'G') {
+        /* M4PG container: bytes 4..7 = payload offset, bytes 8..11 = size */
+        uint32_t off = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
+                       ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+        uint32_t psz = (uint32_t)hdr[8] | ((uint32_t)hdr[9] << 8) |
+                       ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
+        if (off < 12 || psz < 4 || psz > 512 * 1024)
+            return 0;
+        int sfd = musr_sc_open(path, O_RDONLY);
+        int dfd = musr_sc_open("/tmp/.m4prog_exec",
+                               O_WRONLY | O_CREAT | O_TRUNC);
+        if (sfd < 0 || dfd < 0) {
+            if (sfd >= 0) musr_sc_close(sfd);
+            if (dfd >= 0) musr_sc_close(dfd);
+            return 0;
+        }
+        static unsigned char chunk[1024];
+        uint32_t skip = off;
+        while (skip > 0) {
+            uint32_t take = skip > sizeof(chunk) ? sizeof(chunk) : skip;
+            int r = musr_sc_read(sfd, chunk, (int)take);
+            if (r <= 0) break;
+            skip -= (uint32_t)r;
+        }
+        uint32_t rem = psz;
+        while (rem > 0) {
+            uint32_t take = rem > sizeof(chunk) ? sizeof(chunk) : rem;
+            int r = musr_sc_read(sfd, chunk, (int)take);
+            if (r <= 0) break;
+            musr_sc_write(dfd, chunk, r);
+            rem -= (uint32_t)r;
+        }
+        musr_sc_close(sfd);
+        musr_sc_close(dfd);
+        return m4sh_launch_elf("/tmp/.m4prog_exec");
+    }
+    return 0;
+}
+
 static int m4sh_run_external(const char *name)
 {
     static const char *pref[2] = { "/bin/", "/usr/bin/" };
-    char path[128];
+    char path[256];
     int k;
 
     if (!name || !name[0])
         return 0;
 
-    /* Absolute or relative path: use it verbatim. */
-    if (name[0] == '/') {
-        int i = 0;
-        while (name[i] && i < (int)sizeof(path) - 1) {
-            path[i] = name[i];
-            i++;
-        }
-        path[i] = '\0';
+    /* Absolute or relative path (/, ./, ../): resolve and dispatch
+     * .4sh scripts, .prog bundles, or raw ELFs. */
+    if (name[0] == '/' || (name[0] == '.' && (name[1] == '/' ||
+        (name[1] == '.' && name[2] == '/')))) {
+        cwd_to_abs(name, path, (int)sizeof(path));
+        if (m4sh_ends_with(path, ".4sh"))
+            return m4sh_run_4sh(path);
+        if (m4sh_ends_with(path, ".prog"))
+            return m4sh_run_prog(path);
         return m4sh_launch_elf(path);
+    }
+
+    /* Bare script/bundle name in current working directory */
+    if (m4sh_ends_with(name, ".4sh")) {
+        cwd_to_abs(name, path, (int)sizeof(path));
+        if (m4sh_run_4sh(path))
+            return 1;
+    }
+    if (m4sh_ends_with(name, ".prog")) {
+        cwd_to_abs(name, path, (int)sizeof(path));
+        if (m4sh_run_prog(path))
+            return 1;
     }
 
     /* Bare name: search the two executable directories. */
@@ -355,6 +482,14 @@ static int m4sh_run_external(const char *name)
 
         if (m4sh_launch_elf(path))
             return 1;
+
+        /* Also try <name>.prog in /bin and /usr/bin */
+        if (m + 5 < (int)sizeof(path)) {
+            path[m] = '.'; path[m + 1] = 'p'; path[m + 2] = 'r';
+            path[m + 3] = 'o'; path[m + 4] = 'g'; path[m + 5] = '\0';
+            if (m4sh_run_prog(path))
+                return 1;
+        }
     }
     return 0;
 }

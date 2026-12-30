@@ -114,6 +114,7 @@ int  mkrn_keyboard_diagnostic(void);
 
 void mkrn_kbd_init(void);
 char mkrn_keyboard_get_char(void);
+char mkrn_keyboard_poll_char_raw(void);
 bool mkrn_keyboard_has_char(void);
 bool mkrn_keyboard_is_initialized(void);
 uint32_t mkrn_keyboard_get_modifiers(void);

@@ -108,8 +108,8 @@ long_mode:
     mov rsp, stack_top
     xor rbp, rbp
 
-    mov edi, [boot_mb_info]
-    mov esi, [boot_mb_magic]
+    mov edi, [rel boot_mb_info]
+    mov esi, [rel boot_mb_magic]
     call kmain64
 
 .hang:
@@ -119,10 +119,19 @@ long_mode:
 
 section .data
 align 16
+global gdt64
+global gdt64_tss
+global gdt64_ptr
 gdt64:
-    dq 0x0000000000000000         ; null
-    dq 0x00AF9A000000FFFF         ; 0x08: 64-bit code, DPL0
-    dq 0x00AF92000000FFFF         ; 0x10: data, DPL0
+    dq 0x0000000000000000         ; 0x00: null
+    dq 0x00AF9A000000FFFF         ; 0x08: kernel 64-bit code, DPL0
+    dq 0x00CF92000000FFFF         ; 0x10: kernel data, DPL0
+    dq 0x00CFF8000000FFFF         ; 0x18: user 32-bit compat code, DPL3 (STAR base)
+    dq 0x00CFF2000000FFFF         ; 0x20: user data, DPL3 (SS = 0x23)
+    dq 0x00AFFA000000FFFF         ; 0x28: user 64-bit code, DPL3 (CS = 0x2B)
+gdt64_tss:
+    dq 0x0000000000000000         ; 0x30: 64-bit TSS descriptor (low 8 bytes)
+    dq 0x0000000000000000         ; 0x38: 64-bit TSS descriptor (high 8 bytes)
 gdt64_end:
 
 gdt64_ptr:

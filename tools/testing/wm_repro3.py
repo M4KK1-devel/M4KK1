@@ -8,7 +8,7 @@ ISO = "/tmp/mtM.iso"
 SER = "/tmp/ms29_run.log"
 
 qemu = subprocess.Popen(
-    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "512",
+    ["qemu-system-i386", "-boot", "d", "-cdrom", ISO, "-m", "2048",
      "-vga", "std", "-display", "none",
      "-serial", "file:" + SER,
      "-qmp", "tcp:127.0.0.1:4448,server,nowait"],

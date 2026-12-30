@@ -16,7 +16,7 @@
 #include <yafs_btree.h>
 
 extern uint64_t root_yafs_tree;
-extern uint64_t total_allocated;
+extern uint64_t next_free_block;
 int mkrn_yafs_dev_read(uint64_t u64Lba, void *pBuf);
 int mkrn_yafs_dev_write(uint64_t u64Lba,
                         const void *pBuf);
@@ -187,8 +187,7 @@ mkrn_yafs_readdir(uint64_t u64RootTree,
     return (int)ctx.written;
 }
 
-#define YAFS_RAMDISK_BLOCKS 1024
-#define YAFS_BLOCK_SIZE 4096
+
 
 int
 mkrn_yafs_fs_stats(uint32_t *pBlockSize,
@@ -199,9 +198,11 @@ mkrn_yafs_fs_stats(uint32_t *pBlockSize,
     if (!pBlockSize || !pTotalBlocks || !pFreeBlocks
         || !pUsedBlocks)
         return -1;
-    *pBlockSize = YAFS_BLOCK_SIZE;
-    *pTotalBlocks = YAFS_RAMDISK_BLOCKS;
-    *pUsedBlocks = (uint32_t)total_allocated;
+    *pBlockSize = YAFS_BTREE_BLOCK_SIZE;
+    *pTotalBlocks = mkrn_yafs_dev_block_count();
+    /* Match /proc/disks, including metadata and reserved blocks. */
+    *pUsedBlocks = (uint32_t)next_free_block;
+    if (*pUsedBlocks > *pTotalBlocks) return -1;
     *pFreeBlocks = *pTotalBlocks - *pUsedBlocks;
     return 0;
 }
@@ -774,8 +775,8 @@ mkrn_yafs_rename(uint64_t *pRoot,
         == 0)
     {
         uint8_t *iv_buf = g_inode_scratch;
-        if (mkrn_yafs_dev_read(inode_lba_val, iv_buf)
-            == 0)
+        if (mkrn_yafs_dev_read(inode_lba_val, iv_buf) != 0)
+            return -1;
         {
             struct yafs_inode_value *pIv =
                 (struct yafs_inode_value *)iv_buf;
@@ -1020,6 +1021,9 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
         return 0;
 
     while (u32Remaining > 0) {
+        if (u64BlockIdx >= YAFS_MAX_FILE_BLOCKS)
+            break;
+
         uint64_t u64ExtentKey = mkrn_yafs_make_key(
             YAFS_KS_EXTENT,
             (u64Inode << 16)
@@ -1032,10 +1036,10 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
              == 0);
 
         static uint8_t block_buf[YAFS_DATA_BLOCK_SIZE];
-        uint64_t u64Lba;
+        uint64_t u64OldLba = 0;
 
         if (bFound) {
-            u64Lba = mkrn_yafs_extent_lba(ext_val);
+            u64OldLba = mkrn_yafs_extent_lba(ext_val);
             uint32_t u32ExtentLen =
                 mkrn_yafs_extent_length(ext_val);
             if (u32ExtentLen == 0)
@@ -1044,7 +1048,7 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
                 && (u32BlockOff != 0
                     || u32Remaining < u32BlockSize))
             {
-                if (mkrn_yafs_dev_read(u64Lba,
+                if (mkrn_yafs_dev_read(u64OldLba,
                                        block_buf)
                     != 0)
                     return -1;
@@ -1052,56 +1056,46 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
         }
 
         if (!bFound) {
-            u64Lba = mkrn_yafs_dev_alloc_block();
-            if (u64Lba == 0)
-                return -1;
             mkrn_memset(block_buf, 0, u32BlockSize);
         }
+
+        /* Copy-on-Write: always allocate a fresh physical block so
+         * active transactions and snapshots retain the old block's
+         * exact bytes until committed/reclaimed (R2-01, R2-02). */
+        uint64_t u64NewLba = mkrn_yafs_dev_alloc_block();
+        if (u64NewLba == 0)
+            return -1;
 
         uint32_t u32Copy =
             u32BlockSize - u32BlockOff;
         if (u32Copy > u32Remaining)
             u32Copy = u32Remaining;
 
-        if (bFound && u32BlockOff == 0
-            && u32Copy == u32BlockSize)
-        {
-            /* Full aligned overwrite: write the caller's buffer
-             * directly — skip the RMW read and block_buf copy. */
-            if (mkrn_yafs_dev_write(u64Lba, pIn) != 0)
-                return -1;
-            pIn += u32Copy;
-            u32Remaining -= u32Copy;
-            *pWritten += u32Copy;
-            u32BlockOff = 0;
-            u64BlockIdx++;
-            continue;
-        }
-
-        mkrn_memcpy(block_buf + u32BlockOff, pIn, u32Copy);
-
-        if (mkrn_yafs_dev_write(u64Lba, block_buf)
-            != 0)
-        {
-            if (!bFound)
-                mkrn_yafs_dev_free_block(u64Lba);
-            return -1;
-        }
-
-        if (!bFound) {
-            bool bInserted;
-            yafs_entry_t new_ext =
-                mkrn_yafs_extent_pack(
-                    u64Lba,
-                    YAFS_BLOCKS_PER_EXTENT);
-            if (mkrn_yafs_btree_insert(
-                    &root_yafs_tree, u64ExtentKey,
-                    new_ext, &bInserted)
-                != 0)
-            {
-                mkrn_yafs_dev_free_block(u64Lba);
+        if (u32BlockOff == 0 && u32Copy == u32BlockSize) {
+            if (mkrn_yafs_dev_write(u64NewLba, pIn) != 0) {
+                mkrn_yafs_dev_free_block(u64NewLba);
                 return -1;
             }
+        } else {
+            mkrn_memcpy(block_buf + u32BlockOff, pIn, u32Copy);
+            if (mkrn_yafs_dev_write(u64NewLba, block_buf) != 0) {
+                mkrn_yafs_dev_free_block(u64NewLba);
+                return -1;
+            }
+        }
+
+        bool bInserted = false;
+        yafs_entry_t new_ext =
+            mkrn_yafs_extent_pack(
+                u64NewLba,
+                YAFS_BLOCKS_PER_EXTENT);
+        if (mkrn_yafs_btree_insert(
+                &root_yafs_tree, u64ExtentKey,
+                new_ext, &bInserted)
+            != 0)
+        {
+            mkrn_yafs_dev_free_block(u64NewLba);
+            return -1;
         }
 
         pIn += u32Copy;
@@ -1120,8 +1114,8 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
         == 0)
     {
         uint8_t *iv_buf = g_inode_scratch;
-        if (mkrn_yafs_dev_read(inode_lba_val, iv_buf)
-            == 0)
+        if (mkrn_yafs_dev_read(inode_lba_val, iv_buf) != 0)
+            return -1;
         {
             struct yafs_inode_value *pIv =
                 (struct yafs_inode_value *)iv_buf;
@@ -1130,11 +1124,33 @@ mkrn_yafs_write_file_data(struct yafs_mount *pM,
             uint64_t u64BlocksNeeded =
                 (u64NewSize + u32BlockSize - 1)
                 / u32BlockSize;
-            if (u64NewSize > pIv->size)
+            bool bDirty = false;
+            if (u64NewSize > pIv->size) {
                 pIv->size = u64NewSize;
-            if (u64BlocksNeeded > pIv->blocks)
+                bDirty = true;
+            }
+            if (u64BlocksNeeded > pIv->blocks) {
                 pIv->blocks = u64BlocksNeeded;
-            mkrn_yafs_dev_write(inode_lba_val, iv_buf);
+                bDirty = true;
+            }
+            if (bDirty) {
+                /* CoW inode update: write to a fresh block and re-point
+                 * the B+Tree so snapshots/aborts keep old size/blocks. */
+                uint64_t u64NewInodeLba = mkrn_yafs_dev_alloc_block();
+                if (u64NewInodeLba == 0)
+                    return -1;
+                if (mkrn_yafs_dev_write(u64NewInodeLba, iv_buf) != 0) {
+                    mkrn_yafs_dev_free_block(u64NewInodeLba);
+                    return -1;
+                }
+                bool bIns = false;
+                if (mkrn_yafs_btree_insert(
+                        &root_yafs_tree, u64InodeKey,
+                        u64NewInodeLba, &bIns) != 0) {
+                    mkrn_yafs_dev_free_block(u64NewInodeLba);
+                    return -1;
+                }
+            }
         }
     }
 

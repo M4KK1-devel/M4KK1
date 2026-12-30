@@ -92,6 +92,53 @@
  * corners (materials), and blend a solid rounded rect (shadows). */
 #define M4K_SYS_GFX_BLIT_ALPHA        0x4D000060
 #define M4K_SYS_FILL_ALPHA            0x4D000061
+/* Surface arena (passby / MMU): a cross-process pixel buffer lives in
+ * a private 4 MiB slot of the arena, visible only to the address
+ * spaces that attached it.  PBSTAT reports the passby counters. */
+#define M4K_SYS_DISPLAY_ROUTE          0x4D00007E
+#define M4K_DISPLAY_QUERY              0u
+#define M4K_DISPLAY_DOCK               1u
+#define M4K_DISPLAY_UNDOCK             2u
+#define M4K_DISPLAY_PHONE_FRAME        3u
+#define M4K_SYS_SURFACE_OWNER          0x4D00007D
+#define M4K_SYS_SURFACE_ALLOC         0x4D000062
+#define M4K_SYS_SURFACE_FREE           0x4D000063
+#define M4K_SYS_SURFACE_ATTACH_ALL     0x4D000064
+#define M4K_SYS_PBSTAT                 0x4D000065
+/* Frosted glass: blur the CURRENT back-buffer content inside a rect.
+ * Called by the compositor immediately before an alpha-blit, so a
+ * translucent chrome layer samples a defocused backdrop instead of
+ * leaking readable glyphs from the windows underneath. */
+#define M4K_SYS_GFX_BACKDROP_BLUR      0x4D000066
+/* Cross-application clipboard (M2): text + MIME metadata. */
+#define M4K_SYS_CLIPBOARD_SET          0x4D000067
+#define M4K_SYS_CLIPBOARD_GET          0x4D000068
+#define M4K_SYS_CLIPBOARD_INFO         0x4D000069
+/* System IPC Bus (#3): topics, notifications, media/Now Playing, Bypass. */
+#define M4K_SYS_BUS_PUBLISH            0x4D000070
+#define M4K_SYS_BUS_READ               0x4D000071
+#define M4K_SYS_BUS_QUERY              0x4D000072
+#define M4K_SYS_BUS_NOTIFY             0x4D000073
+#define M4K_SYS_BUS_MEDIA              0x4D000074
+#define M4K_SYS_BUS_BYPASS             0x4D000075
+/* Hardware, Power & Audio (#4): ACPI/QEMU power, brightness, SB16 ctl/play. */
+#define M4K_SYS_POWER                  0x4D000076
+#define M4K_SYS_BRIGHTNESS             0x4D000077
+#define M4K_SYS_AUDIO_CTL              0x4D000078
+#define M4K_SYS_AUDIO_PLAY             0x4D000079
+/* Compositor & Dev Hooks (#6): back-buffer readback & scaled live thumbnails. */
+#define M4K_SYS_FB_READ                0x4D00007A
+#define M4K_SYS_GFX_BLIT_SCALED        0x4D00007B
+#define M4K_SYS_SYSCTL                 0x4D00007C
+
+/* White-box counters of the passby pager (m4k_syscall_pbstat). */
+struct m4k_pbstat {
+    uint32_t switches, fast_switches, pte_writes;
+    uint32_t faults, fills, segv, evicts, enomem, efaults, kernel_faults;
+    uint32_t frames_live, frames_peak;
+    uint32_t pool_free, pool_total;
+    uint32_t as_count, surface_slots, surface_pages;
+};
 
 /* ── Process cloning flags ── */
 
@@ -103,6 +150,7 @@
 
 /* ── File flags ── */
 
+#ifndef M4K_O_RDONLY
 #define M4K_O_RDONLY        0x0001
 #define M4K_O_WRONLY        0x0002
 #define M4K_O_RDWR          0x0004
@@ -110,6 +158,7 @@
 #define M4K_O_EXCL          0x0200
 #define M4K_O_TRUNC         0x1000
 #define M4K_O_APPEND        0x2000
+#endif
 #define M4K_O_NONBLOCK      0x4000
 
 /* ── Memory protection flags (§3.4) ── */

@@ -12,33 +12,17 @@
 #include "kernel.h"
 #include "process.h"
 #include "memory.h"
+#include "power.h"
 
 void mkrn_yafs_test(void);
 
-#define COM1_DATA     0x3F8
-#define COM1_LSR      0x3FD
-#define LSR_DATA_READY 0x01
 #define HIST_SIZE     16
 #define CMD_BUF_SIZE  256
 #define PROMPT_W      18
 
-static inline void outb(u16 p, u8 v)
-{
-    __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(p));
-}
-
-static inline u8 inb(u16 p)
-{
-    u8 r;
-    __asm__ volatile("inb %1, %0" : "=a"(r) : "Nd"(p));
-    return r;
-}
-
 static int serial_read(void)
 {
-    if (inb(COM1_LSR) & LSR_DATA_READY)
-        return inb(COM1_DATA);
-    return -1;
+    return mkrn_console_serial_read_nonblock();
 }
 
 #define C_WHT 0x0F
@@ -178,9 +162,7 @@ static void cmd_reboot(int ac, char **av)
     (void)ac;
     (void)av;
     mkrn_console_write("Rebooting...\n");
-    __asm__ volatile("cli");
-    outb(0x64, 0xFE);
-    __asm__ volatile("hlt");
+    mkrn_power_reboot();
 }
 
 static void cmd_clear(int ac, char **av)
@@ -465,6 +447,6 @@ void mkrn_shell_main(void)
                 render_line();
             }
         }
-        __asm__ volatile("pause");
+        M4K_PAUSE();
     }
 }

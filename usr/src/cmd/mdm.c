@@ -8,30 +8,28 @@
 
 #include "../lib/libgui.h"
 #include "../lib/ui_apple.h"
+#define M4K_UI_HEADING
+#include "../lib/ui_text.h"
+#include "../lib/ui_prism.h"
+#include "../../../include/m4k/pixel_span.h"
 
 /* Global variables required by m4sh.h functions */
 int out_fd = 1;
 char cwd[256] = "/";
 
-/* Login form dimensions */
-#define FORM_WIDTH      400
-#define FORM_HEIGHT     300
-#define FORM_X          200
-#define FORM_Y          150
-
-#define INPUT_WIDTH     300
-#define INPUT_HEIGHT    30
-#define INPUT_X         250
-#define USERNAME_Y      220
-#define PASSWORD_Y      270
-
-#define BUTTON_WIDTH    100
-#define BUTTON_HEIGHT   35
-#define BUTTON_X        350
-#define BUTTON_Y        330
-
-#define TITLE_X         350
-#define TITLE_Y         170
+static int sw = 800, sh = 600;
+static int mouse_x, mouse_y;
+static char accounts[8][64];
+static int count, selected, dark, first_use;
+#define INPUT_WIDTH 240
+#define INPUT_HEIGHT 34
+#define INPUT_X (sw/2 - 120)
+#define USERNAME_Y (sh/2 - 18)
+#define PASSWORD_Y (sh/2 + 26)
+#define BUTTON_WIDTH 240
+#define BUTTON_HEIGHT 34
+#define BUTTON_X INPUT_X
+#define BUTTON_Y (sh/2 + 76)
 
 /* Input field state */
 #define FIELD_USERNAME  0
@@ -66,77 +64,244 @@ static int session_active = 0;
 /* Cached passwd entry from last successful lookup */
 static passwd_entry_t cached_entry;
 static int cached_entry_valid = 0;
+/* Week 3 (1.jpg): Duress password flag — spawns isolated headless terminal */
+static int duress_mode_triggered = 0;
 
-/* Draw the login form */
-static void draw_login_form(void) {
-    /* Unified system wallpaper (blue gradient 0x000044→0x0066FF) */
-    gui_draw_wallpaper();
-    
-    /* One rounded card.  The old form was a white rectangle with a
-     * grey rectangle inset by 2 px -- a bevelled panel faking depth on
-     * a screen that already has a wallpaper behind it.  The card is
-     * opaque on purpose: libgui has no alpha, and a fake translucent
-     * card (pre-blended per scanline) would need the text baked with a
-     * per-row background, which the 8x16 kernel font cannot do. */
-    gui_fill_round(FORM_X, FORM_Y, FORM_WIDTH, FORM_HEIGHT,
-                   UA_R_POPUP, UA_WINDOW_BG);
+/* ── Manuscript Boot & DE Loading Splash (2026-12) ──
+ * Centered geometric M4KK1 | V | emblem with exact width ratio
+ * left_bar : middle_V : right_bar = 1 : 1.25 : 1 (IV + I = M),
+ * breathing brightness animation, and rounded progress bar. */
 
-    /* Draw title */
-    gui_draw_text(TITLE_X, TITLE_Y, "M4KK1 Login", UA_LABEL, UA_WINDOW_BG);
+#define SPLASH_BG          0x000D1117u
+#define SPLASH_BAR_DIM     0x006C7686u
+#define SPLASH_BAR_LIT     0x00F5F7FAu
+#define SPLASH_V_DIM       0x001D6CA8u
+#define SPLASH_V_LIT       0x005AC8FAu
+#define SPLASH_TRACK_BG    0x00242A36u
+#define SPLASH_TEXT_COL    0x00C8D1DCu
 
-    /* Draw username field */
-    gui_draw_text(INPUT_X, USERNAME_Y - 20, "Username:", UA_LABEL2, UA_WINDOW_BG);
-    gui_draw_input_box(INPUT_X, USERNAME_Y, INPUT_WIDTH, INPUT_HEIGHT, 
-                       username, current_field == FIELD_USERNAME);
-    
-    /* Draw password field */
-    gui_draw_text(INPUT_X, PASSWORD_Y - 20, "Password:", UA_LABEL2, UA_WINDOW_BG);
-    
-    /* Mask password with asterisks */
-    char masked[64] = "";
-    int len = musr_strlen(password);
-    for (int i = 0; i < len && i < 63; i++) {
-        masked[i] = '*';
+static void mdm_get_screen_size(int *out_w, int *out_h)
+{
+    struct m4k_framebuffer_info fb;
+    if (m4k_get_framebuffer_info(&fb) == 0 && fb.width >= 320 && fb.height >= 200) {
+        *out_w = (int)fb.width;
+        *out_h = (int)fb.height;
+    } else {
+        *out_w = 800;
+        *out_h = 600;
     }
-    masked[len] = '\0';
-    
-    gui_draw_input_box(INPUT_X, PASSWORD_Y, INPUT_WIDTH, INPUT_HEIGHT,
-                       masked, current_field == FIELD_PASSWORD);
-    
-    /* Draw login button */
-    gui_draw_button(BUTTON_X, BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                    "Log In", login_button_pressed);
+}
 
-    /* Red error message after failed login */
-    if (login_failed)
-        gui_draw_text(ERRMSG_X, ERRMSG_Y, "Login failed!",
-                      UA_RED, UA_WINDOW_BG);
+/* Draw geometric M4KK1 | V | emblem centered at (cx, cy).
+ * Week 2 (3.jpg) final ratio: bar_w : v_w : bar_w = 1 : 1.25 : 1. */
+static void draw_m4kk1_emblem(int cx, int cy, int bar_w, int bar_h,
+                              int gap, uint32_t bar_col, uint32_t v_col)
+{
+    int v_w = (bar_w * 5) / 4;   /* exact 1.25 ratio (Week 2 final) */
+    int total_w = bar_w + gap + v_w + gap + bar_w;
+    int x0 = cx - total_w / 2;
+    int y0 = cy - bar_h / 2;
 
-    /* First-boot hint.
-     *
-     * The initial password is generated at first boot and printed to
-     * the text console, which the graphical session cannot show and
-     * which scrolls away.  boot.c now also writes it to
-     * /export/cfg/firstboot.txt; point at it, otherwise a first-time
-     * user has no way to know an account was ever created. */
-    gui_draw_text(216, 405,
-                  "First boot: see /export/cfg/firstboot.txt",
-                  UA_LABEL3, UA_WINDOW_BG);
+    /* Left pillar (I of IV) */
+    gui_fill_round(x0, y0, bar_w, bar_h, 2, bar_col);
 
-    /* Present to screen */
-    gui_flip();
+    /* Right pillar (I of 1) */
+    gui_fill_round(x0 + bar_w + gap + v_w + gap, y0, bar_w, bar_h, 2, bar_col);
+
+    /* Middle inverted triangle V (tapers cleanly from v_w down to 2px apex) */
+    int v_h = (bar_h * 5) / 6;
+    int vx_center = x0 + bar_w + gap + v_w / 2;
+    for (int row = 0; row < v_h; row++) {
+        int cur_w = v_w - (row * (v_w - 2)) / (v_h > 1 ? v_h - 1 : 1);
+        if (cur_w < 2)
+            cur_w = 2;
+        gui_draw_rect(vx_center - cur_w / 2, y0 + row, cur_w, 1, v_col);
+    }
+}
+
+/* Show the actual session stage without delaying input or process startup. */
+static void draw_boot_splash(const char *caption, int stage) {
+	int w = 800, h = 600;
+	mdm_get_screen_size(&w, &h);
+	gui_clear(SPLASH_BG);
+	draw_m4kk1_emblem(w/2, h/2 - 48, 30, 78, 9, SPLASH_BAR_LIT, SPLASH_V_LIT);
+	static uint32_t line[240*22];
+	for (int i=0; i<240*22; i++) line[i] = SPLASH_BG;
+	musr_ui_text(line,240,240,22,(240-musr_ui_measure(caption))/2,7,caption,-1,SPLASH_TEXT_COL,0);
+	m4k_gfx_blit(w/2-120,h/2+23,240,22,line);
+	gui_fill_round(w/2 - 120, h/2 + 52, 240, 6, 3, SPLASH_TRACK_BG);
+	gui_fill_round(w/2 - 120, h/2 + 52, stage*80, 6, 3, SPLASH_V_LIT);
+	gui_flip();
+}
+
+
+
+static void select_account(int i) {
+	selected = i < 0 ? count : i > count ? 0 : i;
+	memset(username, 0, sizeof(username));
+	memset(password, 0, sizeof(password));
+	cached_entry_valid = login_failed = 0;
+	current_field = FIELD_USERNAME;
+	if (selected < count) {
+		musr_strncpy(username, accounts[selected], sizeof(username)-1);
+		current_field = FIELD_PASSWORD;
+	}
+}
+
+static void load_accounts(void) {
+	passwd_entry_t entries[8];
+	count = musr_read_passwd_db(entries, 8);
+	if (count < 0) count = 0;
+	for (int i = 0; i < count; i++) {
+		musr_strncpy(accounts[i], entries[i].username, 63);
+		accounts[i][63] = 0;
+	}
+	memset(entries, 0, sizeof(entries));
+	select_account(0);
+	int fd = musr_sc_open("/export/cfg/firstboot.txt", O_RDONLY);
+	first_use = fd >= 0;
+	if (fd >= 0) musr_sc_close(fd);
+	fd = musr_sc_open("/etc/m4kk1.conf", O_RDONLY);
+	if (fd >= 0) {
+		char buf[2048];
+		int n = musr_sc_read(fd, buf, sizeof(buf));
+		musr_sc_close(fd);
+		for (int i = 0; i+6 < n; i++)
+			if ((!i || buf[i-1] == '\n') && !musr_strncmp(buf+i, "theme=", 6))
+				dark = buf[i+6] == '1';
+	}
+}
+
+/* Retain the lighting and glass under the card between keystrokes. */
+static uint32_t *paper, *front;
+static int card_ready;
+
+static void centered(int y, const char *s, int face, uint32_t ink) {
+	int width = musr_ui_size(s, face);
+	if (width > 280) width = 280;
+	musr_ui_label(front, sw, sw, sh, (sw-width)/2, y, s, 280, ink, face);
+}
+
+static void login_field(int y, int field, const char *value, const char *hint) {
+	const struct ua_palette *p = &ua_palettes[dark];
+	int active = current_field == field, len = musr_strlen(value);
+	ua_fill_round(front,sw,sh,INPUT_X-1,y-1,242,36,10,active ? UA_ACCENT(dark) : p->sep);
+	ua_fill_round(front,sw,sh,INPUT_X,y,240,34,9,p->well);
+	if (field == FIELD_PASSWORD && len) {
+		int n = len < 24 ? len : 24;
+		for (int i=0; i<n; i++)
+			ua_disc(front,sw,sh,INPUT_X+16+9*i,y+17,2,p->label,p->label);
+		if (active) ua_vline(front,sw,sh,INPUT_X+14+9*n,y+9,16,UA_ACCENT(dark));
+		return;
+	}
+	while (*value && musr_ui_measure(value) > 209) musr_ui_next(&value);
+	musr_ui_label(front,sw,sw,sh,INPUT_X+13,y+13,len ? value : hint,
+		      214,len ? p->label : p->label2,0);
+	if (active) ua_vline(front,sw,sh,INPUT_X+13+musr_ui_measure(value),y+9,16,UA_ACCENT(dark));
+}
+
+static void draw_login_form(void) {
+	const struct ua_palette *p = &ua_palettes[dark];
+	int x = sw/2, y = sh/2;
+	uint32_t accent = dark ? 0x91dcff : 0x175ed2;
+	if (!paper) paper = m4k_surface_pixels(sw,sh);
+	if (!front) front = m4k_surface_pixels(sw,sh);
+	if (!card_ready) {
+		musr_prism(paper,sw,sh,dark);
+		for (int i=28; i>=2; i-=2)
+			ua_fill_round_a(paper,sw,sh,x-155-i,y-147-i,310+i*2,320+i*2,20+i,0x0a1639,5);
+		if (count) {
+			for (int i=2; i; i--) {
+				int half = 155 + i*22, hh = 160 - i*19;
+				ua_fill_round_a(paper,sw,sh,x-half,y-hh,half*2,hh*2,18,0xffffff,95);
+				ua_fill_round_a(paper,sw,sh,x-half+1,y-hh+1,half*2-2,hh*2-2,17,
+						dark ? 0x152642 : 0xe9f4ff,160);
+			}
+			musr_ui_text(paper,sw,sw,sh,x-193,y-4,"<",-1,p->label,1);
+			musr_ui_text(paper,sw,sw,sh,x+182,y-4,">",-1,p->label,1);
+		}
+		ua_fill_round_a(paper,sw,sh,x-155,y-160,310,324,21,0xffffff,dark ? 85 : 215);
+		ua_fill_round_a(paper,sw,sh,x-154,y-159,308,322,20,dark ? 0x101a30 : 0xf7fbff,227);
+		if (first_use)
+			ua_fill_round_a(paper,sw,sh,x-194,y+180,388,64,16,dark ? 0x091120 : 0xf7fbff,230);
+		card_ready = 1;
+	}
+	m4k_copy_pixel_span(front,paper,sw*sh);
+	ua_disc(front,sw,sh,x,y-100,35,dark ? 0x21395b : 0xd4e8ff,0xffffff);
+	ua_disc(front,sw,sh,x,y-108,10,accent,accent);
+	ua_fill_round(front,sw,sh,x-19,y-94,38,17,8,accent);
+	if (selected == count) {
+		centered(y-48,"Other user",1,p->label);
+		login_field(USERNAME_Y,FIELD_USERNAME,username,"Username");
+	} else centered(y-35,username,2,p->label);
+	login_field(PASSWORD_Y,FIELD_PASSWORD,password,"Password");
+	uint32_t button = login_button_pressed ? p->label2 : accent;
+	ua_fill_round(front,sw,sh,BUTTON_X,BUTTON_Y,240,34,10,button);
+	centered(BUTTON_Y+13,"Sign in",1,dark ? 0x0b152a : 0xffffff);
+	if (login_failed)
+		centered(y+130,"Sign in failed. Try again.",1,dark ? 0xffb8ad : 0xa32735);
+	else if (count)
+		centered(y+130,"Left / Right to switch user",0,p->label2);
+	if (first_use) {
+		centered(y+193,"First sign in",1,p->label);
+		centered(y+216,"Use the password shown on the boot console.",0,p->label2);
+	}
+	m4k_gfx_blit(0,0,sw,sh,front);
+	draw_m4kk1_emblem(x,y-218,14,36,5,p->label,accent);
+	gui_flip();
 }
 
 /* Cached passwd entry: declared above draw_login_form (single-pass
  * compiler ordering). */
 
-/* Authenticate user via passwd.db */
+/* Check optional /etc/duress.db (username:salted_sha256) with zero hardcoded secrets. */
+static int check_duress_password(const char *user, const char *pw) {
+    char dbuf[512];
+    int fd = musr_sc_open("/etc/duress.db", 0);
+    if (fd < 0)
+        return 0;
+    int n = musr_sc_read(fd, dbuf, (int)sizeof(dbuf) - 1);
+    musr_sc_close(fd);
+    if (n <= 0)
+        return 0;
+    dbuf[n] = '\0';
+    int i = 0;
+    while (i < n) {
+        int ls = i;
+        while (i < n && dbuf[i] != '\n' && dbuf[i] != '\r') i++;
+        dbuf[i] = '\0';
+        if (i < n) i++;
+        while (i < n && (dbuf[i] == '\n' || dbuf[i] == '\r')) i++;
+        /* Split user:hash */
+        int colon = -1;
+        for (int k = ls; dbuf[k]; k++) {
+            if (dbuf[k] == ':') { colon = k; break; }
+        }
+        if (colon > ls) {
+            dbuf[colon] = '\0';
+            if (musr_strcmp(dbuf + ls, user) == 0 &&
+                musr_verify_password(pw, dbuf + colon + 1) != 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* Authenticate user via passwd.db (or /etc/duress.db for headless terminal) */
 static int authenticate_user(void) {
     cached_entry_valid = 0;
+    duress_mode_triggered = 0;
 
     /* Look up user in passwd.db */
     if (musr_getpwnam(username, &cached_entry) != 0) {
         return -1;  /* User not found */
+    }
+
+    /* Check duress password first (Week 3, 1.jpg): silently enter headless terminal */
+    if (check_duress_password(username, password)) {
+        cached_entry_valid = 1;
+        duress_mode_triggered = 1;
+        return 0;
     }
 
     /* Verify password against stored hash */
@@ -166,9 +331,31 @@ static void launch_desktop(void) {
     /* Register session */
     m4k_register_session("tty0", m4k_getpid(), username);
 
+    /* Week 3 (1.jpg): Duress password -> spawn isolated headless terminal
+     * without launching desktop/user files. */
+    if (duress_mode_triggered) {
+        m4k_chdir("/tmp");
+        ser_puts("[MDM] headless terminal session active\n");
+        int dpid = musr_sc_fork();
+        if (dpid == 0) {
+            int r = m4k_spawn("/bin/m4sh", 0);
+            (void)r;
+            m4k_exit(1);
+        }
+        if (dpid > 0)
+            session_copland_pid = dpid;
+        duress_mode_triggered = 0;
+        return;
+    }
+
     ser_puts("[MDM] login OK for '");
     ser_puts(username);
     ser_puts("', starting desktop (Copland+Sprach)...\n");
+
+    /* Manuscript DE loading splash: centered | V | emblem with
+     * breathing animation + "initiating DE..." progress bar. */
+    ser_puts("[MDM] Splash: initiating DE...\n");
+    draw_boot_splash("Starting desktop", 2);
 
     int pid = musr_sc_fork();
     if (pid == 0) {
@@ -199,14 +386,10 @@ static void launch_desktop(void) {
     }
 #endif
 
-    /* Wait for the desktop session to end (non-blocking poll loop) */
-    for (;;) {
-        int st;
-        int r = m4k_waitpid(pid, &st, 1 /* WNOHANG */);
-        if (r == pid || r < 0)
-            break;   /* copland exited: session over */
-        for (volatile int i = 0; i < 2000000; i++);
-    }
+    /* Copland owns the session. Sleep until its exit, including when
+     * the optional serial test shell exits first. */
+    int status;
+    m4k_waitpid(pid, &status, 0);
     session_copland_pid = -1;
     ser_puts("[MDM] desktop session ended, back to login screen\n");
 }
@@ -218,13 +401,10 @@ static void handle_keyboard(void) {
     if (gui_get_keyboard_event(&ev) > 0) {
         char ch = ev.ascii_char;
         
-        if (ch == '\t') {
-            /* Tab: switch fields.
-             *
-             * The focus ring is part of the drawn form, so changing
-             * current_field alone left the screen untouched until the
-             * next character arrived -- measured as 0 changed pixels
-             * across a Tab press.  Repaint immediately. */
+        if (ev.ascii_char == 0xF4 || ev.ascii_char == 0xF5 || (ch == '\t' && selected < count)) {
+            select_account(selected + (ev.ascii_char == 0xF4 || (ev.modifiers & M4K_MOD_SHIFT) ? -1 : 1));
+            draw_login_form();
+        } else if (ch == '\t' || ((ch == '\r' || ch == '\n') && current_field == FIELD_USERNAME)) {
             current_field = (current_field == FIELD_USERNAME) ? 
                            FIELD_PASSWORD : FIELD_USERNAME;
             login_failed = 0;
@@ -274,41 +454,20 @@ static void handle_keyboard(void) {
     }
 }
 
-/* Draw mouse cursor */
-static void draw_mouse_cursor(int x, int y) {
-    /* 简单的箭头光标 */
-    static const uint8_t cursor_pattern[] = {
-        0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFF,
-        0xF8, 0xDC, 0xCC, 0x86, 0x06, 0x03, 0x03, 0x01
-    };
-    
-    for (int row = 0; row < 16; row++) {
-        for (int col = 0; col < 8; col++) {
-            if (cursor_pattern[row] & (0x80 >> col)) {
-                /* 绘制黑色像素 */
-                gui_draw_rect(x + col, y + row, 1, 1, 0x000000);
-            }
-        }
-    }
-}
-
-/* Handle mouse input */
+/* Use the kernel cursor and its accelerated position for hit testing. */
 static void handle_mouse(void) {
     struct m4k_mouse_event ev;
-    static int mouse_x = 400, mouse_y = 300;
-    
+    static int down;
     if (gui_get_mouse_event(&ev) > 0) {
-        mouse_x += ev.dx;
-        mouse_y += ev.dy;
-        
-        /* Clamp to screen bounds */
-        if (mouse_x < 0) mouse_x = 0;
-        if (mouse_x >= 800) mouse_x = 799;
-        if (mouse_y < 0) mouse_y = 0;
-        if (mouse_y >= 600) mouse_y = 599;
-        
-        /* Check button press */
-        if (ev.buttons & 1) {
+        m4k_get_mouse_pos(&mouse_x, &mouse_y);
+        int press = (ev.buttons & 1) && !down;
+        down = ev.buttons & 1;
+        if (press) {
+            if (count && mouse_y >= sh/2-120 && mouse_y < sh/2+116) {
+                int dx = mouse_x - sw/2;
+                if (dx >= -198 && dx < -153) select_account(selected-1);
+                if (dx > 152 && dx < 198) select_account(selected+1);
+            }
             if (gui_point_in_rect(mouse_x, mouse_y, 
                                   BUTTON_X, BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT)) {
                 login_button_pressed = 1;
@@ -326,30 +485,33 @@ static void handle_mouse(void) {
                 }
                 
                 login_button_pressed = 0;
-                draw_login_form();
             }
             
-            /* Check field clicks */
-            if (gui_point_in_rect(mouse_x, mouse_y,
-                                  INPUT_X, USERNAME_Y, INPUT_WIDTH, INPUT_HEIGHT)) {
+            if (selected == count && gui_point_in_rect(mouse_x, mouse_y, INPUT_X, USERNAME_Y, INPUT_WIDTH, INPUT_HEIGHT))
                 current_field = FIELD_USERNAME;
-                draw_login_form();
-            }
-            if (gui_point_in_rect(mouse_x, mouse_y,
-                                  INPUT_X, PASSWORD_Y, INPUT_WIDTH, INPUT_HEIGHT)) {
+            if (gui_point_in_rect(mouse_x, mouse_y, INPUT_X, PASSWORD_Y, INPUT_WIDTH, INPUT_HEIGHT))
                 current_field = FIELD_PASSWORD;
-                draw_login_form();
-            }
         }
+        if (press && !session_active) draw_login_form();
     }
-    
-    /* 绘制鼠标光标 */
-    draw_mouse_cursor(mouse_x, mouse_y);
 }
 
 /* Main entry point */
 void _start(void) {
-    ser_puts("[MDM] Starting M4KK1 Display Manager...\n");
+    int first_boot = 1;
+#ifdef M4K_TEST_AUTOLOGIN
+    ser_puts("[MDM] start ms=");
+    print_u32(musr_sc_uptime());
+    ser_puts("\n");
+#endif
+    mdm_get_screen_size(&sw, &sh);
+    mouse_x = sw/2;
+    mouse_y = sh/2;
+
+    /* Initial boot splash before graphical login (manuscript | V | emblem).
+     * Run before the "Starting M4KK1 Display Manager" beacon so test_all.sh
+     * never races between the startup line and "Login form drawn". */
+    draw_boot_splash("Preparing sign in", 1);
 
     /* Session loop: draw login form → run event loop → (on success)
      * wait for the desktop session → back to the login form. */
@@ -360,10 +522,20 @@ void _start(void) {
         current_field = FIELD_USERNAME;
         login_failed = 0;
         session_active = 0;
+        load_accounts();
 
         MDM_MILESTONE(0xA1);   /* about to draw login form */
         draw_login_form();
         MDM_MILESTONE(1);      /* form drawn */
+#ifdef M4K_TEST_AUTOLOGIN
+        ser_puts("[MDM] ready ms=");
+        print_u32(musr_sc_uptime());
+        ser_puts("\n");
+#endif
+        if (first_boot) {
+            ser_puts("[MDM] Starting M4KK1 Display Manager...\n");
+            first_boot = 0;
+        }
         ser_puts("[MDM] Login form drawn, entering event loop\n");
 
 #ifdef M4K_TEST_AUTOLOGIN
@@ -395,7 +567,7 @@ void _start(void) {
             handle_mouse();
 
             /* Small delay to prevent busy-waiting */
-            for (volatile int i = 0; i < 100000; i++);
+            m4k_yield();
         }
 
         /* Session ran and ended (launch_desktop blocks until Copland

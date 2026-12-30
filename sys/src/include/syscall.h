@@ -165,9 +165,10 @@
 #define M4K_SC_NETTCP_SEND      0x93
 #define M4K_SC_NETTCP_RECV      0x94
 #define M4K_SC_NETTCP_CLOSE     0x95
+#define M4K_SC_NETDNS_RESOLVE   0x96
 
 #define M4K_SC_SUCCESS 0
-#define M4K_SC_ERROR   (-1)
+#define M4K_SC_ERROR   ((uint32_t)-1)
 
 struct mkrn_sysinfo {
     u32 total_ram;

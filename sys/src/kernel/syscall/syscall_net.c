@@ -18,6 +18,8 @@
 #include "kernel.h"
 #include "syscall.h"
 #include "net.h"
+#include "socket.h"
+#include "dns.h"
 #include "console.h"
 
 /* ping wait state (single waiter: the ping syscall is synchronous) */
@@ -144,6 +146,98 @@ static u32 mkrn_syscall_tcp_close_impl(
     return mkrn_tcp_close((int)uArg1) < 0 ? (u32)-1 : 0;
 }
 
+static u32 mkrn_syscall_dns_resolve_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg3; (void)uArg4; (void)uArg5;
+    const char *host = (const char *)uArg1;
+    if (!host)
+        return 0;
+    return mkrn_dns_resolve(host, uArg2);
+}
+
+static u32 mkrn_syscall_socket_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg4; (void)uArg5;
+    int fd = mkrn_sock_create((int)uArg1, (int)uArg2, (int)uArg3);
+    return fd < 0 ? (u32)-1 : (u32)fd;
+}
+
+static u32 mkrn_syscall_bind_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg4; (void)uArg5;
+    return mkrn_sock_bind((int)uArg1,
+                          (const struct m4k_sockaddr_in *)uArg2,
+                          uArg3) < 0 ? (u32)-1 : 0;
+}
+
+static u32 mkrn_syscall_listen_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg3; (void)uArg4; (void)uArg5;
+    return mkrn_sock_listen((int)uArg1, (int)uArg2) < 0 ? (u32)-1 : 0;
+}
+
+static u32 mkrn_syscall_accept_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg4; (void)uArg5;
+    int fd = mkrn_sock_accept((int)uArg1,
+                              (struct m4k_sockaddr_in *)uArg2,
+                              (uint32_t *)uArg3);
+    return fd < 0 ? (u32)-1 : (u32)fd;
+}
+
+static u32 mkrn_syscall_connect_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg4; (void)uArg5;
+    return mkrn_sock_connect((int)uArg1,
+                             (const struct m4k_sockaddr_in *)uArg2,
+                             uArg3) < 0 ? (u32)-1 : 0;
+}
+
+static u32 mkrn_syscall_send_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg5;
+    int n = mkrn_sock_send((int)uArg1, (const void *)uArg2, uArg3, uArg4);
+    return n < 0 ? (u32)-1 : (u32)n;
+}
+
+static u32 mkrn_syscall_recv_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg5;
+    int n = mkrn_sock_recv((int)uArg1, (void *)uArg2, uArg3, uArg4);
+    return n < 0 ? (u32)-1 : (u32)n;
+}
+
+static u32 mkrn_syscall_sendto_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    int n = mkrn_sock_sendto((int)uArg1, (const void *)uArg2, uArg3, uArg4,
+                             (const struct m4k_sockaddr_in *)uArg5);
+    return n < 0 ? (u32)-1 : (u32)n;
+}
+
+static u32 mkrn_syscall_recvfrom_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    int n = mkrn_sock_recvfrom((int)uArg1, (void *)uArg2, uArg3, uArg4,
+                               (struct m4k_sockaddr_in *)uArg5);
+    return n < 0 ? (u32)-1 : (u32)n;
+}
+
+static u32 mkrn_syscall_shutdown_impl(
+    u32 uArg1, u32 uArg2, u32 uArg3, u32 uArg4, u32 uArg5)
+{
+    (void)uArg3; (void)uArg4; (void)uArg5;
+    return mkrn_sock_shutdown((int)uArg1, (int)uArg2) < 0 ? (u32)-1 : 0;
+}
+
 void mkrn_syscall_net_init(void)
 {
     mkrn_syscall_register(M4K_SC_NETINFO, mkrn_syscall_netinfo_impl);
@@ -152,4 +246,15 @@ void mkrn_syscall_net_init(void)
     mkrn_syscall_register(M4K_SC_NETTCP_SEND, mkrn_syscall_tcp_send_impl);
     mkrn_syscall_register(M4K_SC_NETTCP_RECV, mkrn_syscall_tcp_recv_impl);
     mkrn_syscall_register(M4K_SC_NETTCP_CLOSE, mkrn_syscall_tcp_close_impl);
+    mkrn_syscall_register(M4K_SC_NETDNS_RESOLVE, mkrn_syscall_dns_resolve_impl);
+    mkrn_syscall_register(M4K_SC_SOCKET, mkrn_syscall_socket_impl);
+    mkrn_syscall_register(M4K_SC_BIND, mkrn_syscall_bind_impl);
+    mkrn_syscall_register(M4K_SC_LISTEN, mkrn_syscall_listen_impl);
+    mkrn_syscall_register(M4K_SC_ACCEPT, mkrn_syscall_accept_impl);
+    mkrn_syscall_register(M4K_SC_CONNECT, mkrn_syscall_connect_impl);
+    mkrn_syscall_register(M4K_SC_SEND, mkrn_syscall_send_impl);
+    mkrn_syscall_register(M4K_SC_RECV, mkrn_syscall_recv_impl);
+    mkrn_syscall_register(M4K_SC_SENDTO, mkrn_syscall_sendto_impl);
+    mkrn_syscall_register(M4K_SC_RECVFROM, mkrn_syscall_recvfrom_impl);
+    mkrn_syscall_register(M4K_SC_SHUTDOWN, mkrn_syscall_shutdown_impl);
 }

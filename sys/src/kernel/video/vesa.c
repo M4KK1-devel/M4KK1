@@ -3,8 +3,34 @@
 #include <console.h>
 #include <kernel.h>
 #include <memory.h>
+#include <paging.h>
 #include <video.h>
 #include <mouse.h>
+#include <process.h>
+#include <surface.h>
+#include <m4k_syscall.h>
+
+/* Surface arena range validation (defined in sys/src/mm/surface.c).
+ * Checked before kernel-side blit reads user pixel buffers so an
+ * asynchronously exiting client never causes [PF] EFAULT in vesa.c. */
+extern int mkrn_surface_range_valid(uint32_t va, uint32_t bytes);
+
+/* Fast bit-exact (x / 255) for all x in [0..65535] (zero DIV). */
+static inline uint32_t vesa_div255(uint32_t x)
+{
+    return (x + 1u + (x >> 8)) >> 8;
+}
+
+/* SWAR 2-channel + G alpha blend, bit-exact with (s*a + d*(255-a))/255. */
+static inline uint32_t vesa_blend_pixel(uint32_t sp, uint32_t dp,
+                                        uint32_t a, uint32_t ia)
+{
+    uint32_t rb = (sp & 0x00FF00FFu) * a + (dp & 0x00FF00FFu) * ia;
+    rb = (rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8;
+    uint32_t g = ((sp >> 8) & 0xFFu) * a + ((dp >> 8) & 0xFFu) * ia;
+    g = (g + 1u + (g >> 8)) >> 8;
+    return (rb & 0x00FF00FFu) | (g << 8);
+}
 
 /* ── Static framebuffer info ── */
 static struct {
@@ -16,9 +42,70 @@ static struct {
     bool     initialized;
 } fb_info;
 
+/* Keep the internal LFB ABI stable. Only the compositor scanout moves. */
+static uint32_t external_lfb, display_owner;
+
+static uint32_t *vesa_scanout(void) {
+	return (uint32_t *)(display_owner ? external_lfb : fb_info.phys_addr);
+}
+
 /* ── Back buffer for double buffering ── */
 static uint32_t *back_buffer = NULL;
 static uint32_t  back_buffer_size = 0;
+static uint32_t  vesa_brightness_pct = 100u;
+
+#include "../../../../include/m4k/pixel_span.h"
+
+static inline void vesa_copy_lfb_pixels(uint32_t *dst, const uint32_t *src,
+                                        uint32_t pixels)
+{
+    if (vesa_brightness_pct >= 100u) {
+        m4k_copy_pixel_span(dst, src, pixels);
+        return;
+    }
+    uint32_t s = (vesa_brightness_pct * 256u) / 100u;
+    uint32_t i = 0;
+    for (; i + 4u <= pixels; i += 4u) {
+        uint32_t p0 = src[i];
+        uint32_t p1 = src[i + 1u];
+        uint32_t p2 = src[i + 2u];
+        uint32_t p3 = src[i + 3u];
+        dst[i]      = ((((p0 & 0x00FF00FFu) * s) >> 8) & 0x00FF00FFu) |
+                      (((((p0 >> 8) & 0xFFu) * s) >> 8) << 8);
+        dst[i + 1u] = ((((p1 & 0x00FF00FFu) * s) >> 8) & 0x00FF00FFu) |
+                      (((((p1 >> 8) & 0xFFu) * s) >> 8) << 8);
+        dst[i + 2u] = ((((p2 & 0x00FF00FFu) * s) >> 8) & 0x00FF00FFu) |
+                      (((((p2 >> 8) & 0xFFu) * s) >> 8) << 8);
+        dst[i + 3u] = ((((p3 & 0x00FF00FFu) * s) >> 8) & 0x00FF00FFu) |
+                      (((((p3 >> 8) & 0xFFu) * s) >> 8) << 8);
+    }
+    for (; i < pixels; i++) {
+        uint32_t p = src[i];
+        uint32_t rb = (((p & 0x00FF00FFu) * s) >> 8) & 0x00FF00FFu;
+        uint32_t g  = ((((p >> 8) & 0xFFu) * s) >> 8) & 0xFFu;
+        dst[i] = rb | (g << 8);
+    }
+}
+
+uint32_t mkrn_vesa_get_brightness(void)
+{
+    return vesa_brightness_pct;
+}
+
+int mkrn_vesa_set_brightness(uint32_t pct)
+{
+    if (pct < 10u) pct = 10u;
+    if (pct > 100u) pct = 100u;
+    if (vesa_brightness_pct == pct)
+        return (int)vesa_brightness_pct;
+    vesa_brightness_pct = pct;
+    if (fb_info.initialized && back_buffer) {
+        uint32_t *lfb = vesa_scanout();
+        uint32_t pixels = fb_info.width * fb_info.height;
+        vesa_copy_lfb_pixels(lfb, back_buffer, pixels);
+    }
+    return (int)vesa_brightness_pct;
+}
 
 /* ── Font data ── */
 #include "font_8x16.c"
@@ -27,11 +114,25 @@ static uint32_t  back_buffer_size = 0;
 #define CURSOR_W 16
 #define CURSOR_H 16
 
-static const uint16_t cursor_bitmap[CURSOR_H] = {
-    0xC000, 0xE000, 0xF000, 0xF800,
-    0xFC00, 0xFE00, 0xFF00, 0xFF80,
-    0xFFC0, 0xFFE0, 0xE7E0, 0xC3E0,
-    0x81E0, 0x00E0, 0x0060, 0x0020,
+/* 8x supersampled arrow. High nibble is silhouette coverage,
+ * low nibble is the dark interior. The white rim stays visible on ink. */
+static const uint8_t cursor_coverage[CURSOR_H][CURSOR_W] = {
+	{144,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+	{240,192,32,0,0,0,0,0,0,0,0,0,0,0,0,0},
+	{240,249,224,64,0,0,0,0,0,0,0,0,0,0,0,0},
+	{240,255,252,241,112,0,0,0,0,0,0,0,0,0,0,0},
+	{240,255,255,254,243,160,16,0,0,0,0,0,0,0,0,0},
+	{240,255,255,255,255,246,192,32,0,0,0,0,0,0,0,0},
+	{240,255,255,255,255,255,249,224,64,0,0,0,0,0,0,0},
+	{240,255,255,255,255,255,255,252,241,128,0,0,0,0,0,0},
+	{240,255,255,255,255,255,255,255,254,243,176,16,0,0,0,0},
+	{240,255,255,255,254,255,255,253,252,250,242,208,48,0,0,0},
+	{240,255,255,249,241,254,250,240,224,208,176,160,128,0,0,0},
+	{240,255,247,224,192,248,255,243,64,0,0,0,0,0,0,0},
+	{240,244,208,32,48,241,255,250,176,0,0,0,0,0,0,0},
+	{240,176,16,0,0,176,249,255,243,64,0,0,0,0,0,0},
+	{144,0,0,0,0,64,242,250,243,176,0,0,0,0,0,0},
+	{0,0,0,0,0,0,176,176,96,32,0,0,0,0,0,0},
 };
 
 static int32_t cursor_x = 400;
@@ -56,8 +157,8 @@ void mkrn_vesa_cursor_enable(int enable)
     cursor_enabled = !!enable;
 }
 
-/* XOR the cursor bitmap onto back_buffer at (sx, sy) */
-static void cursor_xor_on_backbuf(int sx, int sy)
+/* Blend over the clean background saved before each cursor update. */
+static void cursor_paint_on_backbuf(int sx, int sy)
 {
     if (!back_buffer) return;
     int w = (int)fb_info.width;
@@ -65,12 +166,18 @@ static void cursor_xor_on_backbuf(int sx, int sy)
     for (int row = 0; row < CURSOR_H; row++) {
         int py = sy + row;
         if (py < 0 || py >= h) continue;
-        uint16_t bits = cursor_bitmap[row];
         for (int col = 0; col < CURSOR_W; col++) {
             int px = sx + col;
             if (px < 0 || px >= w) continue;
-            if (bits & (0x8000 >> col))
-                back_buffer[py * w + px] ^= 0x00FFFFFF;
+            unsigned sample = cursor_coverage[row][col];
+            if (!sample) continue;
+            unsigned bg = 15 - (sample >> 4), ink = sample & 15;
+            unsigned white = (15-bg-ink)*255;
+            uint32_t old = back_buffer[py*w+px];
+            unsigned r = (((old>>16)&255)*bg + white + ink*17)/15;
+            unsigned g = (((old>>8)&255)*bg + white + ink*24)/15;
+            unsigned b = ((old&255)*bg + white + ink*39)/15;
+            back_buffer[py*w+px] = (r<<16) | (g<<8) | b;
         }
     }
 }
@@ -149,7 +256,7 @@ void mkrn_vesa_update_cursor(void)
 
     /* Save new position background and draw */
     cursor_save_bg(nx, ny);
-    cursor_xor_on_backbuf(nx, ny);
+    cursor_paint_on_backbuf(nx, ny);
 
     /* Flip both rects: old (restored) and new (with cursor) */
     if (cursor_old_x >= 0 && cursor_old_y >= 0)
@@ -180,7 +287,7 @@ void mkrn_vesa_flip_rect(int x, int y, int w, int h)
     if (y + h > scr_h) h = scr_h - y;
     if (w <= 0 || h <= 0) return;
 
-    uint32_t *lfb = (uint32_t *)fb_info.phys_addr;
+    uint32_t *lfb = vesa_scanout();
     uint32_t *src = back_buffer + y * scr_w + x;
     uint32_t *dst = lfb + y * scr_w + x;
 
@@ -209,13 +316,17 @@ void mkrn_vesa_flip_rect(int x, int y, int w, int h)
     }
 #endif
 
+    if (x == 0 && w == scr_w) {
+        uint32_t pixels = (uint32_t)w * (uint32_t)h;
+        vesa_copy_lfb_pixels(dst, src, pixels);
+        return;
+    }
+
     for (int row = 0; row < h; row++) {
         uint32_t pixels = (uint32_t)w;
         uint32_t *s = src + row * scr_w;
         uint32_t *d = dst + row * scr_w;
-        __asm__ volatile("cld; rep movsl"
-            : "+c"(pixels), "+D"(d), "+S"(s)
-            : : "memory");
+        vesa_copy_lfb_pixels(d, s, pixels);
     }
 }
 
@@ -233,39 +344,14 @@ static inline uint8_t inb(uint16_t port)
 }
 
 /* ── VBLANK sync ──
- * The LFB copy (rep movsl) used to run mid-scan, tearing windows on
- * every composite.  Wait for the vertical retrace before flipping:
- * poll 0x3DA bit 3 — first wait for any current retrace to END, then
- * for the next one to START, so the copy begins at the very top of
- * the blank period.
- * CRITICAL: this kernel is cooperatively scheduled — a long
- * kernel-side spin starves every user process (observed: terminal
- * SGR redraw storm → flip_rect vblank waits → sprach heartbeat
- * stalled → watchdog kill loop).  The spin bound must stay SHORT
- * (a few hundred port reads ≈ sub-millisecond): if the retrace is
- * not imminent, flip immediately rather than wait a full frame.
- * Worst case we miss the sync for that one small rect — identical
- * to the previous unsynchronised behaviour. */
-#define VGA_INPUT_STATUS_1 0x3DA
-#define VGA_VRETRACE_BIT   0x08
-#define VGA_VBLANK_SPIN_MAX 300u
-
+ * Bochs VBE linear framebuffer (-vga std) is double-buffered by the
+ * display backend rather than racing a CRT beam on legacy VGA port
+ * 0x3DA.  Busy-polling inb(0x3DA) up to 300 times per flip (and 600
+ * times per cursor move) caused hundreds of slow I/O traps per frame
+ * under QEMU TCG and dragged desktop FPS down to ~30 FPS without
+ * preventing tearing.  Keep this hook as a fast no-op on Bochs VBE. */
 static void mkrn_vesa_wait_vblank(void)
 {
-    if (!fb_info.initialized)
-        return;
-    uint32_t guard = 0;
-    /* phase 1: wait for retrace to end (bit clear) */
-    while ((inb(VGA_INPUT_STATUS_1) & VGA_VRETRACE_BIT) &&
-           ++guard < VGA_VBLANK_SPIN_MAX)
-        ;
-    if (guard >= VGA_VBLANK_SPIN_MAX)
-        return;   /* retrace not imminent: flip unguarded */
-    /* phase 2: wait for retrace to start (bit set) */
-    guard = 0;
-    while (!(inb(VGA_INPUT_STATUS_1) & VGA_VRETRACE_BIT) &&
-           ++guard < VGA_VBLANK_SPIN_MAX)
-        ;
 }
 
 static inline void outw(uint16_t port, uint16_t val)
@@ -377,7 +463,7 @@ static uint32_t pci_find_vga_lfb(void)
             uint32_t ven_id = vendor & 0xFFFF;
             uint32_t class_rev = pci_config_read((uint8_t)bus, (uint8_t)slot, 0, 8);
             uint8_t class_code = (uint8_t)((class_rev >> 24) & 0xFF);
-            if (class_code != 0x03)
+            if (class_code != 0x03 || ((class_rev >> 16) & 255) != 0)
                 continue;
             /* VGA controller found - dump all BARs */
             M4K_LOG_INFO("vesa: VGA at PCI ");
@@ -440,6 +526,95 @@ static uint32_t pci_find_vga_lfb(void)
     return 0;
 }
 
+/** Configure QEMU secondary-vga via its own BAR2 DISPI registers.
+ * Port I/O addresses only the primary VGA adapter. Both heads use the
+ * same mode so the compositor can move without changing client geometry. */
+static void vesa_probe_external(void) {
+	for (int slot = 0; slot < 32; slot++) {
+		if (pci_config_read(0, slot, 0, 0) != 0x11111234u ||
+		    (pci_config_read(0, slot, 0, 8) >> 16) != 0x0380u)
+			continue;
+		uint32_t fb = pci_config_read(0, slot, 0, 0x10);
+		uint32_t mmio = pci_config_read(0, slot, 0, 0x18);
+		if ((fb & 7u) || (mmio & 7u))
+			continue;
+		fb &= ~15u;
+		mmio &= ~15u;
+		if (!fb || !mmio || fb == fb_info.phys_addr ||
+		    (fb & 0xfffu) || (mmio & 0xfffu) ||
+		    fb > 0xfffff000u - back_buffer_size || mmio > 0xffffe000u)
+			continue;
+		if (mkrn_paging_map_device(mmio, 4096, 0) ||
+		    mkrn_paging_map_device(fb, back_buffer_size, 0))
+			continue;
+		uint32_t command = pci_config_read(0, slot, 0, 4);
+		if (!(command & 2u))
+			pci_config_write(0, slot, 0, 4, (command & 0xffffu) | 2u);
+		volatile uint16_t *reg = (volatile uint16_t *)(mmio + 0x500);
+		if ((reg[VBE_DISPI_INDEX_ID] & 0xfff0) != 0xb0c0)
+			continue;
+		reg[VBE_DISPI_INDEX_ENABLE] = VBE_DISPI_DISABLED;
+		reg[VBE_DISPI_INDEX_XRES] = fb_info.width;
+		reg[VBE_DISPI_INDEX_YRES] = fb_info.height;
+		reg[VBE_DISPI_INDEX_BPP] = 32;
+		reg[VBE_DISPI_INDEX_ENABLE] = VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED;
+		if (reg[VBE_DISPI_INDEX_XRES] != fb_info.width ||
+		    reg[VBE_DISPI_INDEX_YRES] != fb_info.height ||
+		    reg[VBE_DISPI_INDEX_BPP] != 32 || !(reg[VBE_DISPI_INDEX_ENABLE] & 1))
+			continue;
+		/* A secondary adapter has no VGA BIOS to unblank the attribute
+		 * controller. Reset the index latch, then enable video output. */
+		volatile uint8_t *vga = (volatile uint8_t *)(mmio + 0x400);
+		(void)vga[0x1a];
+		vga[0] = 0x20;
+		external_lfb = fb;
+		mkrn_memset((void *)fb, 0, back_buffer_size);
+		mkrn_console_write("[DISPLAY] external ready at ");
+		mkrn_console_write_hex(fb);
+		mkrn_console_write("\n");
+		return;
+	}
+}
+
+/** Stop all writes to the external screen and erase the last desktop. */
+void mkrn_display_owner_exit(uint32_t pid) {
+	if (pid && pid == display_owner) {
+		display_owner = 0;
+		mkrn_memset((void *)external_lfb, 0, back_buffer_size);
+		mkrn_memset((void *)fb_info.phys_addr, 0, back_buffer_size);
+	}
+}
+
+/** Query returns absent, available or active. Frame arguments must belong
+ * to the calling window manager and cover a complete screen. */
+uint32_t m4k_syscall_display_route_impl(uint32_t op, uint32_t pixels,
+		uint32_t c, uint32_t d, uint32_t e) {
+	(void)c; (void)d; (void)e;
+	if (op == M4K_DISPLAY_QUERY)
+		return display_owner ? 2 : (external_lfb != 0);
+	mkrn_process_t *proc = mkrn_process_get_current();
+	if (!proc || !proc->pid || !proc->as || !proc->as->arena_all ||
+	    !external_lfb || mkrn_process_get_uid() ||
+	    (display_owner && display_owner != proc->pid))
+		return (uint32_t)-1;
+	if (op == M4K_DISPLAY_UNDOCK) {
+		mkrn_display_owner_exit(proc->pid);
+		return 0;
+	}
+	if (op != M4K_DISPLAY_DOCK && !(op == M4K_DISPLAY_PHONE_FRAME && display_owner))
+		return (uint32_t)-1;
+	if (pixels < M4K_LAYOUT_ARENA_LO || pixels >= M4K_LAYOUT_ARENA_HI ||
+	    (pixels - M4K_LAYOUT_ARENA_LO) % M4K_SURFACE_BYTES ||
+	    mkrn_surface_owner(pixels) != (int)proc->pid ||
+	    mkrn_surface_owner(pixels + back_buffer_size - 1) != (int)proc->pid ||
+	    !mkrn_surface_range_valid(pixels, back_buffer_size))
+		return (uint32_t)-1;
+	display_owner = proc->pid;
+	vesa_copy_lfb_pixels((uint32_t *)fb_info.phys_addr, (uint32_t *)pixels,
+			    back_buffer_size / 4);
+	return 0;
+}
+
 /* ── Initialize Bochs VBE framebuffer ── */
 void mkrn_vesa_init(void)
 {
@@ -472,6 +647,16 @@ void mkrn_vesa_init(void)
     fb_info.bpp         = VBE_DEFAULT_BPP;
     fb_info.pitch       = VBE_DEFAULT_WIDTH * (VBE_DEFAULT_BPP / 8);
     fb_info.initialized = true;
+
+    /* The linear framebuffer lives above the 512 MiB identity limit,
+     * so it needs an explicit mapping.  User-accessible: Copland and
+     * the gfx test clients write pixels straight into it.  16 MiB is
+     * the QEMU stdvga BAR (and the top 4 GiB of PCI space ends at
+     * 0xFFFFFFFF, so a 64 MiB span at 0xFD000000 would wrap). */
+    if (mkrn_paging_map_device(lfb, 0x01000000u, 1) != 0) {
+        M4K_LOG_ERROR("vesa: cannot map LFB\n");
+        return;
+    }
 
     /* Allocate back buffer */
     back_buffer_size = fb_info.width * fb_info.height * (fb_info.bpp / 8);
@@ -511,6 +696,8 @@ void mkrn_vesa_init(void)
     /* Clear to black */
     mkrn_vesa_clear(VESA_COLOR_BLACK);
 
+    vesa_probe_external();
+
     /* Quick self-test: write to LFB and verify readback */
     {
         uint32_t *lfb_test = (uint32_t *)fb_info.phys_addr;
@@ -539,18 +726,16 @@ void mkrn_vesa_flip(void)
     /* Draw cursor onto fresh back_buffer (composite just wrote the scene) */
     if (cursor_enabled) {
         cursor_save_bg(cursor_x, cursor_y);
-        cursor_xor_on_backbuf(cursor_x, cursor_y);
+        cursor_paint_on_backbuf(cursor_x, cursor_y);
     }
 
-    uint32_t *lfb = (uint32_t *)fb_info.phys_addr;
+    uint32_t *lfb = vesa_scanout();
+    const uint32_t *src = back_buffer;
     uint32_t pixels = fb_info.width * fb_info.height;
 
     mkrn_vesa_wait_vblank();
 
-    __asm__ volatile("cld; rep movsl"
-        : "+c"(pixels), "+D"(lfb)
-        : "S"(back_buffer)
-        : "memory");
+    vesa_copy_lfb_pixels(lfb, src, pixels);
 
     /* Track cursor position for mid-frame cursor_update save/restore */
     cursor_old_x = cursor_x;
@@ -690,6 +875,51 @@ void mkrn_vesa_put_string(int x, int y, const char *s, uint32_t fg, uint32_t bg)
     }
 }
 
+int mkrn_vesa_is_initialized(void)
+{
+    return (fb_info.initialized && back_buffer != NULL) ? 1 : 0;
+}
+
+void mkrn_vesa_put_string_2x(int x, int y, const char *s, uint32_t fg, uint32_t bg)
+{
+    if (!back_buffer || !s)
+        return;
+    int cx = x;
+    int scr_w = (int)fb_info.width;
+    int scr_h = (int)fb_info.height;
+    while (*s) {
+        if (*s == '\n') {
+            cx = x;
+            y += FONT_8X16_HEIGHT * 2 + 4;
+            s++;
+            continue;
+        }
+        int idx = (int)(unsigned char)(*s) - FONT_8X16_FIRST;
+        if (idx >= 0 && idx < FONT_8X16_CHARS) {
+            const unsigned char *glyph = font_8x16 + idx * FONT_8X16_HEIGHT;
+            for (int row = 0; row < FONT_8X16_HEIGHT; row++) {
+                unsigned char bits = glyph[row];
+                for (int dy = 0; dy < 2; dy++) {
+                    int py = y + row * 2 + dy;
+                    if (py < 0 || py >= scr_h)
+                        continue;
+                    uint32_t *prow = back_buffer + (uint32_t)py * (uint32_t)scr_w;
+                    for (int col = 0; col < FONT_8X16_WIDTH; col++) {
+                        uint32_t c = (bits & (0x80 >> col)) ? fg : bg;
+                        int px = cx + col * 2;
+                        if (px >= 0 && px < scr_w)
+                            prow[px] = c;
+                        if (px + 1 >= 0 && px + 1 < scr_w)
+                            prow[px + 1] = c;
+                    }
+                }
+            }
+        }
+        cx += (FONT_8X16_WIDTH + 1) * 2;
+        s++;
+    }
+}
+
 /* ── Draw test pattern (for userspace trigger) ── */
 void mkrn_vesa_draw_test_pattern(void)
 {
@@ -715,7 +945,7 @@ void mkrn_vesa_draw_test_pattern(void)
 
     /* Centered text */
     const char *line1 = "M4KK1 Graphics Test";
-    const char *line2 = "Framebuffer 800x600x32";
+    const char *line2 = "Framebuffer ready";
     int l1 = 0; while (line1[l1]) l1++;
     int l2 = 0; while (line2[l2]) l2++;
     int cx1 = (w - l1 * (FONT_8X16_WIDTH + 1)) / 2;
@@ -834,17 +1064,30 @@ static uint32_t vesa_blit_core(
     if (y + h > scr_h) h = scr_h - y;
     if (w <= 0 || h <= 0)
         return 0;
+    if (w > 4096 || h > 4096 || stride > 4096)
+        return (uint32_t)-1;
+    {
+        uint32_t span = ((uint32_t)(h - 1) * (uint32_t)stride
+                         + (uint32_t)w) * 4u;
+        if (!mkrn_surface_range_valid((uint32_t)(uintptr_t)src, span))
+            return (uint32_t)-1;
+    }
 
     uint32_t *dst = back_buffer + (uint32_t)y * (uint32_t)scr_w + (uint32_t)x;
+
+    if (w == scr_w && stride == scr_w) {
+        uint32_t cnt = (uint32_t)w * (uint32_t)h;
+        const uint32_t *s = src;
+        uint32_t *d = dst;
+        m4k_copy_pixel_span(d, s, cnt);
+        return 0;
+    }
 
     for (int row = 0; row < h; row++) {
         const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
         uint32_t *d = dst + (uint32_t)row * (uint32_t)scr_w;
         uint32_t cnt = (uint32_t)w;
-        __asm__ volatile("cld; rep movsl"
-            : "+c"(cnt), "+D"(d), "+S"(s)
-            :
-            : "memory");
+        m4k_copy_pixel_span(d, s, cnt);
     }
     return 0;
 }
@@ -896,6 +1139,14 @@ static uint32_t vesa_blit_alpha_core(
     if (y + h > scr_h) h = scr_h - y;
     if (w <= 0 || h <= 0)
         return 0;
+    if (w > 4096 || h > 4096 || stride > 4096)
+        return (uint32_t)-1;
+    {
+        uint32_t span = ((uint32_t)(h - 1) * (uint32_t)stride
+                         + (uint32_t)w) * 4u;
+        if (!mkrn_surface_range_valid((uint32_t)(uintptr_t)src, span))
+            return (uint32_t)-1;
+    }
 
     if (radius > full_w / 2) radius = full_w / 2;
     if (radius > full_h / 2) radius = full_h / 2;
@@ -908,80 +1159,109 @@ static uint32_t vesa_blit_alpha_core(
             const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
             uint32_t *d = dst + (uint32_t)row * (uint32_t)scr_w;
             uint32_t cnt = (uint32_t)w;
-            __asm__ volatile("cld; rep movsl"
-                : "+c"(cnt), "+D"(d), "+S"(s)
-                :
-                : "memory");
+            m4k_copy_pixel_span(d, s, cnt);
         }
         return 0;
     }
 
+    uint32_t op_u = (uint32_t)opacity;
+    uint32_t ia_u = 255u - op_u;
+
     for (int row = 0; row < h; row++) {
         int fy = off_y + row;              /* row inside FULL rect */
-        int inset = 0;
-        int edge = 0;                      /* distance from edge, for AA */
-        /* Corner rows: how far the rounded edge pushes the span in. */
-        if (radius > 0 && (fy < radius || fy >= full_h - radius)) {
-            int dy = (fy < radius) ? (radius - fy)
-                                   : (fy - (full_h - radius) + 1);
-            edge = dy;
-            int t = radius * radius - dy * dy;
-            int s = (t > 0) ? t : 0, n;
-            if (s > 0) {
-                for (;;) { n = (s + t / s) / 2; if (n >= s) break; s = n; }
+        const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
+        uint32_t *d = back_buffer + (uint32_t)(y + row) * (uint32_t)scr_w
+                    + (uint32_t)x;
+
+        /* Fast path for straight rows (no rounded corner clipping). */
+        if (radius == 0 || (fy >= radius && fy < full_h - radius)) {
+            if (opacity == 255) {
+                uint32_t cnt = (uint32_t)w;
+                const uint32_t *sp = s;
+                uint32_t *dp = d;
+                m4k_copy_pixel_span(dp, sp, cnt);
             } else {
-                s = 0;
+                for (int col = 0; col < w; col++)
+                    d[col] = vesa_blend_pixel(s[col], d[col], op_u, ia_u);
             }
-            inset = radius - s;
+            continue;
         }
 
-        const uint32_t *s = src + (uint32_t)row * (uint32_t)stride;
-        uint32_t *d = back_buffer + (uint32_t)y * (uint32_t)scr_w
-                    + (uint32_t)row * (uint32_t)scr_w
-                    + (uint32_t)x;
-        (void)edge;
-        for (int col = 0; col < w; col++) {
-            int fx = off_x + col;          /* column inside FULL rect */
-            int a = opacity;
+        /* Corner row: compute horizontal inset from the circle equation. */
+        int dy = (fy < radius) ? (radius - fy)
+                               : (fy - (full_h - radius) + 1);
+        int t = radius * radius - dy * dy;
+        int sq = (t > 0) ? t : 0, n;
+        if (sq > 0) {
+            for (;;) { n = (sq + t / sq) / 2; if (n >= sq) break; sq = n; }
+        } else {
+            sq = 0;
+        }
+        int inset = radius - sq;
 
-            /* Rounded-rect coverage: outside the corner circle the
-             * pixel keeps the backdrop, inside it is fully painted,
-             * and the single boundary band ramps so the corner is not
-             * stair-stepped.  Corner rows only — straight rows have
-             * inset 0 and skip this entirely. */
-            if (radius > 0 && (fy < radius || fy >= full_h - radius)) {
-                if (fx < inset || fx >= full_w - inset)
-                    continue;
-                if (fx == inset || fx == full_w - inset - 1) {
-                    int dy = (fy < radius) ? (radius - fy)
-                                           : (fy - (full_h - radius) + 1);
-                    int dx = (fx == inset) ? (radius - inset)
-                                           : (radius - (full_w - inset - 1 - fx));
-                    int d2 = dx * dx + dy * dy;
-                    int r2 = radius * radius;
-                    if (d2 >= r2 + radius)
-                        continue;
-                    if (d2 > r2 - radius && radius > 0) {
-                        int over = d2 - (r2 - radius);
-                        a = a * (255 - (over * 255) / (2 * radius)) / 255;
-                    }
+        int c0 = inset - off_x;
+        int c1 = (full_w - inset) - off_x;
+        if (c0 < 0) c0 = 0;
+        if (c1 > w) c1 = w;
+        if (c0 >= c1)
+            continue;
+
+        int r2 = radius * radius;
+        /* Left AA edge pixel if visible */
+        int left_edge = inset - off_x;
+        if (left_edge >= c0 && left_edge < c1) {
+            int dx = radius - inset;
+            int d2 = dx * dx + dy * dy;
+            if (d2 < r2 + radius) {
+                int a = opacity;
+                if (d2 > r2 - radius) {
+                    int over = d2 - (r2 - radius);
+                    a = (int)vesa_div255((uint32_t)a *
+                        (uint32_t)(255 - (over * 255) / (2 * radius)));
                 }
+                if (a >= 255)
+                    d[left_edge] = s[left_edge];
+                else if (a > 0)
+                    d[left_edge] = vesa_blend_pixel(s[left_edge], d[left_edge],
+                                                    (uint32_t)a,
+                                                    (uint32_t)(255 - a));
             }
+            c0 = left_edge + 1;
+        }
 
-            uint32_t sp = s[col];
-            if (a >= 255) {
-                d[col] = sp;
-            } else if (a > 0) {
-                uint32_t dp = d[col];
-                uint32_t sr = (sp >> 16) & 0xFFu, sg = (sp >> 8) & 0xFFu,
-                         sb = sp & 0xFFu;
-                uint32_t dr = (dp >> 16) & 0xFFu, dg = (dp >> 8) & 0xFFu,
-                         db = dp & 0xFFu;
-                uint32_t ia = (uint32_t)(255 - a);
-                dr = (sr * (uint32_t)a + dr * ia) / 255u;
-                dg = (sg * (uint32_t)a + dg * ia) / 255u;
-                db = (sb * (uint32_t)a + db * ia) / 255u;
-                d[col] = (dr << 16) | (dg << 8) | db;
+        /* Right AA edge pixel if visible */
+        int right_edge = (full_w - inset - 1) - off_x;
+        if (right_edge >= c0 && right_edge < c1) {
+            int dx = radius - inset;
+            int d2 = dx * dx + dy * dy;
+            if (d2 < r2 + radius) {
+                int a = opacity;
+                if (d2 > r2 - radius) {
+                    int over = d2 - (r2 - radius);
+                    a = (int)vesa_div255((uint32_t)a *
+                        (uint32_t)(255 - (over * 255) / (2 * radius)));
+                }
+                if (a >= 255)
+                    d[right_edge] = s[right_edge];
+                else if (a > 0)
+                    d[right_edge] = vesa_blend_pixel(s[right_edge],
+                                                     d[right_edge],
+                                                     (uint32_t)a,
+                                                     (uint32_t)(255 - a));
+            }
+            c1 = right_edge;
+        }
+
+        /* Solid interior span between left and right corner edges. */
+        if (c0 < c1) {
+            if (opacity == 255) {
+                uint32_t cnt = (uint32_t)(c1 - c0);
+                const uint32_t *sp = s + c0;
+                uint32_t *dp = d + c0;
+                m4k_copy_pixel_span(dp, sp, cnt);
+            } else {
+                for (int col = c0; col < c1; col++)
+                    d[col] = vesa_blend_pixel(s[col], d[col], op_u, ia_u);
             }
         }
     }
@@ -1042,16 +1322,17 @@ uint32_t m4k_syscall_fill_alpha_impl(
 
     int opacity = (int)fp->opacity;
     if (opacity > 255) opacity = 255;
-    uint32_t sr = (fp->color >> 16) & 0xFFu;
-    uint32_t sg = (fp->color >> 8) & 0xFFu;
-    uint32_t sb = fp->color & 0xFFu;
+    uint32_t op_u = (uint32_t)opacity;
+    uint32_t ia_u = 255u - op_u;
+    uint32_t srb = (fp->color & 0x00FF00FFu) * op_u;
+    uint32_t sg_a = ((fp->color >> 8) & 0xFFu) * op_u;
 
     int scr_w = (int)fb_info.width;
     int scr_h = (int)fb_info.height;
-    /* oy is the UNCLIPPED top edge: the rounded corners are defined
-     * against the rectangle the caller asked for, not the part of it
-     * that survived the screen clip. */
+    /* Preserve unclipped top/height for rounded corner math while
+     * keeping back_buffer indexing strictly within [0..scr_h). */
     int oy = y;
+    int oh = h;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > scr_w) w = scr_w - x;
@@ -1061,15 +1342,16 @@ uint32_t m4k_syscall_fill_alpha_impl(
 
     int radius = (int)fp->radius;
     if (radius > w / 2) radius = w / 2;
-    if (radius > h / 2) radius = h / 2;
+    if (radius > oh / 2) radius = oh / 2;
     if (radius < 0) radius = 0;
 
     for (int row = 0; row < h; row++) {
-        int sy = oy + row;
+        int sy = y + row;
+        int fy = sy - oy;
         int inset = 0;
-        if (radius > 0 && (sy < oy + radius || sy >= oy + h - radius)) {
-            int dy = (sy < oy + radius) ? (oy + radius - sy)
-                                        : (sy - (oy + h - radius) + 1);
+        if (radius > 0 && (fy < radius || fy >= oh - radius)) {
+            int dy = (fy < radius) ? (radius - fy)
+                                   : (fy - (oh - radius) + 1);
             int t = radius * radius - dy * dy;
             int s = (t > 0) ? t : 0, n;
             if (s > 0) {
@@ -1079,21 +1361,85 @@ uint32_t m4k_syscall_fill_alpha_impl(
             }
             inset = radius - s;
         }
-        if (inset > w) inset = w;
+        if (inset > w / 2) inset = w / 2;
         uint32_t *d = back_buffer + (uint32_t)sy * (uint32_t)scr_w
                     + (uint32_t)x;
-        for (int col = inset; col < w - inset; col++) {
-            uint32_t dp = d[col];
-            uint32_t dr = (dp >> 16) & 0xFFu;
-            uint32_t dg = (dp >> 8) & 0xFFu;
-            uint32_t db = dp & 0xFFu;
-            uint32_t ia = (uint32_t)(255 - opacity);
-            dr = (sr * (uint32_t)opacity + dr * ia) / 255u;
-            dg = (sg * (uint32_t)opacity + dg * ia) / 255u;
-            db = (sb * (uint32_t)opacity + db * ia) / 255u;
-            d[col] = (dr << 16) | (dg << 8) | db;
+        int end = w - inset;
+        if (opacity == 255) {
+            uint32_t cnt = (uint32_t)(end - inset);
+            uint32_t *dp = d + inset;
+            __asm__ volatile("cld; rep stosl"
+                : "+c"(cnt), "+D"(dp)
+                : "a"(fp->color)
+                : "memory");
+        } else {
+            for (int col = inset; col < end; col++) {
+                uint32_t dp = d[col];
+                uint32_t rb = srb + (dp & 0x00FF00FFu) * ia_u;
+                rb = (rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8;
+                uint32_t g = sg_a + ((dp >> 8) & 0xFFu) * ia_u;
+                g = (g + 1u + (g >> 8)) >> 8;
+                d[col] = (rb & 0x00FF00FFu) | (g << 8);
+            }
         }
     }
+    return 0;
+}
+
+/* ── Frosted glass: backdrop blur syscall ──
+ *
+ * The compositor calls this immediately before blending a translucent
+ * chrome surface (menubar, dock, menus, popups).  Without it an 82 %
+ * bar over readable window text leaked ghost glyphs; with it only
+ * colour and light survive underneath.
+ *
+ * The algorithm lives in gfx_blur_core.h — the SAME source compiled by
+ * the host white-box tests (tools/testing/ui3_blur_test.c).  This file
+ * owns only the kernel-side concerns: framebuffer clipping, radius caps
+ * and the static scratch buffers (200 KiB plane + three column sums).
+ * Syscalls are synchronous and the compositor is single-threaded, so
+ * one shared scratch set is safe. */
+#include <gfx_blur_core.h>
+
+#define M4K_BLUR_MAX_R  8
+#define M4K_BLUR_MAX_W  VBE_DEFAULT_WIDTH
+#define M4K_BLUR_MAX_H  64
+static uint32_t m4k_blur_plane[M4K_BLUR_MAX_H][M4K_BLUR_MAX_W];
+static uint32_t m4k_blur_mid[M4K_BLUR_MAX_W];
+static uint32_t m4k_blur_sr[M4K_BLUR_MAX_W];
+static uint32_t m4k_blur_sg[M4K_BLUR_MAX_W];
+static uint32_t m4k_blur_sb[M4K_BLUR_MAX_W];
+
+uint32_t m4k_syscall_gfx_backdrop_blur_impl(
+    uint32_t arg1, uint32_t arg2, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    int x = (int)arg1, y = (int)arg2;
+    int w = (int)arg3, h = (int)arg4;
+    int r = (int)arg5;
+    int scr_w, scr_h;
+
+    if (!fb_info.initialized || !back_buffer)
+        return (uint32_t)-1;
+    if (w <= 0 || h <= 0 || r <= 0)
+        return 0;
+    if (r > M4K_BLUR_MAX_R)
+        r = M4K_BLUR_MAX_R;
+    scr_w = (int)fb_info.width;
+    scr_h = (int)fb_info.height;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > scr_w) w = scr_w - x;
+    if (y + h > scr_h) h = scr_h - y;
+    if (w <= 0 || h <= 0)
+        return 0;
+    if (w > M4K_BLUR_MAX_W) w = M4K_BLUR_MAX_W;
+    if (h > M4K_BLUR_MAX_H) h = M4K_BLUR_MAX_H;
+
+    m4k_blur_core(back_buffer + (uint32_t)y * (uint32_t)scr_w
+                  + (uint32_t)x, scr_w, w, h, r,
+                  (uint32_t *)m4k_blur_plane, m4k_blur_mid,
+                  m4k_blur_sr, m4k_blur_sg, m4k_blur_sb);
     return 0;
 }
 
@@ -1224,5 +1570,158 @@ uint32_t m4k_syscall_update_cursor_impl(
 {
     (void)arg1; (void)arg2; (void)arg3; (void)arg4; (void)arg5;
     mkrn_vesa_update_cursor();
+    return 0;
+}
+
+/* ── Syscall: display brightness (op=0 get, op=1 set 10..100%) ── */
+uint32_t m4k_syscall_brightness_impl(
+    uint32_t op, uint32_t val, uint32_t arg3,
+    uint32_t arg4, uint32_t arg5)
+{
+    (void)arg3; (void)arg4; (void)arg5;
+    if (op == 0u)
+        return mkrn_vesa_get_brightness();
+    if (op == 1u)
+        return (uint32_t)mkrn_vesa_set_brightness(val);
+    return (uint32_t)-1;
+}
+
+/* ── Syscall: read back a rect from back_buffer (Screenshot capture) ── */
+uint32_t m4k_syscall_fb_read_impl(
+    uint32_t ux, uint32_t uy, uint32_t uw,
+    uint32_t uh, uint32_t dst_ptr)
+{
+    int x = (int)ux;
+    int y = (int)uy;
+    int w = (int)uw;
+    int h = (int)uh;
+    uint32_t *dst = (uint32_t *)(uintptr_t)dst_ptr;
+
+    if (!fb_info.initialized || !back_buffer || !dst)
+        return (uint32_t)-1;
+    if (w <= 0 || h <= 0)
+        return 0;
+
+    int scr_w = (int)fb_info.width;
+    int scr_h = (int)fb_info.height;
+    if (x < 0 || y < 0 || x + w > scr_w || y + h > scr_h)
+        return (uint32_t)-1;
+
+    /* Temporarily hide software cursor so screenshots stay clean */
+    int had_cursor = (cursor_enabled && cursor_old_x >= 0 && cursor_old_y >= 0);
+    if (had_cursor)
+        cursor_restore_bg(cursor_old_x, cursor_old_y);
+
+    for (int row = 0; row < h; row++) {
+        const uint32_t *s = back_buffer + (uint32_t)(y + row) * (uint32_t)scr_w + (uint32_t)x;
+        uint32_t *d = dst + (uint32_t)row * (uint32_t)w;
+        mkrn_memcpy(d, s, (uint32_t)w * 4u);
+    }
+
+    if (had_cursor)
+        cursor_paint_on_backbuf(cursor_old_x, cursor_old_y);
+
+    return (uint32_t)w * (uint32_t)h * 4u;
+}
+
+/* ── Syscall: scaled surface blit (live thumbnails for Sys+Space / Coverflow) ── */
+uint32_t m4k_syscall_gfx_blit_scaled_impl(
+    uint32_t udx, uint32_t udy, uint32_t udw,
+    uint32_t udh, uint32_t params_ptr)
+{
+    struct m4k_blit_scaled_params {
+        const uint32_t *src;
+        uint32_t src_w;
+        uint32_t src_h;
+        uint32_t src_stride;
+        uint32_t *dst;          /* NULL = write into back_buffer */
+        uint32_t dst_stride;    /* pixels (ignored when dst == NULL) */
+        uint32_t dst_w;         /* clip bounds for user dst */
+        uint32_t dst_h;
+        uint32_t opacity;       /* 0 or 255 = opaque, 1..254 = blend */
+    };
+    const struct m4k_blit_scaled_params *bp =
+        (const struct m4k_blit_scaled_params *)(uintptr_t)params_ptr;
+    int dx = (int)udx;
+    int dy = (int)udy;
+    int dw = (int)udw;
+    int dh = (int)udh;
+
+    if (!bp || !bp->src || bp->src_w == 0 || bp->src_h == 0)
+        return (uint32_t)-1;
+    if (dw <= 0 || dh <= 0 || dw > 2048 || dh > 2048)
+        return 0;
+
+    uint32_t sstride = bp->src_stride ? bp->src_stride : bp->src_w;
+    if (sstride < bp->src_w || sstride > 4096u || bp->src_h > 4096u)
+        return (uint32_t)-1;
+
+    /* Guard against asynchronously exiting clients (zero-EFAULT contract) */
+    {
+        uint32_t span = ((bp->src_h - 1u) * sstride + bp->src_w) * 4u;
+        if (!mkrn_surface_range_valid((uint32_t)(uintptr_t)bp->src, span))
+            return (uint32_t)-1;
+    }
+
+    uint32_t *target;
+    int target_w, target_h, target_stride;
+    if (bp->dst) {
+        if (bp->dst_stride == 0 || bp->dst_w == 0 || bp->dst_h == 0)
+            return (uint32_t)-1;
+        target = bp->dst;
+        target_stride = (int)bp->dst_stride;
+        target_w = (int)bp->dst_w;
+        target_h = (int)bp->dst_h;
+    } else {
+        if (!fb_info.initialized || !back_buffer)
+            return (uint32_t)-1;
+        target = back_buffer;
+        target_stride = (int)fb_info.width;
+        target_w = (int)fb_info.width;
+        target_h = (int)fb_info.height;
+    }
+
+    uint32_t op = (bp->opacity == 0 || bp->opacity >= 255u) ? 255u : bp->opacity;
+    uint32_t inv = 255u - op;
+    int use_box2 = (bp->src_w >= (uint32_t)dw * 2u && bp->src_h >= (uint32_t)dh * 2u);
+
+    for (int ry = 0; ry < dh; ry++) {
+        int ty = dy + ry;
+        if (ty < 0 || ty >= target_h)
+            continue;
+        uint32_t sy = ((uint32_t)ry * bp->src_h) / (uint32_t)dh;
+        if (sy >= bp->src_h) sy = bp->src_h - 1u;
+        uint32_t sy1 = (sy + 1u < bp->src_h) ? sy + 1u : sy;
+        const uint32_t *srow0 = bp->src + sy * sstride;
+        const uint32_t *srow1 = bp->src + sy1 * sstride;
+        uint32_t *drow = target + (uint32_t)ty * (uint32_t)target_stride;
+
+        for (int rx = 0; rx < dw; rx++) {
+            int tx = dx + rx;
+            if (tx < 0 || tx >= target_w)
+                continue;
+            uint32_t sx = ((uint32_t)rx * bp->src_w) / (uint32_t)dw;
+            if (sx >= bp->src_w) sx = bp->src_w - 1u;
+            uint32_t sp;
+            if (use_box2) {
+                uint32_t sx1 = (sx + 1u < bp->src_w) ? sx + 1u : sx;
+                uint32_t p00 = srow0[sx];
+                uint32_t p01 = srow0[sx1];
+                uint32_t p10 = srow1[sx];
+                uint32_t p11 = srow1[sx1];
+                uint32_t rb = ((p00 & 0x00FF00FFu) + (p01 & 0x00FF00FFu)
+                             + (p10 & 0x00FF00FFu) + (p11 & 0x00FF00FFu)) >> 2;
+                uint32_t g  = (((p00 >> 8) & 0xFFu) + ((p01 >> 8) & 0xFFu)
+                             + ((p10 >> 8) & 0xFFu) + ((p11 >> 8) & 0xFFu)) >> 2;
+                sp = (rb & 0x00FF00FFu) | (g << 8);
+            } else {
+                sp = srow0[sx];
+            }
+            if (op == 255u)
+                drow[tx] = sp;
+            else
+                drow[tx] = vesa_blend_pixel(sp, drow[tx], op, inv);
+        }
+    }
     return 0;
 }

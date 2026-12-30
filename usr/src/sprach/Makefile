@@ -1,33 +1,37 @@
-# M4KK1 4P1 - Sprach window manager Makefile
-#
-# Three layout modes are built from the same core (sprach.c) plus one
-# mode file.  The default WM image (sprach_stack) is what Copland
-# spawns; swap the mode by installing a different ELF as /bin/sprach.
-#
-#   make          -> sprach_stack, sprach_tiling, sprach_scroll
-#   make clean    -> remove built artifacts
-
-CC      = gcc
-LD      = ld
-ROOT    = ../../..
-CFLAGS  = -ffreestanding -nostdlib -nostdinc -m32 -mno-sse -std=gnu99 \
+# M4KK1 4P1 - standalone Sprach layout builds using the C drawing path.
+# Run make iso at the repository root first to prepare the i386 libc.
+ROOT := ../../..
+LIB := ../lib
+OBJ := $(ROOT)/build_objs/sprach-host
+RUNTIME := $(LIB)/m4k_libc/libpcc.a
+CC = gcc
+LD = ld
+CFLAGS := -ffreestanding -nostdlib -nostdinc -m32 -mno-sse -std=gnu99 \
           -fno-stack-protector -fno-pic -fno-pie -O2 -g
-INCS    = -I$(ROOT)/sys/src/include -I$(ROOT)/include \
-          -I$(ROOT)/sys/src/arch/m4kk1/include -I$(ROOT)/m4sh
-LDFLAGS = -m elf_i386 -T sprach.ld -nostdlib -z max-page-size=0x1000
+CPPFLAGS := -I$(ROOT)/sys/src/include -I$(ROOT)/include \
+            -I$(ROOT)/sys/src/arch/m4kk1/include -I$(ROOT)/m4sh \
+            -I$(LIB)/m4k_libc/include
+LDFLAGS := -m elf_i386 -T sprach.ld -nostdlib -z max-page-size=0x1000
+MODES := stack tiling scroll
+BINS := $(addprefix sprach_,$(MODES))
+CORE := sprach.c $(sort $(wildcard sp_*.c)) icons.c icons_data.c sf_symbols.c \
+        libgui.c copland_proto.c pwd.c
+OBJECTS := $(addprefix $(OBJ)/,$(CORE:.c=.o))
+vpath %.c $(LIB) $(ROOT)/sys/src/copland $(ROOT)/m4sh/lib
 
-MODES = stack tiling scroll
+.PHONY: all clean
+all: $(BINS)
 
-all: $(MODES:%=sprach_%)
+$(BINS): sprach_%: $(OBJECTS) $(OBJ)/sprach_mode_%.o $(RUNTIME) sprach.ld
+	$(LD) $(LDFLAGS) -o $@ $(filter %.o %.a,$^)
 
-sprach_%: sprach.o sprach_mode_%.o
-	$(LD) $(LDFLAGS) -o $@ sprach.o sprach_mode_$*.o
+# GCC otherwise emits an external memcpy for the passwd record assignment.
+$(OBJ)/pwd.o: CFLAGS += -minline-all-stringops
+$(OBJ)/%.o: %.c Makefile
+	@mkdir -p $(OBJ)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-sprach.o: sprach.c sprach.h ../lib/libcopland.h
-	$(CC) $(CFLAGS) $(INCS) -c sprach.c -o sprach.o
-
-sprach_mode_%.o: sprach_mode_%.c sprach.h ../lib/libcopland.h
-	$(CC) $(CFLAGS) $(INCS) -c sprach_mode_$*.c -o sprach_mode_$*.o
+-include $(wildcard $(OBJ)/*.d)
 
 clean:
-	rm -f sprach.o sprach_mode_*.o sprach_stack sprach_tiling sprach_scroll
+	rm -f $(OBJ)/*.o $(OBJ)/*.d $(BINS)

@@ -16,6 +16,7 @@
 #include "pci.h"
 #include "idt.h"
 #include "memory.h"
+#include "paging.h"
 #include "net.h"
 #include "net_impl.h"
 #include "console.h"
@@ -204,6 +205,10 @@ int mkrn_e1000_init(void)
 
     e1000_base = e1000_pci.bar[0] & ~0xFU;
     if (e1000_base == 0 || (e1000_base & 1U))
+        return -1;
+    /* MMIO BAR sits above the 512 MiB identity limit: give it an
+     * explicit supervisor mapping (256 KiB covers BAR0 + flash BAR). */
+    if (mkrn_paging_map_device(e1000_base, 0x40000u, 0) != 0)
         return -1;
     e1000_irq_line = e1000_pci.irq_line ? e1000_pci.irq_line : 11;
 

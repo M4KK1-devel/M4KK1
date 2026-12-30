@@ -19,6 +19,54 @@ void altr_load(const char *path)
         S.cur_doc = (int)(d - S.docs);
 }
 
+/* Consume View Source handoff (/tmp/.m4_altr_open containing "path:line") */
+static int altr_poll_open_handoff(void)
+{
+    int fd = musr_sc_open("/tmp/.m4_altr_open", O_RDONLY);
+    if (fd < 0)
+        return 0;
+    char buf[160];
+    int n = musr_sc_read(fd, buf, (int)sizeof(buf) - 1);
+    musr_sc_close(fd);
+    musr_sc_unlink("/tmp/.m4_altr_open");
+    if (n <= 0)
+        return 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+        n--;
+    buf[n] = '\0';
+    if (n == 0)
+        return 0;
+
+    int line_no = 0;
+    int colon = -1;
+    for (int i = n - 1; i >= 0; i--) {
+        if (buf[i] == ':') {
+            colon = i;
+            break;
+        }
+        if (buf[i] < '0' || buf[i] > '9')
+            break;
+    }
+    if (colon > 0) {
+        line_no = musr_atoi(buf + colon + 1);
+        buf[colon] = '\0';
+    }
+    altr_load(buf);
+    struct al_doc *d = al_cur();
+    if (d && line_no > 0) {
+        int ln = line_no - 1;
+        if (ln >= d->nlines)
+            ln = d->nlines > 0 ? d->nlines - 1 : 0;
+        d->cur_line = ln;
+        d->cur_col = 0;
+        al_scroll(d);
+    }
+    ser_puts("[ALTR2] View Source opened: ");
+    ser_puts(buf);
+    ser_puts("\n");
+    return 1;
+}
+
 void altr_save_cur(void)
 {
     struct al_doc *d = al_cur();
@@ -166,9 +214,45 @@ void altr_quit(void)
     m4k_exit(0);
 }
 
+/* The WM sets CLOSED on a traffic-light click.  A CONFIRM_CLOSE client
+ * must acknowledge it by clearing the bit (otherwise Sprach reaps the
+ * surface after 60 frames) and show its own prompt.  Returns 1 when a
+ * prompt was opened and the caller should repaint. */
+static int altr_handle_close_request(struct copland_shm *shm, int *slot)
+{
+    struct copland_surface *sf = NULL;
+
+    for (int i = 0; i < COPLAND_MAX_SURFACES; i++) {
+        if (shm->surfaces[i].in_use &&
+            shm->surfaces[i].buffer_ptr == (uint32_t)(uintptr_t)al_buf) {
+            sf = &shm->surfaces[i];
+            *slot = i;
+            break;
+        }
+    }
+    if (!sf || !(sf->flags & COPLAND_SURF_CLOSED))
+        return 0;
+
+    sf->flags &= ~COPLAND_SURF_CLOSED;
+    sf->flags |= COPLAND_SURF_VISIBLE;
+    shm->dirty = 1;
+    if (S.confirm_kind)
+        return 0;                    /* prompt already up: ignore repeats */
+
+    for (int i = 0; i < AL_MAX_DOCS; i++)
+        if (S.docs[i].in_use && S.docs[i].dirty) {
+            ser_puts("[ALTR2] WM close -> unsaved changes\n");
+            altr_confirm_open(1, i);
+            return 1;
+        }
+    altr_quit();                     /* no edits: same path as Ctrl+Q */
+    return 0;
+}
+
 void _start(void)
 {
     ser_puts("[ALTR2] editor starting\n");
+    al_buf = m4k_surface_pixels(AL2_W, AL2_H);
 
     struct copland_shm *shm = copland_shm_get();
     if (!shm || shm->magic != COPLAND_SHM_MAGIC) {
@@ -181,14 +265,18 @@ void _start(void)
     al_mb->write_idx = 0;
     al_mb->read_idx = 0;
 
-    /* initial state */
+    /* initial state (Vioxide v11de) */
     S.sidebar_open = 1;
     S.minimap_on = 1;
     S.focus = FOC_EDITOR;
     S.mode = MODE_NORMAL;
+    S.open_sel = 0;
+    S.palette_sel = 0;
     S.cur_doc = -1;
+    v11de_init();
     al_doc_new();                     /* scratch document */
     tree_reload();
+    draw_all();                       /* pre-paint before publishing surface */
 
     /* surface (width 640 = sprach dispatch key) */
     if (copland_cmd_push(shm, COPLAND_CMD_CREATE_SURFACE,
@@ -221,12 +309,73 @@ void _start(void)
      * not as a rectangle pasted on top of one. */
     shm->surfaces[slot].radius = UA_R_WINDOW;
     shm->surfaces[slot].shadow = 6;
+    /* The traffic light is a real close request now.  Ask Sprach to
+     * leave the window and the keyboard focus with us until the
+     * unsaved-changes prompt has been answered. */
+    shm->surfaces[slot].flags |= COPLAND_SURF_CONFIRM_CLOSE;
+    musr_strncpy(shm->surfaces[slot].src_file, "usr/src/cmd/altr/main.c",
+                 sizeof(shm->surfaces[slot].src_file) - 1);
+    shm->surfaces[slot].src_line = 204u;
+    (void)altr_poll_open_handoff();
     ser_puts("[ALTR2] surface ready\n");
 
     int need_render = 1;
+    int handoff_tick = 0;
+    uint32_t mouse_seen = 0;
+    uint32_t prev_btn = 0;
+    uint32_t wheel_seen_seq = 0;
+    int32_t  wheel_seen_acc = 0;
+    uint32_t wheel_seen_buf = 0;
+    int      wheel_inited = 0;
+    volatile uint32_t *mcell = (volatile uint32_t *)0x04030000u;
     for (;;) {
+        if (++handoff_tick >= 15) {
+            handoff_tick = 0;
+            if (altr_poll_open_handoff())
+                need_render = 1;
+        }
+        if (altr_handle_close_request(shm, &slot))
+            need_render = 1;
         if (!copland_client_alive(shm, &slot, (uint32_t)(uintptr_t)al_buf))
-            m4k_exit(0);   /* WM closed us */
+            m4k_exit(0);   /* surface gone / close not mediated */
+
+        /* Shared pointer + wheel event cell (GA_MOUSE_ADDR, guiapp.h ABI) */
+        uint32_t my_buf = (uint32_t)(uintptr_t)al_buf;
+        uint32_t tbuf = mcell[7];
+        if (mcell[0] != mouse_seen) {
+            mouse_seen = mcell[0];
+            int32_t mx = (int32_t)mcell[1];
+            int32_t my = (int32_t)mcell[2];
+            uint32_t mbtn = mcell[3];
+            if ((mbtn & 1u) && !(prev_btn & 1u)) {
+                if (!tbuf || tbuf == my_buf) {
+                    if (v11de_click((int)mx, (int)my))
+                        need_render = 1;
+                }
+            }
+            prev_btn = mbtn;
+        }
+        {
+            uint32_t wseq = mcell[5];
+            int32_t  wacc = (int32_t)mcell[6];
+            if (!wheel_inited) {
+                wheel_seen_seq = wseq;
+                wheel_seen_acc = wacc;
+                wheel_seen_buf = tbuf;
+                wheel_inited = 1;
+            } else if (tbuf && tbuf != my_buf) {
+                wheel_seen_buf = 0u;
+            } else if (wseq != wheel_seen_seq) {
+                int32_t wdz = (wheel_seen_buf == tbuf && tbuf != 0u)
+                              ? (wacc - wheel_seen_acc) : wacc;
+                wheel_seen_seq = wseq;
+                wheel_seen_acc = wacc;
+                wheel_seen_buf = tbuf;
+                if (wdz != 0 && v11de_wheel((int)(int32_t)mcell[1],
+                                            (int)(int32_t)mcell[2], (int)wdz))
+                    need_render = 1;
+            }
+        }
 
         while (al_mb->read_idx != al_mb->write_idx) {
             unsigned char ch = al_mb->buf[al_mb->read_idx];
@@ -243,7 +392,8 @@ void _start(void)
             shm->surfaces[slot].dmg_h = shm->surfaces[slot].h;
             shm->dirty = 1;
             need_render = 0;
+        } else {
+            m4k_sleep(30);
         }
-        m4k_yield();
     }
 }

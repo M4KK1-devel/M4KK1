@@ -72,13 +72,13 @@ static void ls_sort(struct dirent *v, int n)
  * the path is not a readable directory. */
 static int ls_collect(const char *path, struct dirent *out, int max)
 {
-    struct dirent buf[LS_CHUNK];
+    static struct dirent buf[LS_CHUNK];
     int fd, n, count = 0;
 
     fd = musr_sc_open(path, O_RDONLY);
     if (fd < 0)
         return -1;
-    while ((n = musr_sc_getdents(fd, buf, LS_CHUNK)) > 0) {
+    while (count < max && (n = musr_sc_getdents(fd, buf, LS_CHUNK)) > 0) {
         for (int i = 0; i < n && count < max; i++) {
             if (!ls_visible(&buf[i]))
                 continue;
@@ -191,9 +191,9 @@ static int ls_kind(const char *abs)
 
 static void ls_path(const char *arg, const char *abs, int kind)
 {
-    /* In the frame, not BSS: m4shg has only a few KB of headroom below
-     * sprach's load address. */
-    struct dirent ents[LS_MAX_ENTRIES];
+    /* Per-process scratch. With private address spaces this 35 KiB
+     * listing no longer needs to share the shell's call stack. */
+    static struct dirent ents[LS_MAX_ENTRIES];
     int maxw = 0, count;
 
     if (ls_dir_itself) {

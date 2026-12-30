@@ -24,11 +24,11 @@
 
 /* ── Limits ── */
 
-#define CP_MAX_SURFACES   16
-#define CP_MAX_POOLS      8
-#define CP_MAX_REGIONS    16
-#define CP_MAX_BUFFERS    16
-#define CP_MAX_CALLBACKS  16
+#define CP_MAX_SURFACES   32
+#define CP_MAX_POOLS      16
+#define CP_MAX_REGIONS    32
+#define CP_MAX_BUFFERS    32
+#define CP_MAX_CALLBACKS  32
 #define CP_MAX_CLIENTS    CP_CONN_SLOTS
 
 /* Surface buffer scale is xrgb8888 only (v1). */
@@ -179,6 +179,8 @@ void cp_compositor_frame(struct cp_compositor *c);
  * damage state.  The daemon calls this after the legacy composite
  * pass so new-protocol surfaces survive legacy full-screen redraws. */
 void cp_compositor_paint(struct cp_compositor *c);
+void cp_compositor_paint_rect(struct cp_compositor *c,
+			      int rx, int ry, int rw, int rh);
 
 /* Input routing (spec-event-flow §2): find the topmost surface at
  * (x,y).  Returns surface index or -1. */

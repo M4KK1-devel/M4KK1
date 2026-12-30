@@ -13,24 +13,24 @@
 
 #include "libui.h"
 
-#include "ui_font.inc"
+#include "ui_text.h"
 
 /* ── Theme tables ────────────────────────────────────────────────── */
 
 static const struct ui_theme ui_themes[3] = {
-    /* Light: the macOS-grey palette the WM chrome already used. */
+    /* Light: M4KK1 Nordic/Swiss paper-slate palette with glacial cyan accent. */
     {
-        0x00F4F4F4u, 0x00E8E8E8u, 0x00FFFFFFu, 0x00F2F2F2u,
-        0x00202020u, 0x00606060u, 0x000A84FFu, 0x005A9BD8u,
-        0x00C8C8C8u, 0x00E05050u, 0x0028C840u, 0x00FEBC2Eu,
-        4, 8
+        0x00F5F7FAu, 0x00E9EEF5u, 0x00FFFFFFu, 0x00F1F5F9u,
+        0x00141923u, 0x00526072u, 0x000EA5E9u, 0x0038BDF8u,
+        0x00CBD5E1u, 0x00E05050u, 0x0014B8A6u, 0x00F59E0Bu,
+        5, 9
     },
-    /* Dark. */
+    /* Dark: deep Nordic ink slate with glacial cyan & teal highlights. */
     {
-        0x00242428u, 0x001C1C20u, 0x002C2C32u, 0x0026262Bu,
-        0x00ECECECu, 0x009898A0u, 0x004A9EFFu, 0x002F6FB8u,
-        0x0044444Cu, 0x00FF6B6Bu, 0x0030D158u, 0x00FFC94Au,
-        4, 8
+        0x00181D27u, 0x0012161Fu, 0x00222936u, 0x001B212Du,
+        0x00F1F5F9u, 0x0094A3B8u, 0x0038BDF8u, 0x000284C7u,
+        0x00364152u, 0x00FF6B6Bu, 0x002DD4BFu, 0x00FBBF24u,
+        5, 9
     },
     /* High contrast: near-black on near-white, thick borders. */
     {
@@ -183,6 +183,32 @@ static int ui_inset(int r, int row, int h)
     return r - ui_isqrt(r * r - dy * dy);
 }
 
+/* Sub-pixel (4x) rounded corner inset + outer edge coverage alpha (0..255)
+ * for smooth anti-aliased window & card corners without floating point. */
+static int ui_inset_aa(int r, int row, int h, int *edge_a)
+{
+    int dy4, r4, root, ins;
+
+    *edge_a = 0;
+    if (r <= 0)
+        return 0;
+    if (row < r)
+        dy4 = (r - row) * 4 - 2;
+    else if (row >= h - r)
+        dy4 = (row - (h - r) + 1) * 4 - 2;
+    else
+        return 0;
+    if (dy4 <= 0)
+        return 0;
+    r4 = r * 4;
+    if (dy4 >= r4)
+        return r;
+    root = ui_isqrt(r4 * r4 - dy4 * dy4);
+    ins = (r4 - root) >> 2;
+    *edge_a = ((root & 3) * 63);
+    return ins;
+}
+
 void ui_round(struct ui_surf *s, int x, int y, int w, int h, int r,
               uint32_t c)
 {
@@ -201,8 +227,18 @@ void ui_round_a(struct ui_surf *s, int x, int y, int w, int h, int r,
     if (r > h / 2)
         r = h / 2;
     for (row = 0; row < h; row++) {
-        int ins = ui_inset(r, row, h);
-        ui_span(s, x + ins, y + row, w - 2 * ins, c, a);
+        int ea = 0;
+        int ins = ui_inset_aa(r, row, h, &ea);
+        int span = w - 2 * ins;
+        if (span > 0)
+            ui_span(s, x + ins, y + row, span, c, a);
+        if (ea > 0 && ins > 0) {
+            int aa = (ea * a) / 255;
+            if (aa > 0) {
+                ui_span(s, x + ins - 1, y + row, 1, c, aa);
+                ui_span(s, x + w - ins, y + row, 1, c, aa);
+            }
+        }
     }
 }
 
@@ -218,12 +254,17 @@ void ui_stroke_round(struct ui_surf *s, int x, int y, int w, int h, int r,
     if (r > h / 2)
         r = h / 2;
     for (row = 0; row < h; row++) {
-        int ins = ui_inset(r, row, h);
+        int ea = 0;
+        int ins = ui_inset_aa(r, row, h, &ea);
         if (row == 0 || row == h - 1) {
             ui_span(s, x + ins, y + row, w - 2 * ins, c, 255);
         } else {
             ui_span(s, x + ins, y + row, 1, c, 255);
             ui_span(s, x + w - 1 - ins, y + row, 1, c, 255);
+            if (ea > 0 && ins > 0) {
+                ui_span(s, x + ins - 1, y + row, 1, c, ea / 2);
+                ui_span(s, x + w - ins, y + row, 1, c, ea / 2);
+            }
         }
     }
 }
@@ -249,61 +290,21 @@ void ui_grad(struct ui_surf *s, int x, int y, int w, int h, int r,
 
 /* ── Text ────────────────────────────────────────────────────────── */
 
-void ui_char(struct ui_surf *s, int x, int y, char ch, uint32_t fg)
-{
-    int idx;
-    int row, col;
-
-    if (ch >= 0x20 && ch <= 0x7E)
-        idx = (unsigned char)ch - 0x20;
-    else
-        return;
-
-    for (row = 0; row < 7; row++) {
-        unsigned char bits = ui_font5x7[idx][row];
-        for (col = 0; col < 5; col++)
-            if (bits & (1 << (4 - col)))
-                ui_px(s, x + col, y + row, fg);
-    }
+void ui_char(struct ui_surf *s, int x, int y, char ch, uint32_t fg) {
+	char str[2] = {ch, 0};
+	musr_ui_text(s->px, s->w, s->w, s->h, x, y, str, -1, fg, 0);
 }
 
-void ui_text(struct ui_surf *s, int x, int y, const char *str, uint32_t fg)
-{
-    if (!str)
-        return;
-    while (*str) {
-        ui_char(s, x, y, *str, fg);
-        x += 6;
-        str++;
-    }
+void ui_text(struct ui_surf *s, int x, int y, const char *str, uint32_t fg) {
+	musr_ui_text(s->px, s->w, s->w, s->h, x, y, str, -1, fg, 0);
 }
 
-void ui_text_bold(struct ui_surf *s, int x, int y, const char *str,
-                  uint32_t fg)
-{
-    /* Double-strike: 1px right + 1px down.  The only weight variation a
-     * 5x7 bitmap font allows, and enough to separate headings. */
-    const char *p;
-
-    if (!str)
-        return;
-    for (p = str; *p; p++) {
-        ui_char(s, x, y, *p, fg);
-        ui_char(s, x + 1, y, *p, fg);
-        ui_char(s, x, y + 1, *p, fg);
-        x += 6;
-    }
+void ui_text_bold(struct ui_surf *s, int x, int y, const char *str, uint32_t fg) {
+	musr_ui_text(s->px, s->w, s->w, s->h, x, y, str, -1, fg, 1);
 }
 
-int ui_text_w(const char *str)
-{
-    int n = 0;
-
-    if (!str)
-        return 0;
-    while (str[n])
-        n++;
-    return n * 6;
+int ui_text_w(const char *str) {
+	return musr_ui_measure(str);
 }
 
 /* ── Widgets ─────────────────────────────────────────────────────── */
@@ -362,46 +363,41 @@ void ui_button(struct ui_surf *s, const struct ui_button *b)
 void ui_textfield(struct ui_surf *s, const struct ui_field *f)
 {
     const struct ui_theme *t = ui_theme(ui_cur_theme);
-    uint32_t bg = f->focused ? t->card : t->bg_alt;
-    int len = 0;
-    int i;
-
     if (!f || f->w <= 0 || f->h <= 0)
         return;
-
+    uint32_t bg = f->focused ? t->card : t->bg_alt;
     ui_round(s, f->x, f->y, f->w, f->h, t->radius, bg);
     ui_stroke_round(s, f->x, f->y, f->w, f->h, t->radius,
                     f->focused ? t->accent : t->border);
 
-    while (f->text && f->text[len])
-        len++;
-
-    /* Right-align the visible tail when the text outgrows the field, so
-     * the caret stays on screen while typing (MDM's username field had
-     * no clipping at all before this). */
-    {
-        int cols = (f->w - 12) / 6;
-        int first = 0;
-
-        if (cols < 1)
-            cols = 1;
-        if (len > cols)
-            first = len - cols;
-        for (i = first; i < len; i++) {
-            char ch = f->text[i];
-            if (f->masked)
-                ch = '*';
-            ui_char(s, f->x + 6 + (i - first) * 6, f->y + (f->h - 7) / 2,
-                    ch, t->text);
+    /* Keep the caret visible with the same advances as the label. */
+    if (f->w > 12) {
+        const char *text = f->text ? f->text : "";
+        const char *first = text, *p = text;
+        int room = f->w - 12, pen = 8;
+        int y = f->y + (f->h - 8) / 2;
+        while (*p && (!f->focused || f->caret < 0 || p-text < f->caret)) {
+            uint32_t ch = musr_ui_next(&p);
+            pen += musr_ui_step(f->masked ? '*' : ch, 0);
         }
-        if (f->focused && f->caret >= 0) {
-            int cx = f->x + 6 + (f->caret - first) * 6;
-            if (cx >= f->x + f->w - 4)
-                cx = f->x + f->w - 4;
-            if (cx < f->x + 4)
-                cx = f->x + 4;
-            ui_rect(s, cx, f->y + 5, 1, f->h - 10, t->accent);
+        while (first < p && (pen>>4) >= room) {
+            uint32_t ch = musr_ui_next(&first);
+            pen -= musr_ui_step(f->masked ? '*' : ch, 0);
         }
+        if (f->masked) {
+            int left = 8;
+            while (*first && ((left+musr_ui_step('*',0))>>4) <= room) {
+                musr_ui_next(&first);
+                ui_char(s, f->x + 6 + (left>>4), y, '*', t->text);
+                left += musr_ui_step('*',0);
+            }
+        } else {
+            int right = f->x + f->w - 6;
+            musr_ui_label(s->px, s->w, right < s->w ? right : s->w, s->h,
+                          f->x + 6, y, first, -1, t->text, 0);
+        }
+        if (f->focused && f->caret >= 0)
+            ui_rect(s, f->x + 6 + (pen>>4), f->y + 5, 1, f->h - 10, t->accent);
         ui_focus_ring(s, f->x, f->y, f->w, f->h, t->radius);
     }
 }
@@ -436,12 +432,19 @@ void ui_titlebar(struct ui_surf *s, int w, const char *title, int focused)
     ui_grad(s, 0, 0, w, 18, 0,
             focused ? t->card : t->bg_alt,
             focused ? t->card_alt : t->bg_alt);
+    /* Crisp 1px top specular highlight + bottom hairline divider */
+    ui_span(s, 0, 0, w, 0x00FFFFFFu, ui_cur_theme == UI_THEME_DARK ? 28 : 160);
+    ui_span(s, 0, 17, w, t->border, 190);
 
-    /* Three dots, 10px painted, 14px hit (callers use ui_titlebar_hit). */
+    /* Week 2 minimal monochrome three-dot window controls (o o o, 3.jpg/4.jpg).
+     * 10px painted, 14px hit (callers use ui_titlebar_hit). */
     {
-        static const uint32_t dot[3] = { 0x00FF5F57u, 0x00FEBC2Eu, 0x0028C840u };
-        for (i = 0; i < 3; i++)
-            ui_round(s, 8 + i * 14, 4, 10, 10, 5, dot[i]);
+        uint32_t fill = focused ? t->card : t->bg_alt;
+        uint32_t rim  = focused ? t->text_dim : t->border;
+        for (i = 0; i < 3; i++) {
+            ui_round(s, 8 + i * 14, 4, 10, 10, 5, fill);
+            ui_stroke_round(s, 8 + i * 14, 4, 10, 10, 5, rim);
+        }
     }
 
     tx = (w - ui_text_w(title)) / 2;
@@ -507,6 +510,11 @@ void ui_card(struct ui_surf *s, int x, int y, int w, int h)
 {
     const struct ui_theme *t = ui_theme(ui_cur_theme);
 
+    /* Soft layered ambient drop shadow */
+    ui_round_a(s, x + 1, y + 3, w, h, t->radius_lg, 0x000F172Au, 18);
+    ui_round_a(s, x, y + 1, w, h, t->radius_lg, 0x000F172Au, 24);
     ui_round(s, x, y, w, h, t->radius_lg, t->card);
+    ui_span(s, x + t->radius_lg, y + 1, w - 2 * t->radius_lg, 0x00FFFFFFu,
+            ui_cur_theme == UI_THEME_DARK ? 26 : 190);
     ui_stroke_round(s, x, y, w, h, t->radius_lg, t->border);
 }

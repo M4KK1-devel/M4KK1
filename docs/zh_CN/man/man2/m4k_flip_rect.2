@@ -1,10 +1,8 @@
-.\" M4KK1 4P1 - m4k_flip_rect.2
-.TH M4K_FLIP_RECT 2 "2026-09-05" "M4KK1 1.0" "M4KK1 系统调用"
+.TH M4K_FLIP_RECT 2 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH 名称
 m4k_flip_rect \- 局部翻页
 .SH 概要
 .nf
-#include <m4k/syscall.h>
 int m4k_flip_rect(int x, int y, int w, int h);
 .fi
 .SH 描述
@@ -13,3 +11,5 @@ int m4k_flip_rect(int x, int y, int w, int h);
 成功返回 0。
 .SH 参见
 .BR m4k_flip (2)
+.SH 调用入口
+i386 / int 0x4D / M4K_SYS_FLIP_RECT (0x4D000058)

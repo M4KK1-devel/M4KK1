@@ -1,8 +1,10 @@
-# Copland 消息格式规范（spec-wire-format）
+# Copland · 消息编码与共享内存
 
-> 阶段 0 洁净室规范提取。定义 Copland 协议的异步消息线格式、
-> 对象 ID 分配规则、以及在 4P1 共享内存环形缓冲上的传输层映射。
-> 实现阶段只依据本文档。
+请求环与事件环分别为 4096 字节，CP_MSG_MAX 为 4088。解析前检查头部、长度和对齐，再按接口解释参数。测试需覆盖跨环尾、消息不完整、非法长度以及环满时的行为。
+
+[协议常量](../../sys/src/copland/copland_proto.h) · [编解码](../../sys/src/copland/copland_proto.c) · [合成器](../../sys/src/copland/compositor.c)
+
+下文保留协议设计细节。新增请求须同步核对两端的处理分支，并执行 make test 中的宿主测试。
 
 ## 1. 基本单元
 

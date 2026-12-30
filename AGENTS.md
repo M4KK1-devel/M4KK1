@@ -8,7 +8,7 @@ M4KK1 是一个遵循 **4P1 独立标准** 的类 UNIX 操作系统，内核为�
   构建入口 `tools/build/build_amd64.sh`。**仅内核**——用户态 ABI 是
   `int 0x80` / `int 0x4D` + 固定链接地址，64 位下不成立，故不链接用户态。
 - `arch/` 现在**只有文档**；历史上的 `arch/{arm,arm64,powerpc,riscv,x86,x86_64}`
-  占位树已在 S0 删除（它们从未可引导）。ARM/ARM64/RISC-V 后端**尚未实现**，
+  占位树已在 S0 删除（它们从未可引导）。AArch64、RISC-V 64 已有 QEMU virt 实验后端，
   见 `arch/README.md`。
 - 真实内核源码在 `sys/src/`。
 - 当前阶段目标：自托管（PCC 编译器） + 图形桌面环境（Copland/Sprach），均已具备实质实现。
@@ -22,20 +22,24 @@ M4KK1 是一个遵循 **4P1 独立标准** 的类 UNIX 操作系统，内核为�
 
 ### 2.2 QEMU 测试命令（标准）
 ```bash
-qemu-system-i386 -cdrom output/m4kk1_*.iso -m 512 -vga std -serial stdio
+qemu-system-i386 -cdrom output/m4kk1_*.iso -m 4096 -vga std -serial stdio  # 推荐 4GB，最低 2GB (-m 2048)
 ```
-- 快速启动：`./scripts/quickrun.sh`（自动选最新 ISO）
+- 内存要求：**最低 2GB（`-m 2048`），推荐 4GB（`-m 4096`）**
+- 快速启动：`./scripts/quickrun.sh`（自动选最新 ISO；可用 `M4K_RAM=2048` 覆盖）
 - 需要 VNC：`-vnc :1`
 - 记录串口日志：`-serial file:serial.log`
 
 ### 2.3 构建命令
 ```bash
 make iso                              # 完整桌面（默认）
+M4K_DESKTOP_SIZE=1280x800 make iso     # i386 VBE + Sprach: 800x600 / 1024x768 / 1280x800
 make iso ISO_MODE_ARGS=--cmd-only     # 串口命令行
 make iso ISO_MODE_ARGS=--minimal      # 启动冒烟
 make iso ISO_MODE_ARGS=--recovery     # 恢复模式
+make kernel-aarch64                   # QEMU virt，make test-aarch64
+make kernel-riscv64                   # QEMU virt，make test-riscv64
 make kernel-amd64                     # S4：amd64 长模式内核 + ISO
-./tools/build/build_krn.sh --help     # 直接调用（五种模式，含 --full-test）
+bash tools/build/build_krn.sh --help     # 直接调用（五种模式，含 --full-test）
 ```
 > `--full-test` 会编入固定测试口令（`M4K_TEST_AUTOLOGIN`）并开启
 > `-DM4K_SELFTEST` 白箱断言，**仅供无头测试，禁止发布**。
@@ -53,12 +57,16 @@ make kernel-amd64                     # S4：amd64 长模式内核 + ISO
 
   | 命令 | 断言 |
   | :--- | :--- |
-  | `make test-selftest` | `SELFTEST SUMMARY pass=15 fail=0`；无 panic / `[EXC]`；`YAFS DEV: 32-block round-trip OK` |
+  | `make test-selftest` | `SELFTEST SUMMARY pass=<本次通过数> fail=0`；无 panic / `[EXC]`；`YAFS DEV: 32-block round-trip OK` |
   | `make test-persist` | 同一磁盘两次启动：boot1 `PERSIST boot=1 (disk)`，boot2 `Existing YAFS found` + `boot=2 (disk)`，两次均 `fail=0` |
   | `make test-amd64` | `AMD64 SELFTEST SUMMARY pass=20 fail=0` |
   | `make check-arch` | 架构无关层无新增裸 x86 构造（基线 44 处 / 7 文件，只减不增） |
 
 - **需要交互的检查**（`pcc -v` 运行时版本、`cat /etc/passwd`、`who`、图形帧率）在无头套件中标记为 **SKIP**；发布前须在 QEMU 中手动验证。
+
+### Sprach 独立编译检查
+
+在根目录完成 `make iso` 后，执行 `make -C usr/src/sprach` 可独立链接 stack、tiling、scroll 三种布局。独立检查使用 GCC 和 C 绘制路径，目标文件位于 `build_objs/sprach-host`。正式镜像仍由根构建脚本选择 stack。输入和焦点改动需关注 `make test` 内的 Sprach 主机测试，诊断版可用 `desktop_bench.py --focus-only` 检查 Files 与 Terminal 双向切换。
 
 ## 3. 提交与分支规则
 
@@ -123,7 +131,7 @@ int main(int argc, char **argv) {
 ## 5. 测试与验证要求
 
 ### 5.1 本地测试清单
-- [ ] 构建无错误（`make iso` 或 `./tools/build/build_krn.sh --full`）
+- [ ] 构建无错误（`make iso` 或 `bash tools/build/build_krn.sh --full`）
 - [ ] `make test` 全绿（SKIP 项须人工确认）
 - [ ] 启动 QEMU，图形桌面可见（无 panic）
 - [ ] 执行 `ls /`, `cat /etc/passwd`, `who`
@@ -182,7 +190,7 @@ int main(int argc, char **argv) {
 - `sys/src/security/selinux.c` —— 未编译/未链接（见该目录 `README.md`）
 - `sys/src/lib/stubs.c` —— 未编译（`USE_STUB_*` 兜底实现）
 - `sys/src/mm/swap2/` —— 有源码与设计文档，未接入链接
-- `arch/` —— 只剩文档；占位树已在 S0 删除，ARM/ARM64/RISC-V 后端尚未实现
+- `arch/` —— 只剩文档；占位树已在 S0 删除，实验后端位于 sys/src/arch/
 
 ## 已交付阶段（勿再当作待办）
 

@@ -1,7 +1,8 @@
 /*
  * M4KK1 4P1 - mkrn_devfs.c
- * Description: Device filesystem — exposes ATA block
- *              devices as /dev/hda, /dev/hda1, etc.
+ * Description: Device filesystem — exposes ATA block devices (/dev/hda*)
+ *              and character/input nodes (/dev/null, /dev/zero, /dev/input,
+ *              /dev/kbd, /dev/mouse).
  *
  * Copyright (c) 2026 Yaku Makki
  * SPDX-License-Identifier: 4P1-Custom
@@ -14,6 +15,7 @@
 #include <vfs.h>
 #include <kernel.h>
 #include <ata.h>
+#include <input.h>
 #include <process.h>
 
 #define DEVFS_MAX_FILES     64
@@ -23,19 +25,22 @@
 #define DEVFS_MAX_DRIVES    2
 #define DEVFS_MAX_PARTS     4
 
+#define DEVFS_KIND_BLOCK    0
+#define DEVFS_KIND_DIR      1
+#define DEVFS_KIND_NULL     2
+#define DEVFS_KIND_ZERO     3
+#define DEVFS_KIND_INPUT    4
+#define DEVFS_KIND_KBD      5
+#define DEVFS_KIND_MOUSE    6
+
 typedef struct {
     int fd;
     char name[DEVFS_MAX_NAME];
+    uint8_t kind;
     uint8_t drive;
     uint64_t start_lba;
     uint64_t size_sectors;
     uint64_t offset;
-    bool is_dir;
-    /* /dev/null: a sink.  Writes are counted and discarded, reads are
-     * EOF, seek is a no-op that keeps the offset at 0.  Without it
-     * there was no way to say "throw this output away", which is half
-     * of what redirection is for. */
-    bool is_null;
     bool in_use;
 } devfs_file_t;
 
@@ -69,13 +74,14 @@ devfs_alloc_file(void)
 {
     for (int i = 0; i < DEVFS_MAX_FILES; i++) {
         if (!devfs_files[i].in_use) {
-            /* Wrap within our fd range: without this the monotonic
-             * counter hits M4K_VFS_MAX_FDS (4096) after 96 leaked
-             * fds and every /dev open fails permanently. */
             devfs_files[i].fd = devfs_next_fd++;
             if (devfs_next_fd >= DEVFS_FD_LIMIT)
                 devfs_next_fd = DEVFS_FD_BASE;
             devfs_files[i].in_use = true;
+            devfs_files[i].kind = DEVFS_KIND_BLOCK;
+            devfs_files[i].drive = 0;
+            devfs_files[i].start_lba = 0;
+            devfs_files[i].size_sectors = 0;
             devfs_files[i].offset = 0;
             return &devfs_files[i];
         }
@@ -93,14 +99,6 @@ devfs_find_by_fd(int fd)
     return NULL;
 }
 
-/**
- * devfs_parse_path - Parse /dev/<node> into drive/partition
- * @path: Full path (e.g. "/dev/hda1")
- * @pDrive: Output drive index
- * @pPart: Output partition index (-1 for raw disk)
- *
- * Return: 0 on success, -1 on unrecognized path
- */
 static int
 devfs_parse_path(const char *path, uint8_t *pDrive, int *pPart)
 {
@@ -111,7 +109,6 @@ devfs_parse_path(const char *path, uint8_t *pDrive, int *pPart)
         return -1;
     p += 4;
 
-    /* Directory listing of /dev itself */
     if (*p == '\0')
         return -1;
 
@@ -137,6 +134,19 @@ devfs_parse_path(const char *path, uint8_t *pDrive, int *pPart)
     return 0;
 }
 
+static int
+devfs_open_char_node(const char *path, uint8_t kind, int *out_fd)
+{
+    devfs_file_t *df = devfs_alloc_file();
+    if (!df)
+        return -1;
+    df->kind = kind;
+    mkrn_strncpy(df->name, path, DEVFS_MAX_NAME - 1);
+    df->name[DEVFS_MAX_NAME - 1] = '\0';
+    *out_fd = df->fd;
+    return 0;
+}
+
 int
 mkrn_devfs_open(const char *path, int flags, int *out_fd)
 {
@@ -144,44 +154,20 @@ mkrn_devfs_open(const char *path, int flags, int *out_fd)
     while (*p == '/')
         p++;
 
-    /* Directory listing of /dev */
-    if (strcmp(p, "dev") == 0 || strcmp(p, "dev/") == 0) {
-        devfs_file_t *df = devfs_alloc_file();
-        if (!df)
-            return -1;
-        df->is_dir = true;
-        df->drive = 0;
-        df->start_lba = 0;
-        df->size_sectors = 0;
-        mkrn_strncpy(df->name, path, DEVFS_MAX_NAME - 1);
-        df->name[DEVFS_MAX_NAME - 1] = '\0';
-        *out_fd = df->fd;
-        return 0;
-    }
+    if (strcmp(p, "dev") == 0 || strcmp(p, "dev/") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_DIR, out_fd);
+    if (strcmp(p, "dev/null") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_NULL, out_fd);
+    if (strcmp(p, "dev/zero") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_ZERO, out_fd);
+    if (strcmp(p, "dev/input") == 0 || strcmp(p, "dev/input/event0") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_INPUT, out_fd);
+    if (strcmp(p, "dev/kbd") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_KBD, out_fd);
+    if (strcmp(p, "dev/mouse") == 0)
+        return devfs_open_char_node(path, DEVFS_KIND_MOUSE, out_fd);
 
-    /* /dev/null is a character sink, not a block device: it must be
-     * openable for write by anyone, and it must not go through the
-     * drive/partition parser below. */
-    if (strcmp(p, "dev/null") == 0) {
-        devfs_file_t *df = devfs_alloc_file();
-        if (!df)
-            return -1;
-        df->is_dir = false;
-        df->is_null = true;
-        df->drive = 0;
-        df->start_lba = 0;
-        df->size_sectors = 0;
-        df->offset = 0;
-        mkrn_strncpy(df->name, path, DEVFS_MAX_NAME - 1);
-        df->name[DEVFS_MAX_NAME - 1] = '\0';
-        *out_fd = df->fd;
-        return 0;
-    }
-
-    /* Raw disk nodes are block-device access — restrict writes to
-     * root.  Reads stay open to all (matches the /sys,/boot policy
-     * in mkrn_vfs_open).  flags was previously ignored entirely,
-     * letting any process open a raw disk O_RDWR. */
+    /* Raw disk nodes are block-device access — restrict writes to root. */
     if ((flags & (M4K_O_WRONLY | M4K_O_RDWR))
         && mkrn_process_get_euid() != M4K_UID_ROOT) {
         return -1;
@@ -212,7 +198,7 @@ mkrn_devfs_open(const char *path, int flags, int *out_fd)
     devfs_file_t *df = devfs_alloc_file();
     if (!df)
         return -1;
-    df->is_dir = false;
+    df->kind = DEVFS_KIND_BLOCK;
     df->drive = drive;
     df->start_lba = start_lba;
     df->size_sectors = size_sectors;
@@ -244,9 +230,9 @@ mkrn_devfs_lseek(int fd, int offset, int whence)
     devfs_file_t *df = devfs_find_by_fd(fd);
     if (!df)
         return -1;
-    if (df->is_dir)
+    if (df->kind == DEVFS_KIND_DIR)
         return -1;
-    if (df->is_null)
+    if (df->kind != DEVFS_KIND_BLOCK)
         return 0;
 
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
@@ -278,10 +264,20 @@ mkrn_devfs_read(int fd, void *buf, uint32_t count)
     devfs_file_t *df = devfs_find_by_fd(fd);
     if (!df || !buf)
         return -1;
-    if (df->is_dir)
+    if (df->kind == DEVFS_KIND_DIR)
         return -1;
-    if (df->is_null)
-        return 0;               /* /dev/null: always EOF */
+    if (df->kind == DEVFS_KIND_NULL)
+        return 0;
+    if (df->kind == DEVFS_KIND_ZERO) {
+        mkrn_memset(buf, 0, count);
+        return (int)count;
+    }
+    if (df->kind == DEVFS_KIND_INPUT)
+        return mkrn_input_read(M4K_INPUT_DEV_ALL, buf, count);
+    if (df->kind == DEVFS_KIND_KBD)
+        return mkrn_input_read(M4K_INPUT_DEV_KBD, buf, count);
+    if (df->kind == DEVFS_KIND_MOUSE)
+        return mkrn_input_read(M4K_INPUT_DEV_MOUSE, buf, count);
 
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
     if (df->offset >= size_bytes)
@@ -297,9 +293,6 @@ mkrn_devfs_read(int fd, void *buf, uint32_t count)
         uint32_t sector = (uint32_t)(abs_byte / M4K_ATA_SECTOR_SIZE);
         uint32_t off_in_sec = (uint32_t)(abs_byte % M4K_ATA_SECTOR_SIZE);
 
-        /* Aligned full-sector run: batch the ATA command instead of
-         * one command per sector (each single-sector PIO costs a
-         * BSY+DRQ handshake — the dominant per-sector overhead). */
         if (off_in_sec == 0 && count - total >= M4K_ATA_SECTOR_SIZE) {
             uint32_t batch = (count - total) / M4K_ATA_SECTOR_SIZE;
             uint64_t remain = size_bytes - df->offset;
@@ -339,11 +332,14 @@ mkrn_devfs_write(int fd, const void *buf, uint32_t count)
     devfs_file_t *df = devfs_find_by_fd(fd);
     if (!df || !buf)
         return -1;
-    if (df->is_dir)
+    if (df->kind == DEVFS_KIND_DIR)
         return -1;
 
-    if (df->is_null)
-        return (int)count;      /* /dev/null: accept and discard */
+    if (df->kind == DEVFS_KIND_NULL || df->kind == DEVFS_KIND_ZERO)
+        return (int)count;
+    if (df->kind == DEVFS_KIND_INPUT || df->kind == DEVFS_KIND_KBD
+        || df->kind == DEVFS_KIND_MOUSE)
+        return -1; /* input devices are read-only */
 
     uint64_t size_bytes = df->size_sectors * M4K_ATA_SECTOR_SIZE;
     if (df->offset >= size_bytes)
@@ -368,14 +364,11 @@ mkrn_devfs_write(int fd, const void *buf, uint32_t count)
 
         if (off_in_sec == 0 && chunk >= M4K_ATA_SECTOR_SIZE
             && chunk - (chunk % M4K_ATA_SECTOR_SIZE) > 0) {
-            /* Aligned full-sector run: write directly in one
-             * multi-sector command instead of per-sector commands. */
             uint32_t batch = chunk / M4K_ATA_SECTOR_SIZE;
             if (mkrn_ata_write_sectors(df->drive, sector, batch,
                                        in + total) != 0)
                 break;
         } else if (off_in_sec != 0 || chunk < M4K_ATA_SECTOR_SIZE) {
-            /* Partial sector: read-modify-write */
             if (mkrn_ata_read_sectors(df->drive, sector, 1, secbuf) != 0)
                 break;
             mkrn_memcpy(secbuf + off_in_sec, in + total, chunk);
@@ -397,13 +390,17 @@ mkrn_devfs_getdents(int fd, struct mkrn_vfs_dirent *buf, uint32_t max)
     devfs_file_t *df = devfs_find_by_fd(fd);
     if (!df || !buf || max == 0)
         return 0;
-    if (!df->is_dir)
+    if (df->kind != DEVFS_KIND_DIR)
         return 0;
 
+    static const char *const char_nodes[] = {
+        "null", "zero", "input", "kbd", "mouse"
+    };
     uint32_t written = 0;
 
-    if (max > 0) {
-        mkrn_strncpy(buf[written].name, "null", 5);
+    for (uint32_t i = 0; i < 5 && written < max; i++) {
+        mkrn_strncpy(buf[written].name, char_nodes[i], 16);
+        buf[written].name[15] = '\0';
         buf[written].type = 0;
         buf[written].size = 0;
         written++;

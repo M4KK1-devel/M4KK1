@@ -21,7 +21,13 @@ ISO="$1"
 if [ -n "$ISO" ]; then
     shift
 else
-    ISO="$(ls -t output/m4kk1_*.iso 2>/dev/null | head -1 || true)"
+    if [ -f output/LATEST_ISO.txt ]; then
+        CAND="output/$(tr -d '\r\n' < output/LATEST_ISO.txt)"
+        [ -f "$CAND" ] && ISO="$CAND"
+    fi
+    if [ -z "$ISO" ]; then
+        ISO="$(ls -t output/m4kk1_*.iso 2>/dev/null | grep -v -- '-full-test\.iso$' | head -1 || true)"
+    fi
 fi
 
 if [ -z "$ISO" ] || [ ! -f "$ISO" ]; then
@@ -36,10 +42,27 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
     exit 1
 fi
 
+# Memory: minimum 2 GiB (-m 2048), recommended 4 GiB (-m 4096).
+# Override with M4K_RAM=<MB> (e.g. M4K_RAM=2048 ./scripts/quickrun.sh).
+MEM="${M4K_RAM:-}"
+if [ -z "$MEM" ]; then
+    if [ -r /proc/meminfo ]; then
+        AVAIL_KB="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+        if [ "${AVAIL_KB:-0}" -ge 6291456 ]; then
+            MEM=4096
+        else
+            MEM=2048
+        fi
+    else
+        MEM=4096
+    fi
+fi
+
 echo "=== M4KK1 quick run ==="
 echo "ISO : $ISO"
 echo "QEMU: $QEMU"
+echo "RAM : ${MEM} MiB (min 2048, rec 4096)"
 echo "Serial is on stdio; press Ctrl-A then X to quit."
 echo
 
-exec "$QEMU" -cdrom "$ISO" -m 512 -vga std -serial stdio "$@"
+exec "$QEMU" -cdrom "$ISO" -m "$MEM" -vga std -serial stdio "$@"

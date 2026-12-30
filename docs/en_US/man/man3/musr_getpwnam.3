@@ -1,5 +1,4 @@
-.\" M4KK1 4P1 - musr_getpwnam.3
-.TH MUSR_GETPWNAM 3 "2026-07-22" "M4KK1 1.0" "M4KK1 Library Functions"
+.TH MUSR_GETPWNAM 3 "Build 23" "M4KK1 0.0.1" "4P1"
 .SH NAME
 musr_getpwnam \- look up user database entry by name
 .SH SYNOPSIS
@@ -8,6 +7,8 @@ musr_getpwnam \- look up user database entry by name
 int musr_getpwnam(const char *name, passwd_entry_t *out);
 .fi
 .SH DESCRIPTION
+Check the lookup result before reading any fields.
+.PP
 Search /export/cfg/passwd.db for an entry matching the given username.
 .SH RETURN VALUE
 Returns 0 on success, or negative M4K_ENOENT if not found.
